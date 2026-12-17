@@ -158,6 +158,56 @@ fn the_shapes_not_modelled_stay_counted() {
             "countedSortedToArrayNull",
             "java/util/stream/Stream#toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;",
         ),
+        // A stage that threw after the push buffered elements: the JDK's next
+        // pull drops that partial buffer (or skips its first slot).
+        (
+            "countedIteratorStalePartialBuffer",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedIteratorStalePartialBufferFirstPull",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedIteratorStalePartialBufferMap",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        // A `forEachRemaining` action that calls the iterator it runs for
+        // shares the adapter's lookahead with the loop.
+        (
+            "countedForEachRemainingActionHasNext",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedForEachRemainingActionNext",
+            "java/util/Iterator#next()Ljava/lang/Object;",
+        ),
+        (
+            "countedForEachRemainingActionNested",
+            "java/util/Iterator#forEachRemaining(Ljava/util/function/Consumer;)V",
+        ),
+        // A raw generator's array reaches the JDK's erased `Object[]` cast:
+        // a primitive array or a non-array is a ClassCastException.
+        (
+            "countedToArrayRawPrimitiveUnsized",
+            "java/util/stream/Stream#toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;",
+        ),
+        (
+            "countedToArrayRawPrimitiveSized",
+            "java/util/stream/Stream#toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;",
+        ),
+        (
+            "countedToArrayRawPrimitiveEmpty",
+            "java/util/stream/Stream#toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;",
+        ),
+        (
+            "countedToArrayRawNonArrayUnsized",
+            "java/util/stream/Stream#toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;",
+        ),
+        (
+            "countedToArrayRawNonArraySized",
+            "java/util/stream/Stream#toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;",
+        ),
         // `DoubleStream.sum()` adds with compensation (ten `0.1`s are `1.0`).
         (
             "countedDoubleSumCompensated",

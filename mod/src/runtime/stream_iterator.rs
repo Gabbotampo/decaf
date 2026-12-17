@@ -58,6 +58,13 @@
 //!   bulk loop (its `modCount` is checked once, at the end);
 //! * a `hasNext`/`next` after the stages ended with an exception (a `sorted`
 //!   whose comparator threw): the JDK's sink still holds its elements;
+//! * a `forEachRemaining` action that calls `hasNext`, `next` or
+//!   `forEachRemaining` on the iterator it runs for (the JDK's loop shares the
+//!   adapter's lookahead with it: the element such a call pulled never reaches
+//!   the action);
+//! * a `hasNext`/`next` after a stage threw part way through a push that had
+//!   already buffered elements (a `flatMap`'s first elements): the JDK's next
+//!   pull drops that partial buffer, or skips its first slot;
 //! * an iterator called from inside one of its own stages' lambdas, or in a
 //!   later run than the one that made it (the pull state is the run's);
 //! * `getClass()`, `toString()` and `hashCode()` of the iterator.
@@ -114,6 +121,12 @@ pub(super) struct StreamIter {
     /// sink still holds what it buffered and a later pull sorts and pushes it
     /// again, which this model does not reproduce, so a later pull is counted.
     poisoned: bool,
+    /// A `forEachRemaining` action is running: the JDK's loop is the
+    /// spliterator's `tryAdvance` over the adapter, so a call the action makes
+    /// on this iterator reads the same buffer the loop does (an element its
+    /// `hasNext` pulled never reaches the action), which this model does not
+    /// reproduce, so such a call is counted.
+    in_action: bool,
 }
 
 /// A key no earlier iterator of this process had: the iterator table is a
@@ -171,6 +184,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 finished: false,
                 staged: !stages.is_empty(),
                 poisoned: false,
+                in_action: false,
             },
         );
         Ok(Some(Value::Host(HostRef::new(
@@ -194,6 +208,15 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             return Ok(None);
         }
         let key = handle.key().to_owned();
+        if self
+            .pipelines
+            .iterators
+            .get(&key)
+            .is_some_and(|iterator| iterator.in_action)
+            && matches!(r.name.as_str(), "hasNext" | "next" | "forEachRemaining")
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
         match (r.name.as_str(), r.descriptor.as_str()) {
             ("hasNext", "()Z") => match self.stream_iter_advance(&key)? {
                 Some(more) => Ok(Some(Value::Int(i32::from(more)))),
@@ -239,10 +262,19 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                     let Some(value) = self.stream_iter_next(&key)? else {
                         return self.host.unknown_operand_call(r).map(Some);
                     };
-                    self.call_sam("java/util/function/Consumer", &action, &[value])?;
+                    self.set_in_action(&key, true);
+                    let done = self.call_sam("java/util/function/Consumer", &action, &[value]);
+                    self.set_in_action(&key, false);
+                    done?;
                 }
             }
             _ => Ok(None),
+        }
+    }
+
+    fn set_in_action(&mut self, key: &str, running: bool) {
+        if let Some(iterator) = self.pipelines.iterators.get_mut(key) {
+            iterator.in_action = running;
         }
     }
 
@@ -320,7 +352,17 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 let Some(value) = self.stream_iter_element(bound)? else {
                     return Ok(None);
                 };
-                self.accept(iterator.drive, 0, value)?;
+                if let Err(error) = self.accept(iterator.drive, 0, value) {
+                    // A stage threw part way through the push: what the push
+                    // had already put in the buffer stays there for the JDK
+                    // too, but its next pull drops it (and skips its first
+                    // slot when the throw came on the first pull), which this
+                    // model does not reproduce, so a later pull is counted.
+                    if self.stream_iter_buffered(iterator.drive) {
+                        iterator.poisoned = true;
+                    }
+                    return Err(error);
+                }
                 if !self.stream_iter_unchanged(iterator)? {
                     return Ok(None);
                 }
@@ -334,6 +376,14 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 iterator.pending.extend(std::mem::take(buffer));
             }
         }
+    }
+
+    /// Whether the drive's buffer holds elements no pull has taken yet.
+    fn stream_iter_buffered(&self, drive: u64) -> bool {
+        matches!(
+            self.pipelines.drives.get(&drive).map(|drive| &drive.terminal),
+            Some(Terminal::Collect(buffer)) if !buffer.is_empty()
+        )
     }
 
     /// The source's elements at the first pull: a host collection is read

@@ -1361,6 +1361,13 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 if let Some(size) = size {
                     // `FixedNodeBuilder`'s constructor: `generator.apply(size)`.
                     let array = self.call_generator(&arg(0), size, "generator")?;
+                    // `toArray`'s `A[]` is `Object[]` once erased: the JDK
+                    // casts what a raw generator returned to `Object[]`, a
+                    // primitive array or a non-array throws a
+                    // ClassCastException this model does not word.
+                    if !reference_array_or_null(&array) {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                     // A `sorted` stage does not pass `begin(size)` on: the
                     // `FixedNodeBuilder` checks its array when the sort ends,
                     // after every upstream lambda ran, so a `null` or
@@ -1624,6 +1631,11 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 message: Some("Cannot read the array length because \"array\" is null".into()),
                 frame: None,
             });
+        }
+        // The erased `Object[]` cast of a raw generator's result (see the
+        // sized path).
+        if !reference_array_or_null(&array) {
+            return self.host.unknown_operand_call(r);
         }
         let Some(class) = crate::host_array::exact_class(&array).map(str::to_owned) else {
             return self.host.unknown_operand_call(r);
@@ -2704,6 +2716,20 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         self.accept(id, at, value)?;
         Ok(Some(Value::Void))
     }
+}
+
+/// Whether `value` is `null` or an array of references: what the JDK's erased
+/// `Object[]` cast of a raw `toArray(generator)` result lets through. The class
+/// an array handle carries is its declared class, which settles a primitive
+/// array (`[I`) from a reference one (`[Ljava/lang/String;`, `[[I`) even for a
+/// shared empty array.
+fn reference_array_or_null(value: &Value) -> bool {
+    if *value == Value::Ref(None) {
+        return true;
+    }
+    crate::host_array::array_key(value)
+        .map(crate::host_array::class_of_key)
+        .is_some_and(|class| class.starts_with("[L") || class.starts_with("[["))
 }
 
 #[cfg(test)]

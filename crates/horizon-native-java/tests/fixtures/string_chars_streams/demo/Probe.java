@@ -282,7 +282,58 @@ public final class Probe {
             log("got" + first);
             return it.next();
         });
+        // A stage that throws before the push put anything in the buffer: the next pull goes on.
+        add("iter-peek-throws-first-element-then-continues", () -> {
+            int[] n = {0};
+            return pull(Stream.of(1, 2, 3).flatMap(x -> Stream.of(x, x * 10))
+                .peek(y -> { if (y == 2 && n[0]++ == 0) throw new IllegalStateException("t" + y); }).iterator());
+        });
+        add("iter-map-throws-then-continues", () -> {
+            int[] n = {0};
+            return pull(Stream.of(1, 2, 3)
+                .map(x -> { if (x == 2 && n[0]++ == 0) throw new IllegalStateException("m"); return x; }).iterator());
+        });
+        add("iter-flatMap-lambda-throws-then-continues", () -> {
+            int[] n = {0};
+            return pull(Stream.of(1, 2, 3)
+                .flatMap(x -> { if (x == 2 && n[0]++ == 0) throw new IllegalStateException("f"); return Stream.of(x, x * 10); })
+                .iterator());
+        });
+        add("iter-filter-throws-then-continues", () -> {
+            int[] n = {0};
+            return pull(Stream.of(1, 2, 3, 4).filter(x -> { if (x == 3 && n[0]++ == 0) throw new IllegalStateException("f"); return x != 2; }).iterator());
+        });
+        // A forEachRemaining action that leaves the iterator alone, after a throw in the loop.
+        add("iter-fer-action-uses-other-iterator", () -> {
+            Iterator<Integer> it = Stream.of(1, 2, 3, 4).map(x -> x).iterator();
+            Iterator<Integer> other = Stream.of(7, 8, 9).map(x -> x).iterator();
+            log("n" + it.next());
+            it.forEachRemaining(x -> log("a" + x + "o" + other.next()));
+            return it.hasNext();
+        });
     }
+
+    /** Pull an iterator to its end, one {@code hasNext}/{@code next} at a time; a throw is written and the pull goes on. */
+    static String pull(Iterator<?> it) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 12; i++) {
+            try {
+                if (!it.hasNext()) {
+                    b.append("end");
+                    break;
+                }
+                b.append(it.next()).append(',');
+            } catch (RuntimeException e) {
+                b.append(e.getClass().getSimpleName()).append(':').append(e.getMessage()).append(',');
+            }
+        }
+        return b.toString();
+    }
+
+    @SuppressWarnings("rawtypes")
+    static final java.util.function.IntFunction RAW_GRID = n -> new int[n][];
+    @SuppressWarnings("rawtypes")
+    static final java.util.function.IntFunction RAW_STRINGS = n -> new String[n];
 
     /** Stream.toArray(IntFunction). */
     static void toArray() {
@@ -342,6 +393,11 @@ public final class Probe {
         add("array-sorted-peek-after-sized", () -> Stream.of(3, 1, 2).sorted().peek(x -> log("q" + x)).toArray(n -> { log("n" + n); return new Integer[n]; }));
         add("array-sorted-wrong-type", () -> Stream.of(3, 1, 2).peek(x -> log("p" + x)).sorted().toArray(n -> new String[n]));
         add("array-reuse", () -> { Stream<Integer> st = Stream.of(1); st.toArray(Integer[]::new); return st.toArray(Integer[]::new); });
+        // A raw generator that returns an array of arrays: still an Object[], so the stores decide.
+        add("array-raw-sized-2d", () -> Stream.of(1, 2).toArray(RAW_GRID));
+        add("array-raw-filtered-2d", () -> Stream.of(1, 2).filter(x -> true).toArray(RAW_GRID));
+        add("array-raw-filtered-2d-empty", () -> Stream.of(1, 2).filter(x -> false).toArray(RAW_GRID).length);
+        add("array-raw-filtered-reference", () -> Stream.of("a", "b").filter(x -> true).toArray(RAW_STRINGS));
     }
 
     static {
@@ -443,6 +499,70 @@ public final class Probe {
         return String.valueOf("aaaaaaaaaa".chars().mapToDouble(c -> 0.1).sum());
     }
 
+    /** A stage threw after the push buffered an element: the JDK's next pull drops the buffer. */
+    public static String countedIteratorStalePartialBuffer() {
+        int[] n = {0};
+        return pull(Stream.of(1, 2, 3).flatMap(x -> Stream.of(x, x * 10))
+            .peek(y -> { if (y == 20 && n[0]++ == 0) throw new IllegalStateException("t" + y); }).iterator());
+    }
+    /** The same on the first pull, with two elements buffered: the JDK skips the first slot. */
+    public static String countedIteratorStalePartialBufferFirstPull() {
+        int[] n = {0};
+        return pull(Stream.of(1, 2, 3).flatMap(x -> Stream.of(x, x * 10, x * 100))
+            .peek(y -> { if (y == 100 && n[0]++ == 0) throw new IllegalStateException("t" + y); }).iterator());
+    }
+    /** A stage after a {@code flatMap} threw on the second of its elements. */
+    public static String countedIteratorStalePartialBufferMap() {
+        int[] n = {0};
+        return pull(Stream.of(1, 2, 3).flatMap(x -> Stream.of(x, x * 10, x * 100))
+            .map(y -> { if (y == 10 && n[0]++ == 0) throw new IllegalStateException("m"); return y; }).iterator());
+    }
+    /** The action's {@code hasNext()} pulls the element the loop would hand it next. */
+    public static String countedForEachRemainingActionHasNext() {
+        Iterator<Integer> it = Stream.of(1, 2, 3, 4).map(x -> x).iterator();
+        log("n" + it.next());
+        it.forEachRemaining(x -> { log("a" + x); if (x == 2) log("h" + it.hasNext()); });
+        return it.hasNext() + "," + it.next() + "|" + LOG;
+    }
+    /** The action's {@code next()} takes an element out from under the loop. */
+    public static String countedForEachRemainingActionNext() {
+        Iterator<Integer> it = Stream.of(1, 2, 3, 4, 5).map(x -> x).iterator();
+        it.hasNext();
+        it.forEachRemaining(x -> { log("a" + x); if (x == 1) log("x" + it.next()); });
+        return LOG.toString();
+    }
+    /** The action starts another {@code forEachRemaining} on the same iterator. */
+    public static String countedForEachRemainingActionNested() {
+        Iterator<Integer> it = Stream.of(1, 2, 3).map(x -> x).iterator();
+        it.hasNext();
+        it.forEachRemaining(x -> { log("a" + x); if (x == 1) it.forEachRemaining(y -> log("b" + y)); });
+        return LOG.toString();
+    }
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static String rawGenerator(boolean sized, java.util.function.IntFunction generator) {
+        Stream<Integer> stream = sized ? Stream.of(1, 2) : Stream.of(1, 2).filter(x -> true);
+        return String.valueOf(stream.toArray(generator).length);
+    }
+    /** A raw generator's {@code int[]} is cast to the erased {@code Object[]}: a ClassCastException. */
+    public static String countedToArrayRawPrimitiveUnsized() {
+        return rawGenerator(false, int[]::new);
+    }
+    public static String countedToArrayRawPrimitiveSized() {
+        return rawGenerator(true, int[]::new);
+    }
+    /** An empty {@code int[]} is a shared array, still no {@code Object[]}. */
+    public static String countedToArrayRawPrimitiveEmpty() {
+        return String.valueOf(Stream.<Integer>empty().toArray(rawEmptyInts()).length);
+    }
+    @SuppressWarnings("rawtypes")
+    static java.util.function.IntFunction rawEmptyInts() { return n -> new int[0]; }
+    /** A raw generator that returns no array at all. */
+    public static String countedToArrayRawNonArrayUnsized() {
+        return rawGenerator(false, n -> "s");
+    }
+    public static String countedToArrayRawNonArraySized() {
+        return rawGenerator(true, n -> "s");
+    }
     static Iterator<Integer> kept;
 
     /** Leaves an iterator in a static field, as a mod's cache would. */

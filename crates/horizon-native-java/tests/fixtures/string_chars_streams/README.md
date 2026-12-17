@@ -36,6 +36,14 @@ Groups of rows (the prefix of each name):
   `iter-flatMap-next-fer`, `iter-sorted-hasNext-fer`, `iter-limit-hasNext-fer`); a `null` action throws
   `NullPointerException` first. A `sorted` comparator (or `Comparable` cast) that throws in the
   first `hasNext` is `iter-sorted-*-first`.
+- `iter-*-throws-then-continues`: a stage that throws before the push buffered anything (a `peek` on
+  the first element a `flatMap` made, a `map`, a `filter`, a `flatMap` lambda): the next pull goes on
+  with the next source element. One that throws after the push buffered elements is not answered
+  (`countedIteratorStalePartialBuffer*`): the JDK's next pull drops the partial buffer, or skips its
+  first slot when the throw came on the first pull. `iter-fer-action-uses-other-iterator`: a
+  `forEachRemaining` action may use another iterator; one that calls `hasNext`/`next`/`forEachRemaining`
+  on the iterator it runs for is counted (`countedForEachRemainingAction*`), as the element such a call
+  pulls never reaches the action.
 - `array-*`: `Stream.toArray(IntFunction)`. A sized pipeline (`SIZED` source through `map`,
   `peek`, `sorted`, `skip`, `limit`) calls the generator first, with the exact size, and a wrong
   size throws `IllegalStateException: Begin size N is not equal to fixed size M`, a wrong element
@@ -50,6 +58,11 @@ Groups of rows (the prefix of each name):
   (`array-sorted-peek-sized`, `array-sorted-peek-after-sized`, `array-sorted-wrong-type`); a
   wrong-sized or `null` array there throws only after the upstream lambdas ran, which the model does
   not reproduce, so it is counted.
+  `array-raw-*`: a raw `IntFunction` returning an array of arrays is an `Object[]` for the erased cast
+  (the stores decide: `ArrayStoreException: java.lang.Integer` sized, `arraycopy`'s message unsized);
+  one returning a primitive array or a non-array (`int[]::new`, `n -> "s"`, sized or not, even an
+  empty `int[]`) throws a `ClassCastException` the runtime does not word, so it is counted
+  (`countedToArrayRaw*`).
 - `chars-*double-sum`: `DoubleStream.sum()` over integer-valued doubles (`-0.0` elements sum to
   `0.0`). The JDK adds with Kahan compensation, so any sum that is not made of integers the
   doubles hold exactly (ten `0.1`s are `1.0`) is counted.
@@ -58,7 +71,9 @@ Groups of rows (the prefix of each name):
 shapes the runtime does not answer (`Stream.concat(...).iterator()`, `IntStream.iterator()`, a
 parallel pipeline's iterator, `summaryStatistics()`, `DoubleStream.max()`, `StringBuilder.chars()`,
 a list that changed between two pulls, `forEachRemaining` of an iterator that has not pulled yet or
-has no stage or whose action changes the list, a `hasNext` after a `sorted` threw,
-`toArray(generator)` with a `sorted` stage and a wrong-sized or `null` array, and a compensated
+has no stage or whose action changes the list or calls the iterator, a `hasNext` after a `sorted` threw
+or after a stage threw with elements already buffered,
+`toArray(generator)` with a `sorted` stage and a wrong-sized or `null` array, `toArray(generator)`
+with a raw generator that returns a primitive array or a non-array, and a compensated
 `DoubleStream.sum()`); the test checks each stays counted. A handle left in a static field by one run
 is not an iterator of the next (`keepIterator`/`useKeptIterator`: the test runs both on one host).
