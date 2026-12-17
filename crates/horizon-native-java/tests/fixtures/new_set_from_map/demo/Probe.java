@@ -163,6 +163,112 @@ public final class Probe {
     boolean x = s.add(a), y = s.contains(a), z = s.contains(new Tag(1));
     return x+"|"+y+"|"+z+"|"+s.size()+"|"+id.size();
   }
+  // Identity sets handed to code that treats a collection as value-hashed and insertion-ordered.
+  static Set<Tag> identitySetOf(Tag... tags) { Set<Tag> s = Collections.newSetFromMap(new IdentityHashMap<>()); for (Tag t : tags) s.add(t); return s; }
+  static Set<Tag> syncIdentitySet2() { return Collections.synchronizedSet(identitySet2()); }
+  record Logged(int id) {
+    static final StringBuilder LOG = new StringBuilder();
+    @Override public int hashCode() { LOG.append('h').append(id); return id; }
+    @Override public boolean equals(Object o) { return o instanceof Logged l && l.id == id; }
+  }
+  static Set<Logged> loggedIdentitySet2() {
+    Set<Logged> s = Collections.newSetFromMap(new IdentityHashMap<>()); s.add(new Logged(1)); s.add(new Logged(2)); return s;
+  }
+  public static String identityHashKey() {
+    Tag a = new Tag(1); Set<Tag> s = identitySetOf(a);
+    Map<Set<Tag>,String> m = new HashMap<>(); m.put(s, "v");
+    return "counted-" + m.get(Set.of(a)) + "|" + m.containsKey(Set.of(a));
+  }
+  public static String identityHashKeySync() {
+    Tag a = new Tag(1); Set<Tag> s = Collections.synchronizedSet(identitySetOf(a));
+    Map<Set<Tag>,String> m = new HashMap<>(); m.put(s, "v");
+    return "counted-" + m.get(Set.of(a));
+  }
+  public static String identityListHashCode() { return "counted-" + List.of(identitySetOf(new Tag(1))).hashCode(); }
+  public static String identityObjectsHash() { return "counted-" + Objects.hash(identitySetOf(new Tag(1))); }
+  public static String identityObjectsHashCode() { return "counted-" + Objects.hashCode(identitySetOf(new Tag(1))); }
+  public static String identityHashSetOfSets() {
+    Tag a = new Tag(1);
+    return "counted-" + new HashSet<>(List.of(identitySetOf(a))).contains(Set.of(a));
+  }
+  public static String identityEmptyHash() {
+    Set<Tag> e = identitySetOf();
+    Map<Set<Tag>,String> m = new HashMap<>(); m.put(e, "v");
+    return m.get(Set.of()) + "|" + e.hashCode() + "|" + Objects.hashCode(e) + "|" + Objects.hash(e) + "|" + List.of(e).hashCode() + "|" + new HashSet<>(List.of(e)).contains(Set.of())
+      + "|" + Collections.synchronizedSet(e).hashCode();
+  }
+  public static String identityNullHash() {
+    Set<Tag> n = Collections.newSetFromMap(new IdentityHashMap<>()); n.add(null);
+    Map<Set<Tag>,String> m = new HashMap<>(); m.put(n, "v");
+    return m.get(Set.of()) + "|" + m.size() + "|" + n.hashCode() + "|" + Objects.hash(n) + "|" + List.of(n).hashCode();
+  }
+  public static String identityNestedMapOf() { return "counted-" + Map.of("k", identitySet2()).toString(); }
+  public static String identityNestedOptional() { return "counted-" + Optional.of(identitySet2()).toString(); }
+  public static String identityNestedList() { return "counted-" + List.of(identitySet2()).toString(); }
+  public static String identityNestedArrayList() { return "counted-" + new ArrayList<>(List.of(identitySet2())); }
+  public static String identityNestedHashMap() { Map<String,Object> m = new HashMap<>(); m.put("k", identitySet2()); return "counted-" + m; }
+  public static String identityNestedArraysToString() { return "counted-" + Arrays.toString(new Object[] { identitySet2() }); }
+  public static String identityNestedConcat() { return "counted-" + ("" + List.of(identitySet2())); }
+  public static String identityNestedEntry() { return "counted-" + Map.entry("k", identitySet2()); }
+  public static String identityNestedSync() { return "counted-" + List.of(syncIdentitySet2()); }
+  public static String identitySyncToString() { return "counted-" + syncIdentitySet2(); }
+  public static String identityNestedSingle() {
+    Set<Tag> s = identitySetOf(new Tag(1));
+    return Map.of("k", s) + "|" + List.of(s) + "|" + Optional.of(s) + "|" + Map.entry("k", s);
+  }
+  public static String identityContainsAllHashSet() {
+    Set<Logged> h = new HashSet<>(List.of(new Logged(2)));
+    return "counted-" + h.containsAll(loggedIdentitySet2()) + "|" + Logged.LOG;
+  }
+  public static String identityContainsAllList() { return "counted-" + new ArrayList<>(List.of(new Logged(2))).containsAll(loggedIdentitySet2()); }
+  public static String identityContainsAllImmutable() { return "counted-" + Set.of(new Logged(2)).containsAll(loggedIdentitySet2()); }
+  public static String identityHashSetEquals() { return "counted-" + new HashSet<>(List.of(new Logged(1), new Logged(2))).equals(loggedIdentitySet2()); }
+  public static String identityImmutableSetEquals() { return "counted-" + Set.of(new Logged(1), new Logged(2)).equals(loggedIdentitySet2()); }
+  public static String identityLinkedHashSetEquals() { return "counted-" + new LinkedHashSet<>(List.of(new Logged(1), new Logged(2))).equals(loggedIdentitySet2()); }
+  public static String identityHashSetAddAll() { return "counted-" + new HashSet<Logged>().addAll(loggedIdentitySet2()); }
+  public static String identityTreeSetAddAll() { return "counted-" + new TreeSet<Tag>(Comparator.comparingInt(Tag::id)).addAll(identitySet2()); }
+  public static String identityCollectionsMax() { return "counted-" + Collections.max(identitySet2(), Comparator.comparingInt(Tag::id)); }
+  public static String identityStringJoin() { Set<String> s = Collections.newSetFromMap(new IdentityHashMap<>()); s.add("a"); s.add("b"); return "counted-" + String.join(",", s); }
+  public static String identityFrequency() { return "counted-" + Collections.frequency(identitySet2(), new Tag(1)); }
+  public static String identityListCopyOf() { return "counted-" + List.copyOf(identitySet2()); }
+  public static String identitySetCopyOf() { return "counted-" + Set.copyOf(identitySet2()).size(); }
+  public static String identityMapKeyStringify() { Map<Object,String> m = new LinkedHashMap<>(); m.put(identitySet2(), "v"); return "counted-" + m; }
+  public static String identityNestedListAdd() { List<Object> l = new ArrayList<>(); l.add(identitySet2()); return "counted-" + l; }
+  public static String identityNestedListSet() { List<Object> l = new ArrayList<>(); l.add(null); l.set(0, identitySet2()); return "counted-" + l; }
+  public static String identityNestedAsList() { return "counted-" + Arrays.asList(identitySet2()); }
+  public static String identityNestedSingletonList() { return "counted-" + Collections.singletonList(identitySet2()); }
+  public static String identityNestedSingleton() { return "counted-" + Collections.singleton(identitySet2()); }
+  public static String identityNestedSingletonMap() { return "counted-" + Collections.singletonMap("k", identitySet2()); }
+  public static String identityNestedOptionalOfNullable() { return "counted-" + Optional.ofNullable(identitySet2()); }
+  public static String identityNestedAtomic() { return "counted-" + new java.util.concurrent.atomic.AtomicReference<>(identitySet2()); }
+  public static String identityNestedSimpleEntry() { return "counted-" + new AbstractMap.SimpleEntry<>("k", identitySet2()); }
+  public static String identityNestedStreamList() { return "counted-" + java.util.stream.Stream.of(identitySet2()).toList(); }
+  public static String identityNestedMapOfEntries() { return "counted-" + Map.ofEntries(Map.entry("k", identitySet2())); }
+  public static String identityNestedMapOfTwo() { return "counted-" + Map.of("a", identitySet2(), "b", 1).get("a"); }
+  public static String identityNestedDeque() { Deque<Object> d = new ArrayDeque<>(); d.add(identitySet2()); return "counted-" + d; }
+  public static String identityNestedDeepToString() { return "counted-" + Arrays.deepToString(new Object[] { identitySet2() }); }
+  public static String identityNestedFormat() { return "counted-" + String.format("%s", identitySet2()); }
+  public static String identityNestedBuilder() { return "counted-" + new StringBuilder().append(identitySet2()); }
+  public static String identityNestedObjectsToString() { return "counted-" + Objects.toString(identitySet2()); }
+  public static String identityNestedRecord() { record Box(Object v) {} return "counted-" + new Box(identitySet2()); }
+  public static String identityNestedHashSetAdd() { Set<Object> h = new HashSet<>(); h.add(identitySet2()); return "counted-" + h.size() + h; }
+  public static String identityNestedIter() { List<Object> l = new ArrayList<>(); l.add(identitySet2()); return "counted-" + l.get(0); }
+  public static String identityNestedOptionalGet() { return "counted-" + Optional.of(identitySet2()).get(); }
+  public static String identityUnmodListAdd() { List<Object> l = new ArrayList<>(); l.add(identitySet2()); return "counted-" + Collections.unmodifiableList(l); }
+  public static String identityHashMapOfKeys() { Tag a = new Tag(1), b = new Tag(2); return "counted-" + Map.of(identitySetOf(a), "x", identitySetOf(b), "y").get(Set.of(a)); }
+  public static String identityHashSetOfTwo() { Tag a = new Tag(1), b = new Tag(2); return "counted-" + Set.of(identitySetOf(a), identitySetOf(b)).contains(Set.of(a)); }
+  public static String identityHashArrays() { return "counted-" + Arrays.hashCode(new Object[] { identitySetOf(new Tag(1)) }); }
+  public static String identityHashDeepArrays() { return "counted-" + Arrays.deepHashCode(new Object[] { identitySetOf(new Tag(1)) }); }
+  public static String identityHashMapOfValue() { return "counted-" + Map.of("k", identitySetOf(new Tag(1))).hashCode(); }
+  public static String identityHashOptional() { return "counted-" + Optional.of(identitySetOf(new Tag(1))).hashCode(); }
+  public static String identityHashEntry() { return "counted-" + Map.entry("k", identitySetOf(new Tag(1))).hashCode(); }
+  public static String identityHashRecord() { record Box(Object v) {} return "counted-" + new Box(identitySetOf(new Tag(1))).hashCode(); }
+  public static String identityHashSingletonList() { return "counted-" + Collections.singletonList(identitySetOf(new Tag(1))).hashCode(); }
+  public static String identityHashArrayList() { return "counted-" + new ArrayList<>(List.of(identitySetOf(new Tag(1)))).hashCode(); }
+  public static String identityHashHashSet() { Set<Object> h = new HashSet<>(); h.add(identitySetOf(new Tag(1))); return "counted-" + h.hashCode(); }
+  public static String identityHashHashMapValue() { Map<String,Object> h = new HashMap<>(); h.put("k", identitySetOf(new Tag(1))); return "counted-" + h.hashCode(); }
+  public static String identityHashSync() { return "counted-" + Collections.synchronizedSet(identitySetOf(new Tag(1))).hashCode(); }
+  public static String identityHashEqualsKeyOrder() { Tag a = new Tag(1); Map<Object,String> m = new LinkedHashMap<>(); m.put(identitySetOf(a), "v"); return "counted-" + m.containsKey(Set.of(a)); }
   public static void main(String[] args) {
     System.out.println("basic=" + basic());
     System.out.println("hashMapDifferential=" + hashMapDifferential());
@@ -181,6 +287,9 @@ public final class Probe {
     System.out.println("identityNonEmpty=" + identityNonEmpty());
     System.out.println("identityEquals=" + identityEquals());
     System.out.println("identitySyncMembership=" + identitySyncMembership());
+    System.out.println("identityEmptyHash=" + identityEmptyHash());
+    System.out.println("identityNullHash=" + identityNullHash());
+    System.out.println("identityNestedSingle=" + identityNestedSingle());
     System.out.println("identity=" + identity());
     System.out.println("weak=" + weak());
     System.out.println("concurrent=" + concurrent());

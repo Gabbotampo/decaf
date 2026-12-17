@@ -15,6 +15,9 @@ identityNullValue=true|true|false|0
 identityNonEmpty=IllegalArgumentException|Map is non-empty
 identityEquals=false|true|true|false|false
 identitySyncMembership=true|true|false|1|1
+identityEmptyHash=v|0|0|31|31|true|0
+identityNullHash=null|1|0|31|31
+identityNestedSingle={k=[Tag[id=1]]}|[[Tag[id=1]]]|Optional[[Tag[id=1]]]|k=[Tag[id=1]]
 identity=ok
 weak=ok
 concurrent=ok

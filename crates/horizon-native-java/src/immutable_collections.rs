@@ -1135,8 +1135,14 @@ impl<H: Host> Runtime<'_, H> {
         &self,
         value: &Value,
     ) -> Result<Option<Option<i32>>, NativeError> {
-        let Some(kind) = self.identity_collection_kind(value) else {
-            return Ok(None);
+        // A `newSetFromMap(new IdentityHashMap<>())` set is `IdentityHashMap.keySet()`
+        // to `hashCode`: the keys' identity hashes, summed.
+        let kind = match self.identity_collection_kind(value) {
+            Some(kind) => kind,
+            None => match self.identity_set_from_map_root(value) {
+                Some(root) => IdentityCollectionKind::Set(root),
+                None => return Ok(None),
+            },
         };
         match kind {
             IdentityCollectionKind::Values(_) => Ok(Some(None)),
@@ -1682,6 +1688,12 @@ impl<H: Host> Runtime<'_, H> {
                     Value::Int(i32::from(keys == 0))
                 }))
             }
+            // `IdentityHashMap.keySet().hashCode()`: the keys' identity hashes,
+            // summed. Exact only while no key has one (none, or only `null`).
+            ("hashCode", "()I", []) => match self.identity_collection_hash(receiver)? {
+                Some(Some(hash)) => Ok(Some(Value::Int(hash))),
+                _ => self.count_identity_set_call(r, receiver, &map).map(Some),
+            },
             ("clear", "()V", []) => {
                 // The map's token table goes with its entries.
                 if let Some(marker) = crate::jar_object::object_key(&map) {
@@ -1792,6 +1804,18 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         if args.is_empty() {
             return Ok(None);
+        }
+        // `containsAll` walks its argument in the argument's order, asking the
+        // receiver's own `contains` (value hashes, `equals`) of each element:
+        // an identity set of two or more keys has no reproducible order.
+        if matches!(
+            (r.name.as_str(), r.descriptor.as_str()),
+            ("containsAll", "(Ljava/util/Collection;)Z")
+        ) && let [set] = args
+            && receiver.is_some_and(|receiver| self.identity_set_from_map_root(receiver).is_none())
+            && self.identity_set_order_unknown(set)
+        {
+            return self.host.unknown_operand_call(r).map(Some);
         }
         let lookup = matches!(
             (r.name.as_str(), r.descriptor.as_str()),
@@ -1977,6 +2001,14 @@ impl<H: Host> Runtime<'_, H> {
                         if handle.equals(stored, &mut object_methods::RuntimeNested::new(self))?
                             == Some(true)
                         {
+                            // Equal elements hash alike, unless one of them is
+                            // or holds an identity set: a set equal to it by
+                            // value hashes by value, the identity set by its
+                            // keys' identity hashes, and the probe from the
+                            // key's slot may or may not meet it.
+                            if hash.is_some() != self.java_hash(stored)?.is_some() {
+                                return Ok(Probe::Unknown);
+                            }
                             return Ok(Probe::Found(slot));
                         }
                     }
@@ -2219,13 +2251,12 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// Whether `value` is a `Set.of`/`Map.of` of two or more elements, whose
-    /// iteration order is random per JVM run, or a `newSetFromMap` set over
-    /// an `IdentityHashMap` of two or more keys (identity hashes).
-    pub(crate) fn random_order(&mut self, value: &Value) -> bool {
-        // A `newSetFromMap(new IdentityHashMap<>())` set of two or more
-        // elements iterates in identity-hash order, random per JVM run too.
-        // The set itself, or a synchronized or unmodifiable view over it.
+    /// Whether `value` is a `newSetFromMap` set over an `IdentityHashMap` of
+    /// two or more keys, itself or seen through a synchronized or unmodifiable
+    /// view: it iterates in the keys' identity-hash order, which no run
+    /// reproduces. The host keeps the keys in insertion order, so every path
+    /// that walks, prints or copies the set in that order counts instead.
+    pub(crate) fn identity_set_order_unknown(&mut self, value: &Value) -> bool {
         if self.host.set_from_map_order_unknown_value(value)
             || self
                 .host
@@ -2233,6 +2264,18 @@ impl<H: Host> Runtime<'_, H> {
         {
             self.host
                 .mark_nondeterministic("java-identity-hash-iteration");
+            return true;
+        }
+        false
+    }
+
+    /// Whether `value` is a `Set.of`/`Map.of` of two or more elements, whose
+    /// iteration order is random per JVM run, or a `newSetFromMap` set over
+    /// an `IdentityHashMap` of two or more keys (identity hashes).
+    pub(crate) fn random_order(&mut self, value: &Value) -> bool {
+        // A `newSetFromMap(new IdentityHashMap<>())` set of two or more
+        // elements iterates in identity-hash order, random per JVM run too.
+        if self.identity_set_order_unknown(value) {
             return true;
         }
         let Some(marker) = expect_ref(value).cloned() else {
@@ -2640,6 +2683,11 @@ impl<H: Host> Runtime<'_, H> {
                 let theirs = self.collection_elements(other)?;
                 if theirs.len() != size {
                     return Ok(boolean(false));
+                }
+                // The elements' `hashCode`/`equals` run in the other set's
+                // order: an identity set has no reproducible one.
+                if self.identity_set_order_unknown(other) {
+                    return self.host.unknown_operand_call(r).map(|_| None);
                 }
                 for element in &theirs {
                     if *element == Value::Ref(None) {

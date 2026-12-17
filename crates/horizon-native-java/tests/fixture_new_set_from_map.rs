@@ -95,6 +95,9 @@ fn identity_map_view_answers_membership_and_writes_through() {
         "identityNonEmpty",
         "identityEquals",
         "identitySyncMembership",
+        "identityEmptyHash",
+        "identityNullHash",
+        "identityNestedSingle",
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         assert_eq!(
@@ -226,5 +229,155 @@ fn unsupported_map_implementations_are_counted() {
         Some(5),
         "unsupported map implementations must remain counted: {:?}",
         host.unknown_host_calls()
+    );
+}
+
+/// Run each `(row, call)` and assert the run counted a host call named `call`.
+fn assert_rows_counted(fixture: &javac_fixture::Fixture, rows: &[(&str, &str)]) {
+    let mut misses = Vec::new();
+    for (method, call) in rows {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let result = fixture.jar.invoke_method_with_args(
+            "demo/Probe",
+            method,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        let counted = host.unknown_host_calls();
+        if !counted
+            .iter()
+            .any(|(name, count)| name.starts_with(call) && *count > 0)
+        {
+            misses.push(format!(
+                "{method} ({result:?}) must be counted as {call}: {counted:?}"
+            ));
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
+// An identity set hashes by its keys' identity hashes: the value formula the
+// host runs for every other set is wrong for it (`Set.of(a)` is not a key
+// equal to it, a list holding it hashes differently), so every host path that
+// hashes it counts, whether the set is the argument or nested in one.
+#[test]
+fn identity_set_hashed_by_host_paths_is_counted() {
+    let fixture = fixture();
+    assert_rows_counted(
+        &fixture,
+        &[
+            ("identityHashKey", "java/util/Map#get"),
+            ("identityHashKeySync", "java/util/Map#get"),
+            ("identityHashEqualsKeyOrder", "java/util/Map#containsKey"),
+            ("identityHashMapOfKeys", "java/util/Map#get"),
+            ("identityListHashCode", "java/util/List#hashCode"),
+            ("identityObjectsHash", "java/util/Objects#hash"),
+            ("identityObjectsHashCode", "java/util/Objects#hashCode"),
+            ("identityHashSetOfSets", "java/util/HashSet#contains"),
+            ("identityHashArrays", "java/util/Arrays#hashCode"),
+            ("identityHashDeepArrays", "java/util/Arrays#deepHashCode"),
+            ("identityHashMapOfValue", "java/util/Map#hashCode"),
+            ("identityHashOptional", "java/util/Optional#hashCode"),
+            ("identityHashEntry", "java/util/Map$Entry#hashCode"),
+            ("identityHashRecord", "java/lang/Object#hashCode"),
+            ("identityHashSingletonList", "java/util/List#hashCode"),
+            ("identityHashArrayList", "java/util/ArrayList#hashCode"),
+            ("identityHashHashSet", "java/util/Set#hashCode"),
+            ("identityHashHashMapValue", "java/util/Map#hashCode"),
+            ("identityHashSync", "java/util/Set#hashCode"),
+        ],
+    );
+}
+
+// A set of two or more identity keys prints in identity-hash order. A copy,
+// a string concatenation or a stream of it counts, and so does every path
+// that prints a collection holding it: a factory's, an optional's, a record's.
+#[test]
+fn identity_set_printed_inside_another_value_is_counted() {
+    let fixture = fixture();
+    assert_rows_counted(
+        &fixture,
+        &[
+            ("identityNestedMapOf", "java/lang/Object#toString"),
+            ("identityNestedOptional", "java/lang/Object#toString"),
+            (
+                "identityNestedOptionalOfNullable",
+                "java/lang/Object#toString",
+            ),
+            ("identityNestedList", "java/util/List#of"),
+            ("identityNestedArrayList", "java/lang/Object#toString"),
+            ("identityNestedListAdd", "java/lang/Object#toString"),
+            ("identityNestedAsList", "java/lang/Object#toString"),
+            ("identityNestedStreamList", "java/lang/Object#toString"),
+            ("identityNestedDeque", "java/lang/Object#toString"),
+            ("identityNestedDeepToString", "java/lang/Object#toString"),
+            ("identityNestedFormat", "java/lang/Object#toString"),
+            ("identityNestedRecord", "java/lang/Object#toString"),
+            ("identityNestedHashSetAdd", "java/lang/Object#toString"),
+            ("identityUnmodListAdd", "java/lang/Object#toString"),
+            ("identityNestedSimpleEntry", "java/lang/Object#toString"),
+            ("identityNestedMapOfTwo", "java/lang/Object#toString"),
+            ("identityNestedBuilder", "java/lang/Object#toString"),
+            ("identityNestedObjectsToString", "java/lang/Object#toString"),
+            ("identityNestedMapOfEntries", "java/util/Map#entry"),
+            ("identityNestedHashMap", "java/util/Map#put"),
+            ("identityNestedConcat", "java/lang/String#valueOf"),
+            ("identityNestedArraysToString", "java/util/Arrays#toString"),
+            ("identitySyncToString", "java/lang/String#valueOf"),
+            ("identityStringJoin", "java/lang/String#join"),
+            ("identityListCopyOf", "java/util/List#copyOf"),
+            ("identitySetCopyOf", "java/util/Set#copyOf"),
+            ("identityCollectionsMax", "java/util/Collections#max"),
+            ("identityFrequency", "java/util/Collections#frequency"),
+            ("identityMapKeyStringify", "java/util/Map#put"),
+            ("identityNestedEntry", "java/util/Map#entry"),
+            (
+                "identityNestedSync",
+                "java/util/Collections#synchronizedSet",
+            ),
+            ("identityNestedListSet", "java/util/List#set"),
+            (
+                "identityNestedSingletonList",
+                "java/util/Collections#singletonList",
+            ),
+            ("identityNestedSingleton", "java/util/Collections#singleton"),
+            (
+                "identityNestedSingletonMap",
+                "java/util/Collections#singletonMap",
+            ),
+            (
+                "identityNestedAtomic",
+                "java/util/concurrent/atomic/AtomicReference#",
+            ),
+            ("identityNestedIter", "java/lang/String#valueOf"),
+            ("identityNestedOptionalGet", "java/lang/String#valueOf"),
+        ],
+    );
+}
+
+// Walking an identity set in its own order shows the order through the
+// elements' `hashCode` and `equals` calls (`h.containsAll(s)` logged `h2h1`
+// or `h1` as the identity hashes fell), so every collection that asks its own
+// `contains` of the set's elements counts.
+#[test]
+fn identity_set_walked_by_a_bulk_call_on_a_value_collection_is_counted() {
+    let fixture = fixture();
+    assert_rows_counted(
+        &fixture,
+        &[
+            ("identityContainsAllHashSet", "java/util/Set#containsAll"),
+            ("identityContainsAllList", "java/util/ArrayList#containsAll"),
+            ("identityContainsAllImmutable", "java/util/Set#containsAll"),
+            ("identityHashSetEquals", "java/util/HashSet#equals"),
+            (
+                "identityLinkedHashSetEquals",
+                "java/util/LinkedHashSet#equals",
+            ),
+            ("identityImmutableSetEquals", "java/util/Set#equals"),
+            ("identityHashSetAddAll", "java/util/HashSet#addAll"),
+            ("identityTreeSetAddAll", "java/util/TreeSet#addAll"),
+        ],
     );
 }

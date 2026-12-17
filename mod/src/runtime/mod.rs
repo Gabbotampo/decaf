@@ -13811,7 +13811,11 @@ impl Host for StdHost {
         if r.owner == "java/lang/reflect/Method"
             && let Some(method) = host_reflect::method_of(receiver)
         {
+            // A lookup that could not tell whether the method exists made a
+            // handle Java may never have made (`NoSuchMethodException`): it
+            // answers nothing, the call is counted.
             match (r.name.as_str(), r.descriptor.as_str(), method.descriptor) {
+                _ if method.unsettled => {}
                 ("getName", "()Ljava/lang/String;", _) => return Ok(Value::Ref(Some(method.name))),
                 ("getParameterCount", "()I", Some(descriptor)) => {
                     return Ok(Value::Int(arg_count(&descriptor) as i32));
@@ -33670,7 +33674,7 @@ impl<H: Host> Runtime<'_, H> {
             }
             // The lookup could not settle the declaring class: `class` is only
             // the class it was asked on.
-            return Ok(Some(self.reflected_method_asked_on(
+            return Ok(Some(self.reflected_method_unsettled(
                 class,
                 name,
                 descriptor.as_deref(),
@@ -38383,6 +38387,16 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         let is_map = owner_is_map || kind == object_methods::CollectionKind::Map;
+        // An identity set of two or more keys prints in identity-hash order,
+        // wherever it is nested (a map's value, an optional's payload, a
+        // record component): counted, never printed in the host's order.
+        if self.identity_set_order_unknown(receiver) {
+            let unknown = self
+                .host
+                .unknown_operand_call(&crate::runtime::jar_text::object_to_string())?;
+            refuse_unknown_value(&unknown)?;
+            return Ok(None);
+        }
         // Scan in place first: a collection of values the host prints itself (strings, boxes,
         // its own models) goes to the host's printer without a copy of its elements made here,
         // unless any collection in this runtime/host is tainted (in which case elements must be

@@ -15,8 +15,9 @@
 //! separators escaped, as `HostRef::of_values`):
 //! `[class, name, descriptor|null, access|null, throws|null, flags]`, where
 //! `flags` (bit 0: the declaring class is an interface; bit 1: the class is
-//! only the one a `Method` lookup was asked on, see `Member::asked_on`) is always last and
-//! always the runtime's own number. A `Field` copy appends `#<copy>` after it.
+//! only the one a `Method` lookup was asked on, see `Member::asked_on`; bit 2: the
+//! lookup could not tell whether the method exists, see `Member::unsettled`) is
+//! always last and always the runtime's own number. A `Field` copy appends `#<copy>` after it.
 //! Every name and class a jar spells is an escaped string element, read back
 //! as that string and nothing else: a lookup of `"COUNT:I:25#0"` names a
 //! field called `COUNT:I:25#0`, never `COUNT`'s flags or a copy. Only the
@@ -52,6 +53,9 @@ const ACC_INTERFACE: u16 = 0x0200;
 const FLAG_INTERFACE: i32 = 1;
 /// Key `flags` bit 1: the key's class is the class the lookup was asked on.
 const FLAG_ASKED_ON: i32 = 2;
+/// Key `flags` bit 2: the lookup that made the key could not tell whether the
+/// method exists.
+const FLAG_UNSETTLED: i32 = 4;
 
 /// One reflected member, read from its handle's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +76,11 @@ pub(crate) struct Member {
     /// class a lookup found the member in. Such a handle does not answer
     /// `getDeclaringClass`.
     pub(crate) asked_on: bool,
+    /// Whether the lookup that made this handle went on past a class the
+    /// runtime does not hold, so the method may not exist at all (Java throws
+    /// `NoSuchMethodException` then, and no `Method` is made). Such a handle
+    /// answers nothing, not even its name.
+    pub(crate) unsettled: bool,
     /// The `Exceptions` attribute's classes joined by `,` (executables).
     pub(crate) throws: String,
 }
@@ -630,6 +639,31 @@ impl<H: Host> Runtime<'_, H> {
         method_asked_on(class, name, descriptor, declared.as_ref())
     }
 
+    /// The `Method` a `getMethod`/`getDeclaredMethod` lookup hands out when it
+    /// could not settle whether the method exists, or which class declares
+    /// it: `class` is the class it was asked on, and the handle answers
+    /// neither `getDeclaringClass` nor `getName`.
+    pub(crate) fn reflected_method_unsettled(
+        &self,
+        class: &str,
+        name: &str,
+        descriptor: Option<&str>,
+    ) -> Value {
+        let declared =
+            descriptor.and_then(|descriptor| Declared::of(self.class(class)?, name, descriptor));
+        let declared = declared.filter(|_| descriptor.is_some());
+        Value::Host(HostRef::new(
+            HostKind::ReflectMethod,
+            facts(
+                class,
+                name,
+                descriptor,
+                declared.as_ref(),
+                FLAG_ASKED_ON | FLAG_UNSETTLED,
+            ),
+        ))
+    }
+
     /// The `Constructor` a lookup hands out for `class.<init> descriptor`.
     pub(crate) fn reflected_constructor(&self, class: &str, descriptor: Option<&str>) -> Value {
         let declared = descriptor
@@ -645,7 +679,7 @@ fn facts(
     name: &str,
     descriptor: Option<&str>,
     declared: Option<&Declared>,
-    asked_on: bool,
+    extra_flags: i32,
 ) -> String {
     let text =
         |text: Option<&str>| text.map_or(Value::Ref(None), |text| Value::Ref(Some(text.into())));
@@ -665,7 +699,7 @@ fn facts(
                 FLAG_INTERFACE
             } else {
                 0
-            } | if asked_on { FLAG_ASKED_ON } else { 0 },
+            } | extra_flags,
         ),
     ]
     .iter()
@@ -692,7 +726,7 @@ pub(crate) fn field(
         name,
         declared.map(|(descriptor, _)| descriptor),
         facts_of.as_ref(),
-        false,
+        0,
     );
     if let (Some(_), Some(copy)) = (declared, copy) {
         key.push_str(&format!("#{copy}"));
@@ -710,7 +744,7 @@ pub(crate) fn method(
     let declared = declared.filter(|_| descriptor.is_some());
     Value::Host(HostRef::new(
         HostKind::ReflectMethod,
-        facts(class, name, descriptor, declared, false),
+        facts(class, name, descriptor, declared, 0),
     ))
 }
 
@@ -724,7 +758,7 @@ fn method_asked_on(
     let declared = declared.filter(|_| descriptor.is_some());
     Value::Host(HostRef::new(
         HostKind::ReflectMethod,
-        facts(class, name, descriptor, declared, true),
+        facts(class, name, descriptor, declared, FLAG_ASKED_ON),
     ))
 }
 
@@ -737,7 +771,7 @@ pub(crate) fn constructor(
     let declared = declared.filter(|_| descriptor.is_some());
     Value::Host(HostRef::new(
         HostKind::ReflectConstructor,
-        facts(class, "<init>", descriptor, declared, false),
+        facts(class, "<init>", descriptor, declared, 0),
     ))
 }
 
@@ -783,6 +817,7 @@ fn parse(key: &str) -> Option<Member> {
         },
         interface: flags & FLAG_INTERFACE != 0,
         asked_on: flags & FLAG_ASKED_ON != 0,
+        unsettled: flags & FLAG_UNSETTLED != 0,
         throws: text(throws)?.unwrap_or_default(),
     })
 }
@@ -920,6 +955,7 @@ pub(crate) fn declared_field_text(
         access: Some(access),
         interface: false,
         asked_on: false,
+        unsettled: false,
         throws: String::new(),
     })
     .unwrap_or_default()
@@ -940,6 +976,7 @@ pub(crate) fn method_text(
             access: Some(declared.access),
             interface: declared.interface,
             asked_on: false,
+            unsettled: false,
             throws: declared.throws.join(","),
         },
         false,

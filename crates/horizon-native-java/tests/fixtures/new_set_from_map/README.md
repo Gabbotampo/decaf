@@ -18,6 +18,18 @@ What Horizon answers exactly, over a map it models:
   Everything that depends on identity hash codes is counted: iteration, `toString`, `hashCode`, `forEach`, streams,
   `toArray`, the bulk calls, and copying a set of two or more elements into another collection or string, also when
   it goes through a synchronized view that grew after it was made (`identitySyncGrown`, `identitySyncIterator`).
+  The same holds wherever the host would print, hash or walk the set as if it were an ordinary value:
+  - Hash: `hashCode` is the sum of the keys' identity hashes, so it is exact only for an empty set or one holding
+    only `null` (`identityEmptyHash`, `identityNullHash`: `0`, and `31` for a one-element list or `Objects.hash` of
+    it), and counted otherwise. A map keyed by the set, a list, array, record, entry or optional holding it, a
+    `Set.of`/`Map.of` laid out over it and `new HashSet<>(List.of(s))` are counted, never hashed by value (`Set.of(a)`
+    is not a key equal to it, `identityHash*`).
+  - Nested print: a set of two or more keys inside a `Map.of`, `Optional`, `List`, record, `Deque`, `Arrays.asList` or
+    the like prints in identity-hash order, so printing the container is counted (`identityNested*`). One key prints
+    the same on every run and stays exact (`identityNestedSingle`).
+  - Walked in order: `containsAll`, `equals` and `addAll` of the set on a `HashSet`, `LinkedHashSet`, `Set.of`, a
+    list or a tree set ask the receiver's own `contains` (its elements' `hashCode` and `equals`) in the set's order,
+    which shows in a logged `hashCode` (`identityContainsAll*`, `identity*SetEquals`).
   Handing the set to code that looks elements up in it is counted, since the host collection models compare by
   value: `removeAll`/`retainAll` with the set as argument (on a list or a hash set, also through a synchronized
   view) and `Collections.disjoint` (`identityArg*`). An unmodifiable or checked view of the set is counted when it

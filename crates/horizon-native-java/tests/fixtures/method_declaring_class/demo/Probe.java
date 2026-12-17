@@ -212,6 +212,23 @@ public final class Probe {
     return of(Names.class.getMethod("size"));
   }
 
+  // A lookup that finds no method throws; the handle Horizon makes when it cannot tell has no name to read.
+  public static String jdkUnsettledDeclared() {
+    try {
+      return String.class.getDeclaredMethod("getClass").getName();
+    } catch (NoSuchMethodException e) {
+      return e.getClass().getName() + "|" + e.getMessage();
+    }
+  }
+
+  public static String jdkUnsettledNullParameter() {
+    try {
+      return String.class.getMethod("valueOf", (Class<?>) null).getName();
+    } catch (NoSuchMethodException e) {
+      return e.getClass().getName() + "|" + e.getMessage();
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     System.out.println("viaGetMethod=" + viaGetMethod());
     System.out.println("covariant=" + covariant());

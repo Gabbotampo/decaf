@@ -10,6 +10,7 @@ use horizon_native_java::{StdHost, Value};
 const PROBE: &str = include_str!("fixtures/method_declaring_class/demo/Probe.java");
 const JAVA25: &str = include_str!("fixtures/method_declaring_class/java25.txt");
 const DECLARING: &str = "java/lang/reflect/Method#getDeclaringClass()Ljava/lang/Class;";
+const GET_NAME: &str = "java/lang/reflect/Method#getName()Ljava/lang/String;";
 
 fn fixture() -> javac_fixture::Fixture {
     javac_fixture::Fixture::build("method-declaring-class", &[("demo/Probe.java", PROBE)])
@@ -86,6 +87,40 @@ fn lookups_that_reach_unheld_classes_or_inherited_proxy_methods_stay_counted() {
         // its text is not the oracle's.
         if let Ok(Value::Ref(Some(text))) = result {
             assert_ne!(text, expected(row), "{row} guessed the oracle's answer");
+        }
+    }
+}
+
+// A lookup that cannot tell whether the method exists (`String` is a class the
+// runtime does not hold member by member) must not hand out a `Method` that
+// answers its name: Java throws `NoSuchMethodException` for both rows.
+#[test]
+fn unsettled_lookups_count_the_name_they_would_have_read() {
+    let fixture = fixture();
+    for row in ["jdkUnsettledDeclared", "jdkUnsettledNullParameter"] {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let result = fixture.jar.invoke_method_with_args(
+            "demo/Probe",
+            row,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        let counted = host
+            .unknown_host_calls()
+            .iter()
+            .any(|(call, count)| call == GET_NAME && *count > 0);
+        assert!(
+            counted,
+            "{row} must count Method.getName (result {result:?}): {:?}",
+            host.unknown_host_calls()
+        );
+        if let Ok(Value::Ref(Some(text))) = result {
+            assert!(
+                !matches!(text.as_str(), "getClass" | "valueOf"),
+                "{row} answered a name Java never hands out: {text}"
+            );
         }
     }
 }

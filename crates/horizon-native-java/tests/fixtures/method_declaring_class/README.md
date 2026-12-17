@@ -12,6 +12,11 @@ Horizon answers it for the `Method` handles a settled lookup hands out (`Class.g
 reaches a class the runtime does not hold (`String.class.getMethod("length")`, a jar class that extends a JDK class) and
 for a proxy method inherited from a superinterface, where Java picks the first interface of the `newProxyInstance` list.
 
+A lookup that cannot tell whether the method exists at all (`String.class.getDeclaredMethod("getClass")` is a
+`NoSuchMethodException` in Java, `getMethod("valueOf", (Class<?>) null)` too) hands out a `Method` that answers nothing:
+`getName` is counted like `getDeclaringClass`, so Horizon never prints a name Java would have thrown for
+(`jdkUnsettledDeclared`, `jdkUnsettledNullParameter`; counted rows, so `java25.txt` has no line for them).
+
 `demo/Probe.java` is the only class the test ships. Each public static `String` method is one row, `name=<result>`;
 `main` prints them in the order of `java25.txt`, the raw output, unedited.
 
