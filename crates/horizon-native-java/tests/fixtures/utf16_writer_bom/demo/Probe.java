@@ -84,7 +84,7 @@ public final class Probe {
         "file.pw.badname", "file.ps.badname", "bos.osw.badname", "bos.osw.nullwrite",
         "bos.bw.nullwrite", "bos.pw.nullwrite", "file.ps.string.truncate",
         "bos.osw.getencoding.closed", "bos.osw.getencoding", "file.ps.loop",
-        "file.lines.shapes", "file.bw.nio.write.create", "file.bw.nio.create.truncate",
+        "file.nio.pw.noflush.close", "file.nio.pw.flush.close", "file.lines.shapes", "file.bw.nio.write.create", "file.bw.nio.create.truncate",
     };
     /** Lone surrogates that reach a writer through String methods, not a literal. */
     static final String[] REVIEW_LONE_ROUTES = {
@@ -1302,6 +1302,23 @@ public final class Probe {
                 String before = path.toFile().length() + " " + sum(Files.readAllBytes(path));
                 stream.close();
                 return before + " " + sum(Files.readAllBytes(path));
+            }
+            case "file.nio.pw.noflush.close": {
+                Path path = path();
+                java.io.OutputStream stream = Files.newOutputStream(path);
+                PrintWriter writer = new PrintWriter(stream, false, cs(c));
+                writer.print(t);
+                stream.close();
+                return fileHex(path);
+            }
+            case "file.nio.pw.flush.close": {
+                Path path = path();
+                java.io.OutputStream stream = Files.newOutputStream(path);
+                PrintWriter writer = new PrintWriter(stream, false, cs(c));
+                writer.print(t);
+                writer.flush();
+                stream.close();
+                return fileHex(path);
             }
             case "file.lines.shapes": {
                 String[] texts = {"", "a", "a\n", "a\n\n", "a\r\nb", "a\rb", "\n", "\r\n", "a\n\nb\n"};

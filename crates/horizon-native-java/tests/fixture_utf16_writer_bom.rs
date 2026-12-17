@@ -389,6 +389,8 @@ fn closing_a_writer_closes_what_it_wraps() {
         "bos.osw.innerflush.after|UTF-8|emoji",
         // A `StringWriter` is not closed by what wraps it.
         "sw.pw.innerwrite|UTF-8|bmp",
+        // A `PrintWriter` over `Files.newOutputStream`'s stream, flushed before the stream closes.
+        "file.nio.pw.flush.close|UTF-16|bmp",
     ]);
     // An inner writer closed on its own under an outer one that holds text (or is used again),
     // and an inner flush under an outer writer that holds text: the outer buffer is not the
@@ -396,6 +398,8 @@ fn closing_a_writer_closes_what_it_wraps() {
     runner.assert_counted(&[
         "bos.osw.outerafterinner|UTF-8|bmp",
         "file.bw.fw.innerflush|UTF-8|bmp",
+        // The stream closed under a `PrintWriter` that still holds its text: the file is empty.
+        "file.nio.pw.noflush.close|UTF-8|bmp",
     ]);
 }
 

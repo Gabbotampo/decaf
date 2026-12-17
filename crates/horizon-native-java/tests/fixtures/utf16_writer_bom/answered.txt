@@ -857,6 +857,12 @@ file.ps.loop|UTF-16|bmp
 file.ps.loop|UTF-16|emoji
 file.ps.loop|UTF-16LE|bmp
 file.ps.loop|UTF-16LE|emoji
+file.nio.pw.flush.close|UTF-8|bmp
+file.nio.pw.flush.close|UTF-8|emoji
+file.nio.pw.flush.close|UTF-16|bmp
+file.nio.pw.flush.close|UTF-16|emoji
+file.nio.pw.flush.close|UTF-16LE|bmp
+file.nio.pw.flush.close|UTF-16LE|emoji
 file.lines.shapes|UTF-8|bmp
 file.lines.shapes|UTF-8|emoji
 file.lines.shapes|UTF-16|bmp

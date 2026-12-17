@@ -62,8 +62,9 @@ What stays counted, and why (each is a row of `java25.txt` the runtime does not 
   `charsetName`), a charset name the runtime cannot say is supported (Java throws
   `UnsupportedEncodingException` for `nope`), `getEncoding()` of an open writer, `write((String) null)`
   on a `StringWriter` (Java appends `null`) or with `off`/`len`;
-- a flush, `checkError` or close of a writer that another writer above it wraps while that one holds text
-  back (the outer buffer is not the inner one's), a write, flush or print on a writer whose inner
+- a flush, `checkError` or close of a writer (also of the stream `Files.newOutputStream` opened) that
+  another writer above it wraps while that one holds text back (the outer buffer is not the inner
+  one's), a write, flush or print on a writer whose inner
   writer or stream was closed on its own, a `File.length()` of a file a writer has held more than 2000
   units for, a second writer opened for appending while another is still open over the same file, and
   `Files.newBufferedWriter` or `newOutputStream` with options other than the default truncating ones
