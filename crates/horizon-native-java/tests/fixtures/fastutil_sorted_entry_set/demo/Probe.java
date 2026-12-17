@@ -679,6 +679,32 @@ public class Probe {
         return removed + "|" + m.size() + "|" + keys(m.object2BooleanEntrySet().iterator());
     }
 
+    /** A jar object whose `equals` matches the String key "apple" (and hashes as it does). */
+    static final class LooksLikeApple {
+        @Override
+        public boolean equals(Object o) {
+            return "apple".equals(o);
+        }
+
+        @Override
+        public int hashCode() {
+            return "apple".hashCode();
+        }
+    }
+
+    /**
+     * `removeBoolean(k)` runs the argument's `equals`: a jar object can remove a String key. The
+     * host's table compares keys as text, so it would keep "apple": counted.
+     */
+    static String removeBooleanEqualsStringBody() {
+        Object2BooleanLinkedOpenHashMap<String> m = new Object2BooleanLinkedOpenHashMap<>();
+        m.put("banana", true);
+        m.put("apple", false);
+        m.put("cherry", true);
+        boolean removed = m.removeBoolean(new LooksLikeApple());
+        return removed + "|" + m.size() + "|" + keys(m.object2BooleanEntrySet().iterator());
+    }
+
     /** A genuine U+FFFD key: counted as well, the host cannot tell it from a lone surrogate. */
     static String fffdKeyBody() {
         Object2BooleanLinkedOpenHashMap<String> m = new Object2BooleanLinkedOpenHashMap<>();
@@ -1035,6 +1061,11 @@ public class Probe {
     /** Run on its own: the exception a counted call's neutral answer causes is caught as a row's is. */
     public static String removeBooleanRecordKey() {
         return of(Probe::removeBooleanRecordKeyBody);
+    }
+
+    /** Run on its own: the exception a counted call's neutral answer causes is caught as a row's is. */
+    public static String removeBooleanEqualsString() {
+        return of(Probe::removeBooleanEqualsStringBody);
     }
 
     /** Run on its own: the exception a counted call's neutral answer causes is caught as a row's is. */
@@ -1410,6 +1441,7 @@ public class Probe {
         line("KEYS.surrogate-removed", surrogateRemove());
         line("KEYS.remove-distinct-string", removeDistinctString());
         line("KEYS.removeBoolean-record-key", removeBooleanRecordKey());
+        line("KEYS.removeBoolean-equals-string", removeBooleanEqualsString());
         line("KEYS.fffd-genuine", fffdKey());
         line("KEYS.null-value-put", nullValuePut());
         line("MUTATE.put-all", putAll());

@@ -12,38 +12,22 @@ const ORACLE: &str = include_str!("fixtures/fastutil_sorted_entry_set/java25.txt
 const COUNTED_ORACLE: &str = include_str!("fixtures/fastutil_sorted_entry_set/java25_counted.txt");
 const PROBE: &str = include_str!("fixtures/fastutil_sorted_entry_set/demo/Probe.java");
 
-fn fastutil_jar() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(path) = std::env::var("FASTUTIL_JAR") {
-        candidates.push(PathBuf::from(path));
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        candidates.push(home.join("ava/fastutil-8.5.18.jar"));
-        candidates.push(home.join(
-            ".local/share/PrismLauncher/libraries/it/unimi/dsi/fastutil/8.5.18/fastutil-8.5.18.jar",
-        ));
-    }
-    candidates.into_iter().find(|path| path.is_file())
+fn fastutil_jar() -> PathBuf {
+    javac_fixture::required_real_jar(&["FASTUTIL_JAR"])
 }
 
-fn build() -> Option<javac_fixture::Fixture> {
-    let Some(jar) = fastutil_jar() else {
-        eprintln!("FASTUTIL_JAR is unavailable; real-fastutil fixture needs fastutil-8.5.18.jar");
-        return None;
-    };
-    Some(javac_fixture::Fixture::build_with_classpath(
+fn build() -> javac_fixture::Fixture {
+    javac_fixture::Fixture::build_with_classpath(
         "fastutil_sorted_entry_set",
         &[("demo/Probe.java", PROBE)],
-        &jar,
-    ))
+        fastutil_jar(),
+    )
 }
 
 #[test]
+#[ignore = "requires the real fastutil 8.5.18 jar in FASTUTIL_JAR"]
 fn fastutil_sorted_entry_set_matches_java25() {
-    let Some(fixture) = build() else {
-        return;
-    };
+    let fixture = build();
     let mut host = fixture.jar.seed_host(horizon_native_java::StdHost::new());
     let text = fixture.text_on(&mut host, "rows");
     for (got, want) in text.lines().zip(ORACLE.lines()) {
@@ -60,10 +44,9 @@ fn fastutil_sorted_entry_set_matches_java25() {
 /// What stays counted, each case on a host of its own: it must count at least one call, and the
 /// call named for it. A counted case is never answered with a value the oracle does not show.
 #[test]
+#[ignore = "requires the real fastutil 8.5.18 jar in FASTUTIL_JAR"]
 fn fastutil_sorted_entry_set_leaves_the_rest_counted() {
-    let Some(fixture) = build() else {
-        return;
-    };
+    let fixture = build();
     let objects = "it/unimi/dsi/fastutil/objects/";
     let fast_iterator = format!(
         "{objects}Object2BooleanSortedMap$FastSortedEntrySet#fastIterator()L{objects}ObjectBidirectionalIterator;"
@@ -345,6 +328,13 @@ fn fastutil_sorted_entry_set_leaves_the_rest_counted() {
         (
             "removeBooleanRecordKey",
             "KEYS.removeBoolean-record-key",
+            vec![iterator.clone()],
+        ),
+        // The same for a `String`-keyed map and a jar object whose `equals` matches a held
+        // `String` ("apple"): Java removes it, the host's table (text only) would keep it.
+        (
+            "removeBooleanEqualsString",
+            "KEYS.removeBoolean-equals-string",
             vec![iterator.clone()],
         ),
         ("fffdKey", "KEYS.fffd-genuine", vec![iterator.clone()]),

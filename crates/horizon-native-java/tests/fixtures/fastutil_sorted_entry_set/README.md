@@ -18,7 +18,9 @@ conditions, each of which the runtime checks and otherwise counts:
   removed again leaves no trace (a genuine U+FFFD is counted too). The host's table compares
   keys as text, so a call whose argument is a jar object or host handle (a record key, any object
   whose `equals` the table does not run) ends exactness as well: `removeBoolean(new Key("x"))`
-  removes the Java-equal key in Java (`KEYS.removeBoolean-record-key`, counted). A distinct
+  removes the Java-equal key in Java (`KEYS.removeBoolean-record-key`, counted); so does a jar
+  object whose `equals` matches a `String` key of a `String`-keyed map
+  (`KEYS.removeBoolean-equals-string`: `false|2|banana,cherry` on JDK 25, counted). A distinct
   `String` object (`new String("x")`) is plain text to the host and Java-equal by text, so
   `removeBoolean` and `put` with it stay exact (`KEYS.removeBoolean-distinct-string`,
   `KEYS.put-distinct-string`); `remove(Object)`, which answers a boxed `Boolean`, is counted
@@ -121,7 +123,9 @@ reuses, and no `ConcurrentModificationException` for a put during iteration.
 Both files are the raw output of the probe, never edited by hand.
 
 ```sh
-export FASTUTIL_JAR="$HOME/.local/share/PrismLauncher/libraries/it/unimi/dsi/fastutil/8.5.18/fastutil-8.5.18.jar"
+curl -fsSLO https://repo1.maven.org/maven2/it/unimi/dsi/fastutil/8.5.18/fastutil-8.5.18.jar
+echo "9094ae67d01d0ad246f886f11ad557fc2e79c72cbf3feed83e1512a8ae90a74a  fastutil-8.5.18.jar" | sha256sum -c -
+export FASTUTIL_JAR="$PWD/fastutil-8.5.18.jar"
 /usr/lib/jvm/java-25-openjdk/bin/javac --release 21 -cp "$FASTUTIL_JAR" -d out demo/Probe.java
 /usr/lib/jvm/java-25-openjdk/bin/java -cp "$FASTUTIL_JAR:out" demo.Probe > java25.txt
 /usr/lib/jvm/java-25-openjdk/bin/java -cp "$FASTUTIL_JAR:out" demo.Probe counted > java25_counted.txt
@@ -130,5 +134,11 @@ export FASTUTIL_JAR="$HOME/.local/share/PrismLauncher/libraries/it/unimi/dsi/fas
 `java -version`: `openjdk version "25.0.5.1" 2026-11-17`, OpenJDK 64-Bit Server VM (build 25.0.5.1).
 `fastutil-8.5.18.jar` SHA-256: `9094ae67d01d0ad246f886f11ad557fc2e79c72cbf3feed83e1512a8ae90a74a`.
 
-The test compiles the probe against that jar (`FASTUTIL_JAR`, or `~/ava/fastutil-8.5.18.jar`, or
-the PrismLauncher copy) and is skipped where the jar is absent.
+The tests compile the probe against that jar (`FASTUTIL_JAR`) and are `#[ignore]`d without it, so
+they never pass silently (#593): CI downloads the SHA-256-checked jar and runs them with
+`--include-ignored`; locally:
+
+```sh
+FASTUTIL_JAR=/path/to/fastutil-8.5.18.jar cargo test -p horizon-native-java \
+  --test fixture_fastutil_sorted_entry_set -- --include-ignored
+```
