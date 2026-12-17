@@ -16,6 +16,7 @@ import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonSerializationContext;
 import com.google.gson.JsonSerializer;
 import com.google.gson.LongSerializationPolicy;
+import com.google.gson.Strictness;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
@@ -335,6 +336,212 @@ public final class Probe {
     return w.toString();
   }
 
+  /* ---------------- the Gson's writer options on a JsonWriter it did not open ---------------- */
+
+  /** A Gson with an adapter registered (so its options are counted for every other call). */
+  static GsonBuilder withAdapter() {
+    return new GsonBuilder().registerTypeAdapter(JsonObject.class, new Ser());
+  }
+
+  static String htmlNames(Gson g, JsonWriter jw, StringWriter w) throws IOException {
+    jw.beginObject();
+    jw.name("<a>");
+    g.toJson(new JsonPrimitive(1), jw);
+    jw.name("<c>");
+    jw.value(2);
+    jw.endObject();
+    jw.flush();
+    return w.toString() + "|" + jw.isHtmlSafe();
+  }
+
+  /** The name written for the tree is escaped with the Gson's htmlSafe; the writer's own name is not. */
+  public static String jsonWriterHtmlName() throws IOException {
+    StringWriter w = new StringWriter();
+    return htmlNames(withAdapter().create(), new JsonWriter(w), w);
+  }
+
+  public static String jsonWriterHtmlNameDefault() throws IOException {
+    StringWriter w = new StringWriter();
+    return htmlNames(new Gson(), new JsonWriter(w), w);
+  }
+
+  /** A Gson that does not escape, into a writer that does: the tree's name and string are raw, the writer's escaped. */
+  public static String jsonWriterNoHtmlGson() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setHtmlSafe(true);
+    Gson g = withAdapter().disableHtmlEscaping().create();
+    jw.beginObject();
+    jw.name("<a>");
+    g.toJson(new JsonPrimitive("<b>"), jw);
+    jw.name("<c>");
+    jw.value("<d>");
+    jw.endObject();
+    jw.flush();
+    return w.toString() + "|" + jw.isHtmlSafe();
+  }
+
+  /** The writer's own options come back after the call: html, serializeNulls and strictness. */
+  public static String jsonWriterRestoresOptions() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setHtmlSafe(true);
+    jw.setSerializeNulls(false);
+    Gson g = withAdapter().disableHtmlEscaping().serializeNulls().create();
+    jw.beginObject();
+    jw.name("<a>");
+    g.toJson(JsonNull.INSTANCE, jw);
+    jw.name("<b>");
+    jw.nullValue();
+    jw.name("<c>");
+    jw.value("<d>");
+    jw.endObject();
+    jw.flush();
+    return w.toString() + "|" + jw.isHtmlSafe() + "|" + jw.getSerializeNulls() + "|" + jw.getStrictness().name();
+  }
+
+  /** Two top-level values: a Gson with no strictness writes into a LEGACY_STRICT writer as LENIENT. */
+  public static String jsonWriterTwoTopLevel() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    Gson g = withAdapter().create();
+    g.toJson(new JsonPrimitive(1), jw);
+    g.toJson(new JsonPrimitive(2), jw);
+    jw.flush();
+    return w.toString() + "|" + jw.getStrictness().name();
+  }
+
+  public static String jsonWriterTwoTopLevelDefault() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    Gson g = new Gson();
+    g.toJson(new JsonPrimitive(1), jw);
+    g.toJson(new JsonPrimitive(2), jw);
+    jw.flush();
+    return w.toString() + "|" + jw.getStrictness().name();
+  }
+
+  /** The writer's own LEGACY_STRICT is back after the call: the writer's next top-level value throws. */
+  public static String jsonWriterLegacyAfterCall() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    new Gson().toJson(new JsonPrimitive(1), jw);
+    String after;
+    try {
+      jw.value(2);
+      after = "no error";
+    } catch (IllegalStateException e) {
+      after = e.getMessage();
+    }
+    return w.toString() + "|" + after + "|" + jw.getStrictness().name();
+  }
+
+  /** A STRICT writer stays STRICT for a Gson with no strictness: the second top-level value throws. */
+  public static String jsonWriterStrictWriterTwo() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setStrictness(Strictness.STRICT);
+    Gson g = new Gson();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = e.getMessage();
+    }
+    return w.toString() + "|" + second + "|" + jw.getStrictness().name();
+  }
+
+  /** A STRICT Gson makes a LENIENT writer STRICT for the call, and the writer is LENIENT again after the throw. */
+  public static String jsonWriterStrictGsonTwo() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setStrictness(Strictness.LENIENT);
+    Gson g = withAdapter().setStrictness(Strictness.STRICT).create();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = e.getMessage();
+    }
+    jw.value(3);
+    jw.flush();
+    return w.toString() + "|" + second + "|" + jw.getStrictness().name();
+  }
+
+  /** A LEGACY_STRICT Gson is not turned into LENIENT: the second top-level value throws. */
+  public static String jsonWriterLegacyGsonTwo() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setStrictness(Strictness.LENIENT);
+    Gson g = withAdapter().setStrictness(Strictness.LEGACY_STRICT).create();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = e.getMessage();
+    }
+    return w.toString() + "|" + second + "|" + jw.getStrictness().name();
+  }
+
+  /** A lenient Gson writes a non-finite number even into a STRICT writer. */
+  public static String jsonWriterLenientGsonNaN() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setStrictness(Strictness.STRICT);
+    withAdapter().setLenient().create().toJson(new JsonPrimitive(Double.NaN), jw);
+    jw.flush();
+    return w.toString() + "|" + jw.getStrictness().name();
+  }
+
+  public static String jsonWriterLenientStrictnessInfinity() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setStrictness(Strictness.STRICT);
+    JsonArray a = new JsonArray();
+    a.add(1);
+    a.add(Double.NEGATIVE_INFINITY);
+    withAdapter().setStrictness(Strictness.LENIENT).create().toJson(a, jw);
+    jw.flush();
+    return w.toString() + "|" + jw.getStrictness().name();
+  }
+
+  /** A Gson with no strictness and a default writer (LEGACY_STRICT, so LENIENT for the call): written. */
+  public static String jsonWriterDefaultNaN() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    withAdapter().create().toJson(new JsonPrimitive(Double.NaN), jw);
+    jw.flush();
+    return w.toString() + "|" + jw.getStrictness().name();
+  }
+
+  /** Java throws for a non-finite number when the call's strictness is not LENIENT; the runtime counts these. */
+  public static String jsonWriterStrictGsonNaN() throws IOException {
+    JsonWriter jw = new JsonWriter(new StringWriter());
+    jw.setStrictness(Strictness.LENIENT);
+    withAdapter().setStrictness(Strictness.STRICT).create().toJson(new JsonPrimitive(Double.NaN), jw);
+    return "written";
+  }
+
+  public static String jsonWriterLegacyGsonNaN() throws IOException {
+    JsonWriter jw = new JsonWriter(new StringWriter());
+    jw.setStrictness(Strictness.LENIENT);
+    withAdapter().setStrictness(Strictness.LEGACY_STRICT).create().toJson(new JsonPrimitive(Double.NaN), jw);
+    return "written";
+  }
+
+  public static String jsonWriterStrictWriterNaN() throws IOException {
+    JsonWriter jw = new JsonWriter(new StringWriter());
+    jw.setStrictness(Strictness.STRICT);
+    withAdapter().create().toJson(new JsonPrimitive(Double.NaN), jw);
+    return "written";
+  }
+
   /* ---------------- options the tree ignores ---------------- */
 
   public static String modMenuStyle() {
@@ -544,6 +751,22 @@ public final class Probe {
     row(b, "jsonWriterNullMember", Probe::jsonWriterNullMember);
     row(b, "jsonWriterNullMemberNulls", Probe::jsonWriterNullMemberNulls);
     row(b, "jsonWriterNestedNulls", Probe::jsonWriterNestedNulls);
+    row(b, "jsonWriterHtmlName", Probe::jsonWriterHtmlName);
+    row(b, "jsonWriterHtmlNameDefault", Probe::jsonWriterHtmlNameDefault);
+    row(b, "jsonWriterNoHtmlGson", Probe::jsonWriterNoHtmlGson);
+    row(b, "jsonWriterRestoresOptions", Probe::jsonWriterRestoresOptions);
+    row(b, "jsonWriterTwoTopLevel", Probe::jsonWriterTwoTopLevel);
+    row(b, "jsonWriterTwoTopLevelDefault", Probe::jsonWriterTwoTopLevelDefault);
+    row(b, "jsonWriterLegacyAfterCall", Probe::jsonWriterLegacyAfterCall);
+    row(b, "jsonWriterStrictWriterTwo", Probe::jsonWriterStrictWriterTwo);
+    row(b, "jsonWriterStrictGsonTwo", Probe::jsonWriterStrictGsonTwo);
+    row(b, "jsonWriterLegacyGsonTwo", Probe::jsonWriterLegacyGsonTwo);
+    row(b, "jsonWriterLenientGsonNaN", Probe::jsonWriterLenientGsonNaN);
+    row(b, "jsonWriterLenientStrictnessInfinity", Probe::jsonWriterLenientStrictnessInfinity);
+    row(b, "jsonWriterDefaultNaN", Probe::jsonWriterDefaultNaN);
+    row(b, "jsonWriterStrictGsonNaN", Probe::jsonWriterStrictGsonNaN);
+    row(b, "jsonWriterLegacyGsonNaN", Probe::jsonWriterLegacyGsonNaN);
+    row(b, "jsonWriterStrictWriterNaN", Probe::jsonWriterStrictWriterNaN);
     row(b, "modMenuStyle", Probe::modMenuStyle);
     row(b, "adapterJsonObject", Probe::adapterJsonObject);
     row(b, "adapterJsonArray", Probe::adapterJsonArray);

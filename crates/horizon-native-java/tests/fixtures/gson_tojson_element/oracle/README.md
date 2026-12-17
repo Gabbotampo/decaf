@@ -24,7 +24,7 @@ $J/java -cp "out:$G" demo.Probe > crates/horizon-native-java/tests/fixtures/gson
 The Rust fixture compiles the same `Probe.java` with `javac --release 21` against signature-only copies of the Gson
 API it calls and ships only `demo/`, so each Gson call reaches the runtime's model. Compiled against the real jar and
 against the copies, `javap -c -p` of `demo.Probe` and its nested classes gives the same `invoke*`, `getstatic`, `new`,
-`ldc` and `checkcast` instructions (842 lines, identical apart from constant-pool indices).
+`ldc` and `checkcast` instructions (1307 lines, identical apart from constant-pool indices).
 
 ## What the rows show
 
@@ -49,9 +49,21 @@ writer's: a `JsonNull` array element is always `null` (`jsonWriterNullInArray` `
 `{"list":[null,[null],{"k":3}]}`), and a `JsonNull` member value drops the member's name unless the Gson serializes
 nulls (`jsonWriterNullMember` `{"b":2}`, `jsonWriterNullMemberNulls` `{"a":null}`).
 
+`toJson(JsonElement, JsonWriter)` also sets the Gson's `htmlSafe`, `serializeNulls` and strictness on the writer for the whole
+call and puts the writer's own back afterwards (also when the call throws). So a name the writer was holding is escaped
+with the Gson's `htmlSafe` (`jsonWriterHtmlName`, `jsonWriterHtmlNameDefault`, `jsonWriterNoHtmlGson`), and the writer's
+own options are back after the call (`jsonWriterRestoresOptions`, `jsonWriterLegacyAfterCall`). The strictness of the call
+is the Gson's when the builder set one (`setLenient`, `setStrictness`), and otherwise the writer's with `LEGACY_STRICT`
+read as `LENIENT`: a second top-level value is written (`jsonWriterTwoTopLevel`, `jsonWriterTwoTopLevelDefault`) unless the
+call is `STRICT` or `LEGACY_STRICT` (`jsonWriterStrictWriterTwo`, `jsonWriterStrictGsonTwo`, `jsonWriterLegacyGsonTwo`), and a
+non-finite number is written only when the call is `LENIENT` (`jsonWriterLenientGsonNaN`,
+`jsonWriterLenientStrictnessInfinity`, `jsonWriterDefaultNaN`).
+
 Rows the runtime keeps counting: `nanDefault` (`NaN`) and `infinityInArray` (`[1,Infinity]`) (a default `Gson` writes
 them, a strict one throws; the runtime does not record the writer's strictness), and `objectWithAdapter`
-(`toJson(Object)` of a tree with an adapter registered: same text as the default, but a different overload).
+(`toJson(Object)` of a tree with an adapter registered: same text as the default, but a different overload), and
+`jsonWriterStrictGsonNaN`, `jsonWriterLegacyGsonNaN`, `jsonWriterStrictWriterNaN` (a non-finite number written with a call that
+is not `LENIENT`: Java throws `IllegalArgumentException`, leaving whatever it had already written in the writer; the runtime counts it).
 `objectToNumber`, `numberToNumber` and `everythingAtOnce` hand the builder a `ToNumberPolicy` constant the runtime
 does not model, so `setObjectToNumberStrategy`/`setNumberToNumberStrategy` is counted and the row stops there (their
 Java text above stays the oracle's; the runtime gives none).

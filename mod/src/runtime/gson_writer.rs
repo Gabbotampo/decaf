@@ -11,10 +11,18 @@ enum Scope {
     DanglingName = 4,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Strictness {
+pub(crate) enum Strictness {
     LegacyStrict,
     Strict,
     Lenient,
+}
+
+/// The writer options `Gson.toJson(JsonElement, JsonWriter)` sets on the writer for the
+/// duration of the call and puts back afterwards.
+pub(crate) struct CallOptions {
+    pub(crate) html_safe: bool,
+    pub(crate) serialize_nulls: bool,
+    pub(crate) strictness: Strictness,
 }
 
 #[derive(Clone)]
@@ -57,6 +65,31 @@ impl State {
             serialize_nulls: self.serialize_nulls,
             lenient: self.strictness == Strictness::Lenient,
         }
+    }
+    pub(crate) fn strictness_kind(&self) -> Strictness {
+        self.strictness
+    }
+    /// Swap the options one `Gson.toJson(JsonElement, JsonWriter)` call runs with in, and
+    /// return the writer's own, to be swapped back when the call ends (normally or by an
+    /// exception): Gson sets its `htmlSafe`, `serializeNulls` and strictness on the writer and
+    /// restores them in a `finally`.
+    pub(crate) fn replace_call_options(&mut self, options: CallOptions) -> CallOptions {
+        let previous = CallOptions {
+            html_safe: self.html_safe,
+            serialize_nulls: self.serialize_nulls,
+            strictness: self.strictness,
+        };
+        self.html_safe = options.html_safe;
+        self.serialize_nulls = options.serialize_nulls;
+        if options.strictness != self.strictness {
+            self.strictness = options.strictness;
+            self.strictness_value = strictness_value(match options.strictness {
+                Strictness::LegacyStrict => "LEGACY_STRICT",
+                Strictness::Strict => "STRICT",
+                Strictness::Lenient => "LENIENT",
+            });
+        }
+        previous
     }
     pub(crate) fn base_depth(&self) -> usize {
         self.stack.len().saturating_sub(1)

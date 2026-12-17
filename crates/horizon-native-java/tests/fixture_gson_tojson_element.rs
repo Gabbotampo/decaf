@@ -33,7 +33,18 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 /// - `objectWithAdapter`: `toJson(Object)`, not `toJson(JsonElement)`, with an
 ///   adapter registered. Java ignores the adapter for a tree here too, but that
 ///   is a different overload and is not claimed.
-const COUNTED: &[&str] = &["nanDefault", "infinityInArray", "objectWithAdapter"];
+/// - `jsonWriterStrictGsonNaN`/`jsonWriterLegacyGsonNaN`/`jsonWriterStrictWriterNaN`: the call
+///   runs STRICT or LEGACY_STRICT (the `Gson`'s, or the writer's own STRICT), and Java throws
+///   `IllegalArgumentException` for the number. The runtime does not model the throw (Java also
+///   leaves what it wrote before it in the writer), so it counts the call.
+const COUNTED: &[&str] = &[
+    "nanDefault",
+    "infinityInArray",
+    "objectWithAdapter",
+    "jsonWriterStrictGsonNaN",
+    "jsonWriterLegacyGsonNaN",
+    "jsonWriterStrictWriterNaN",
+];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
 /// constant, so the setter that receives it is counted and the row stops there
@@ -187,6 +198,10 @@ public class FormattingStyle {
         "package com.google.gson;\npublic enum LongSerializationPolicy { DEFAULT, STRING }\n",
     ),
     (
+        "com/google/gson/Strictness.java",
+        "package com.google.gson;\npublic enum Strictness { LEGACY_STRICT, LENIENT, STRICT }\n",
+    ),
+    (
         "com/google/gson/ToNumberStrategy.java",
         "package com.google.gson;\npublic interface ToNumberStrategy {}\n",
     ),
@@ -219,9 +234,17 @@ public interface TypeAdapterFactory {
     (
         "com/google/gson/stream/JsonWriter.java",
         r#"package com.google.gson.stream;
+import com.google.gson.Strictness;
 import java.io.Writer;
 public class JsonWriter implements java.io.Closeable, java.io.Flushable {
     public JsonWriter(Writer out) {}
+    public final void setStrictness(Strictness strictness) {}
+    public final Strictness getStrictness() { return null; }
+    public final void setHtmlSafe(boolean htmlSafe) {}
+    public final boolean isHtmlSafe() { return false; }
+    public final void setSerializeNulls(boolean serializeNulls) {}
+    public final boolean getSerializeNulls() { return false; }
+    public JsonWriter nullValue() throws java.io.IOException { return this; }
     public JsonWriter beginArray() throws java.io.IOException { return this; }
     public JsonWriter endArray() throws java.io.IOException { return this; }
     public JsonWriter beginObject() throws java.io.IOException { return this; }
@@ -261,6 +284,8 @@ public final class GsonBuilder {
     public GsonBuilder setPrettyPrinting() { return this; }
     public GsonBuilder serializeNulls() { return this; }
     public GsonBuilder disableHtmlEscaping() { return this; }
+    public GsonBuilder setLenient() { return this; }
+    public GsonBuilder setStrictness(Strictness strictness) { return this; }
     public GsonBuilder generateNonExecutableJson() { return this; }
     public GsonBuilder serializeSpecialFloatingPointValues() { return this; }
     public GsonBuilder setLongSerializationPolicy(LongSerializationPolicy serializationPolicy) { return this; }
