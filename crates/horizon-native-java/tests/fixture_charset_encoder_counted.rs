@@ -10,7 +10,8 @@ use horizon_native_java::{StdHost, Value};
 
 const PROBE: &str = r#"
 package demo;
-import java.io.InputStreamReader;
+import java.io.*;
+import java.nio.file.*;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.*;
@@ -53,6 +54,69 @@ public class Probe {
     Object e = StandardCharsets.UTF_8.newEncoder();
     Object b = ByteBuffer.allocate(1);
     return "" + (e instanceof CharsetDecoder) + (b instanceof CharBuffer) + (e instanceof CharSequence);
+  }
+  // An `OutputStreamWriter` encodes through the encoder it is given: its charset, actions and
+  // state. JDK 25 writes [-2, -1, 0, 65] for UTF-16 "A", [65, 0] for UTF-16LE "A" and [-23] for
+  // ISO-8859-1 "\u00E9", throws UnmappableCharacterException("Input length = 1") for US-ASCII
+  // "\u00E9", and throws IllegalStateException("Current state = FLUSHED, new state = CODING") for
+  // an encoder that already encoded ("... CODING_END ..." for one whose encode failed).
+  private static byte[] through(CharsetEncoder encoder, String text) throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try (Writer w = new OutputStreamWriter(out, encoder)) { w.write(text); }
+    return out.toByteArray();
+  }
+  public static Object writer_utf16_encoder() throws Exception { return through(StandardCharsets.UTF_16.newEncoder(), "A").length; }
+  public static Object writer_utf16le_encoder() throws Exception { return through(StandardCharsets.UTF_16LE.newEncoder(), "A").length; }
+  public static Object writer_latin1_encoder() throws Exception { return through(StandardCharsets.ISO_8859_1.newEncoder(), "\u00E9")[0]; }
+  public static Object writer_ascii_encoder() throws Exception { return through(StandardCharsets.US_ASCII.newEncoder(), "\u00E9").length; }
+  public static Object writer_utf8_encoder() throws Exception { return through(StandardCharsets.UTF_8.newEncoder(), "A").length; }
+  public static Object writer_encoder_to_file() throws Exception {
+    Path p = Paths.get("out.bin");
+    try (Writer w = new OutputStreamWriter(Files.newOutputStream(p), StandardCharsets.UTF_16.newEncoder())) { w.write("A"); }
+    return Files.readAllBytes(p).length;
+  }
+  public static Object writer_encoder_after_encode() throws Exception {
+    CharsetEncoder e = StandardCharsets.UTF_8.newEncoder();
+    e.encode(CharBuffer.wrap("x"));
+    return through(e, "A").length;
+  }
+  public static Object writer_encoder_after_failed_encode() throws Exception {
+    CharsetEncoder e = StandardCharsets.UTF_8.newEncoder();
+    try { e.encode(CharBuffer.wrap(new char[] {0xD800})); } catch (CharacterCodingException expected) { }
+    return through(e, "A").length;
+  }
+  // An `InputStreamReader` keeps decoding through the decoder it is given. JDK 25 throws
+  // IllegalStateException("Current state = FLUSHED, new state = CODING") for a decoder that
+  // already decoded, "... CODING_END ..." for one whose decode failed, and the same FLUSHED
+  // exception from `read()` when a `decode` ran between the reader's construction and its read.
+  private static int first(InputStream in, CharsetDecoder decoder) throws Exception {
+    return new InputStreamReader(in, decoder).read();
+  }
+  public static Object reader_decoder_after_decode() throws Exception {
+    CharsetDecoder d = StandardCharsets.UTF_8.newDecoder();
+    d.decode(ByteBuffer.wrap(new byte[] {65}));
+    return first(Probe.class.getResourceAsStream("/settings.toml"), d);
+  }
+  public static Object reader_decoder_after_failed_decode() throws Exception {
+    CharsetDecoder d = StandardCharsets.UTF_8.newDecoder();
+    try { d.decode(ByteBuffer.wrap(new byte[] {(byte) 0xFF})); } catch (CharacterCodingException expected) { }
+    return first(Probe.class.getResourceAsStream("/settings.toml"), d);
+  }
+  public static Object reader_decoder_taken_by_a_reader() throws Exception {
+    CharsetDecoder d = StandardCharsets.UTF_8.newDecoder();
+    first(Probe.class.getResourceAsStream("/settings.toml"), d);
+    return first(Probe.class.getResourceAsStream("/settings.toml"), d);
+  }
+  public static Object reader_decoder_decoded_after_reader() throws Exception {
+    CharsetDecoder d = StandardCharsets.UTF_8.newDecoder();
+    Reader r = new InputStreamReader(Probe.class.getResourceAsStream("/settings.toml"), d);
+    d.decode(ByteBuffer.wrap(new byte[] {65}));
+    return r.read();
+  }
+  public static Object reader_decoder_reset_after_reader() throws Exception {
+    CharsetDecoder d = StandardCharsets.UTF_8.newDecoder();
+    Reader r = new InputStreamReader(Probe.class.getResourceAsStream("/settings.toml"), d);
+    return d.reset().maxCharsPerByte();
   }
   public static Object unrelated_charset_decoder_in_reader() throws Exception {
     return new InputStreamReader(Probe.class.getResourceAsStream("/settings.toml"), StandardCharsets.UTF_16.newDecoder()).read();
@@ -149,6 +213,58 @@ fn what_the_models_do_not_cover_is_counted() {
         (
             "can_encode_builder",
             "java/nio/charset/CharsetEncoder#canEncode(Ljava/lang/CharSequence;)Z",
+        ),
+        (
+            "writer_utf16_encoder",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "writer_utf16le_encoder",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "writer_latin1_encoder",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "writer_ascii_encoder",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "writer_utf8_encoder",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "writer_encoder_to_file",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "writer_encoder_after_encode",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "writer_encoder_after_failed_encode",
+            "java/io/Writer#write(Ljava/lang/String;)V",
+        ),
+        (
+            "reader_decoder_after_decode",
+            "java/io/InputStreamReader#read()I",
+        ),
+        (
+            "reader_decoder_after_failed_decode",
+            "java/io/InputStreamReader#read()I",
+        ),
+        (
+            "reader_decoder_taken_by_a_reader",
+            "java/io/InputStreamReader#read()I",
+        ),
+        (
+            "reader_decoder_decoded_after_reader",
+            "java/nio/charset/CharsetDecoder#decode(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;",
+        ),
+        (
+            "reader_decoder_reset_after_reader",
+            "java/nio/charset/CharsetDecoder#reset()Ljava/nio/charset/CharsetDecoder;",
         ),
         (
             // The reader decodes UTF-8 only: a UTF-16 decoder is not read as UTF-8.

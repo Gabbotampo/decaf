@@ -111,6 +111,11 @@ struct Coder {
     /// An encoder's replacement bytes; a decoder's replacement unit as two big-endian bytes.
     replacement: Vec<u8>,
     state: State,
+    /// A decoder an `InputStreamReader` was built over. The JDK's reader keeps using that very
+    /// object, so its later reads see every state change the object goes through, and a second
+    /// reader over it sees what the first left: neither is modelled, so the decoder's own state
+    /// changes and a second reader are counted.
+    reader: bool,
 }
 
 impl Coder {
@@ -131,6 +136,7 @@ impl Coder {
             },
             replacement,
             state: State::Reset,
+            reader: false,
         }
     }
 
@@ -153,10 +159,11 @@ impl Coder {
             State::Flushed => 'f',
         };
         format!(
-            "{}|{}|{}|{hex}|{state}",
+            "{}|{}|{}|{hex}|{state}|{}",
             self.charset.name(),
             self.actions.malformed.name(),
-            self.actions.unmappable.name()
+            self.actions.unmappable.name(),
+            if self.reader { 'y' } else { 'n' }
         )
     }
 
@@ -175,6 +182,11 @@ impl Coder {
             "f" => State::Flushed,
             _ => return None,
         };
+        let reader = match parts.next()? {
+            "y" => true,
+            "n" => false,
+            _ => return None,
+        };
         Some(Self {
             charset,
             actions: Actions {
@@ -183,6 +195,7 @@ impl Coder {
             },
             replacement,
             state,
+            reader,
         })
     }
 }
@@ -648,6 +661,9 @@ fn coder_common<H: Host>(
             Ok(this())
         }
         ("reset", _) if signature(r, "", own_type) => {
+            if coder.reader {
+                return Ok(None);
+            }
             coder.state = State::Reset;
             store_coder(rt, key, coder);
             Ok(this())
@@ -856,6 +872,9 @@ fn invoke_decoder<H: Host>(
             Ok(Some(Value::Host(handle.clone())))
         }
         ("decode", _) if signature(r, BYTE_BUFFER_TYPE, CHAR_BUFFER_TYPE) => {
+            if coder.reader {
+                return Ok(None);
+            }
             let Some(input) = args.first() else {
                 return Ok(None);
             };
@@ -940,12 +959,37 @@ pub(super) fn invoke<H: Host>(
     }
 }
 
-/// Whether `value` is a decoder of a charset other than UTF-8, or one whose state cannot be read:
-/// the `InputStreamReader` model reads UTF-8 only.
-pub(super) fn is_not_utf8_decoder<H: Host>(rt: &Runtime<'_, H>, value: &Value) -> bool {
+/// Whether an `InputStreamReader` over `value` is left to the host, which counts it. The reader
+/// model decodes UTF-8 text only and does not follow a decoder's state, so a decoder it cannot
+/// stand for is refused: one of another charset, one whose state cannot be read, one that is not
+/// in the `RESET` state (the JDK's reader throws `IllegalStateException("Current state = ...,
+/// new state = CODING")` for it), and one another reader was already built over.
+pub(super) fn reader_refuses_decoder<H: Host>(rt: &Runtime<'_, H>, value: &Value) -> bool {
     matches!(value, Value::Host(handle)
-        if handle.kind() == HostKind::CharsetDecoder
-            && load_coder(rt, handle.key()).is_none_or(|coder| coder.charset != Charset::Utf8))
+    if handle.kind() == HostKind::CharsetDecoder
+        && load_coder(rt, handle.key()).is_none_or(|coder| {
+            coder.charset != Charset::Utf8 || coder.state != State::Reset || coder.reader
+        }))
+}
+
+/// A reader was built over `value`: from now on the decoder's own state changes are counted
+/// (see `Coder::reader`).
+pub(super) fn claim_decoder_for_reader<H: Host>(rt: &mut Runtime<'_, H>, value: &Value) {
+    if let Value::Host(handle) = value
+        && handle.kind() == HostKind::CharsetDecoder
+        && let Some(mut coder) = load_coder(rt, handle.key())
+    {
+        coder.reader = true;
+        store_coder(rt, handle.key(), &coder);
+    }
+}
+
+/// Whether `value` is a `CharsetEncoder`: an `OutputStreamWriter` over one is left to the host,
+/// which counts it. The JDK's writer encodes through that very object, in its charset, with its
+/// actions and replacement, and throws `IllegalStateException` for one that is not in the `RESET`
+/// state; the writer model only writes the charsets a `Charset` argument names.
+pub(super) fn is_encoder(value: &Value) -> bool {
+    matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharsetEncoder)
 }
 
 /// The types a `newEncoder()` object surely is, whatever its exact class.

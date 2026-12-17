@@ -14,7 +14,7 @@ $J/javac -cp classes -d classes Run.java
 $J/java -cp classes Run > java25.txt
 ```
 
-`java25.txt` is `Probe.rows()`, unedited: 525 rows, `label=answer`, one per line. Every row is
+`java25.txt` is `Probe.rows()`, unedited: 532 rows, `label=answer`, one per line. Every row is
 a call a mod makes; a failure prints `EXC <class>: <message>`, and a char above U+007E prints as
 `\uXXXX`. No row holds a lone surrogate as a string constant (this runtime reads one as U+FFFD, so
 such a constant is counted): the rows that need one spell it as hex code units
@@ -42,6 +42,10 @@ such a constant is counted): the rows that need one spell it as hex code units
 * `x.buffers.*`: `ByteBuffer.wrap`/`allocate`/`get(byte[])`/`array`, `CharBuffer.wrap(String)` and
   `wrap(char[])`, kept by reference, with their exceptions.
 * `x.types`, `x.jei.shape`, `x.charset.of.coders`.
+* `x.reader.*`, `x.writer.charset.*`: the `InputStreamReader` over a new or reset UTF-8 decoder (with
+  error actions and a replacement set), and the `OutputStreamWriter` over a `Charset`, which the
+  model answers. The same routes over a coder the model cannot stand for (below) are counted, so
+  their JDK 25 answers are in the comments of `fixture_charset_encoder_counted.rs`, not here.
 
 `differential/` is the larger comparison the rows are a sample of: `Gen.java` prints the JDK's
 answer for 5.7 million coder inputs and `Check.rs` compares `src/charset_codec.rs` with each.
@@ -52,4 +56,6 @@ byte for byte, and requires that no unknown host call was counted.
 low-level `encode(in, out, endOfInput)`, `decode`, `flush`, `flip`/`put`/`slice`/`position(int)`,
 `get()`, `charAt`, an object's `toString`, `hashCode` and `getClass`, a `String` with U+FFFD
 (possibly a lone surrogate the runtime lost), a `CharSequence` that is not a `String` or a
-modelled `CharBuffer`, and an `InputStreamReader` over a decoder that is not UTF-8.
+modelled `CharBuffer`, an `InputStreamReader` over a decoder that is not UTF-8, not in the
+`RESET` state or already taken by a reader (and a `decode`/`reset` of a decoder a reader holds),
+and an `OutputStreamWriter` over any `CharsetEncoder`.

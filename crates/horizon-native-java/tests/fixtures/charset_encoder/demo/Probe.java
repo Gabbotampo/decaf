@@ -642,6 +642,52 @@ public final class Probe {
         return sb.toString();
     }
 
+    /** A reader over `decoder`: the first char, the rest of the text, or the exception. */
+    private static String readerOver(CharsetDecoder decoder) {
+        try {
+            java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-reader.txt");
+            java.nio.file.Files.write(path, "A\u00E9\u20AC".getBytes(StandardCharsets.UTF_8));
+            java.io.InputStreamReader reader = new java.io.InputStreamReader(new java.io.FileInputStream(path.toFile()), decoder);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 16; i++) {
+                int c = reader.read();
+                if (c < 0) break;
+                sb.append((char) c);
+            }
+            reader.close();
+            java.nio.file.Files.delete(path);
+            return sb.toString();
+        } catch (Throwable t) {
+            return "EXC " + t.getClass().getName() + ": " + t.getMessage();
+        }
+    }
+
+    private static String readerAfterDecodeAndReset() {
+        CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
+        try {
+            decoder.decode(ByteBuffer.wrap(new byte[] {65}));
+            decoder.reset();
+        } catch (Throwable t) {
+            return "EXC " + t.getClass().getName() + ": " + t.getMessage();
+        }
+        return readerOver(decoder);
+    }
+
+    /** A writer over a Charset, onto a file: the bytes the file holds, or the exception. */
+    private static String writerOver(Charset charset, String text) {
+        try {
+            java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-writer.bin");
+            try (java.io.Writer writer = new java.io.OutputStreamWriter(java.nio.file.Files.newOutputStream(path), charset)) {
+                writer.write(text);
+            }
+            String bytes = hex(java.nio.file.Files.readAllBytes(path));
+            java.nio.file.Files.delete(path);
+            return bytes;
+        } catch (Throwable t) {
+            return "EXC " + t.getClass().getName() + ": " + t.getMessage();
+        }
+    }
+
     private static String charsetsOfCoders() {
         return "" + (StandardCharsets.UTF_8.newEncoder().charset() == StandardCharsets.UTF_8) + (StandardCharsets.UTF_16LE.newDecoder().charset() == StandardCharsets.UTF_16LE)
             + (Charset.forName("latin1").newEncoder().charset() == StandardCharsets.ISO_8859_1) + Charset.forName("utf8").newEncoder().charset().name();
@@ -842,6 +888,13 @@ public final class Probe {
             case 22: return "x.types=" + types();
             case 23: return "x.jei.shape=" + jeiShape();
             case 24: return "x.charset.of.coders=" + charsetsOfCoders();
+            case 25: return "x.reader.fresh.decoder=" + readerOver(StandardCharsets.UTF_8.newDecoder());
+            case 26: return "x.reader.decoder.builders=" + readerOver(StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE).onUnmappableCharacter(CodingErrorAction.IGNORE).replaceWith("?"));
+            case 27: return "x.reader.decoder.reset.after.decode=" + readerAfterDecodeAndReset();
+            case 28: return "x.writer.charset.UTF-8=" + writerOver(StandardCharsets.UTF_8, "A\u00E9");
+            case 29: return "x.writer.charset.UTF-16=" + writerOver(StandardCharsets.UTF_16, "A");
+            case 30: return "x.writer.charset.UTF-16LE=" + writerOver(StandardCharsets.UTF_16LE, "A");
+            case 31: return "x.writer.charset.ISO-8859-1=" + writerOver(StandardCharsets.ISO_8859_1, "\u00E9");
             default: return "NOROW";
         }
     }
@@ -849,7 +902,7 @@ public final class Probe {
     /** Every row, one per line, as Java 25 prints it (java25.txt). */
     public static String rows() {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 525; i++) sb.append(line(i)).append('\n');
+        for (int i = 0; i < 532; i++) sb.append(line(i)).append('\n');
         return sb.toString();
     }
 

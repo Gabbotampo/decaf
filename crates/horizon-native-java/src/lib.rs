@@ -35794,6 +35794,11 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                // The writer encodes through the encoder it is given, in the encoder's charset
+                // and state; the model writes the charsets a `Charset` names: counted.
+                if args.get(1).is_some_and(charset_coder::is_encoder) {
+                    return Ok(None);
+                }
                 if !args
                     .first()
                     .is_some_and(|value| self.io_bind_writer(&marker, value))
@@ -35909,15 +35914,18 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
-                // The reader decodes UTF-8 only: a decoder of another charset, or one whose state
-                // cannot be read, is left to the host, which counts it (`charset_coder.rs`).
-                // Named departure: the reader decodes invalid UTF-8 with replacement characters,
-                // where a `REPORT` decoder makes the JDK's read throw `MalformedInputException`.
-                // The files the model writes, and the jar resources a config ships, are valid
-                // UTF-8, where the two agree.
+                // The reader decodes UTF-8 only, over a decoder that is new: a decoder of another
+                // charset, one whose state cannot be read or is not `RESET`, or one another reader
+                // already took, is left to the host, which counts it (`charset_coder.rs`).
+                // Named departure: the reader ignores the decoder's actions and replacement. It
+                // decodes invalid UTF-8 with replacement characters, where the JDK's read throws
+                // `MalformedInputException` for a `REPORT` decoder (the default), drops the bytes
+                // for `IGNORE` and puts `replaceWith`'s text in their place. The files the model
+                // writes, and the jar resources a config ships, are valid UTF-8, where all of
+                // them agree.
                 if args
                     .get(1)
-                    .is_some_and(|decoder| charset_coder::is_not_utf8_decoder(self, decoder))
+                    .is_some_and(|decoder| charset_coder::reader_refuses_decoder(self, decoder))
                 {
                     return Ok(None);
                 }
@@ -35937,6 +35945,9 @@ impl<H: Host> Runtime<'_, H> {
                     // stream (#257's review); any other operand is not ours.
                     None => return null_reader_operand(args),
                 };
+                if let Some(decoder) = args.get(1) {
+                    charset_coder::claim_decoder_for_reader(self, decoder);
+                }
                 self.string_readers.insert(marker, text);
                 Ok(Some(Value::Void))
             }
