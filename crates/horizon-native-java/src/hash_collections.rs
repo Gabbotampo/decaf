@@ -1843,13 +1843,8 @@ impl<H: Host> Runtime<'_, H> {
                 frame: None,
             });
         }
-        // A map's key set walks the keys (`step`: its list holds key, value pairs).
-        let step = if kind.map { 2 } else { 1 };
-        let elements: Vec<Value> = self
-            .collection_elements(receiver)?
-            .into_iter()
-            .step_by(step)
-            .collect();
+        // Only the set kinds get here: a map's views go through `remove_if_on_map_source`.
+        let elements = self.collection_elements(receiver)?;
         let mut expected = self.mod_stamp(marker);
         let mut signature = self.key_signature(receiver, kind)?;
         let mut removed = false;
@@ -1904,30 +1899,14 @@ impl<H: Host> Runtime<'_, H> {
             };
             table.remove(&node);
             self.host.store_hash_table(marker, table);
-            if kind.map {
-                // The live entry nodes keep what the removed one held (`host_map_entry.rs`).
-                self.host.entries_before_call(
-                    marker,
-                    "iterator_remove",
-                    std::slice::from_ref(element),
-                );
-            }
             let kept: Vec<Value> = self
                 .collection_elements(receiver)?
-                .chunks(step)
-                .filter(|chunk| collection_item_marker(&chunk[0]) != node)
-                .flatten()
-                .cloned()
+                .into_iter()
+                .filter(|item| collection_item_marker(item) != node)
                 .collect();
             self.host.replace_mutable_collection(receiver, kept);
             // `removeNode` bumps `modCount`; the iterator takes it.
             self.bump_mod_count(marker, false);
-            if kind.map {
-                self.host.entries_after_call(marker);
-                // A `keySet()`/`values()`/`entrySet()` kept from the map follows it, as the
-                // JDK's views do, so the predicate reads the key set as it now is.
-                self.refresh_map_views(marker);
-            }
             expected = self.mod_stamp(marker);
             signature = self.key_signature(receiver, kind)?;
             removed = true;

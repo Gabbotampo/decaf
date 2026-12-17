@@ -18,6 +18,20 @@ public class Probe {
     @Override public String toString() { return "K" + id; }
   }
 
+  /// Like K, but equals also throws once `armed`, for the key with id 2 only (as the receiver).
+  static boolean armed;
+  static final class CK {
+    final int id, h;
+    CK(int id, int h) { this.id = id; this.h = h; }
+    @Override public boolean equals(Object o) {
+      log.append('c').append(id);
+      if (armed && id == 2) throw new IllegalStateException("eq2");
+      return o instanceof CK k && k.id == id;
+    }
+    @Override public int hashCode() { return h; }
+    @Override public String toString() { return "CK" + id; }
+  }
+
   static String it(Iterable<?> c) {
     StringBuilder sb = new StringBuilder("[");
     for (Object o : c) sb.append(o).append(',');
@@ -237,6 +251,44 @@ public class Probe {
       Set<Map.Entry<String, Integer>> entries = m.entrySet();
       m.keySet().removeIf(k -> m.get(k) % 2 == 0);
       return values + "|" + entries + "|" + values.size() + "," + entries.size();
+    }));
+    // A kept same-hash key ahead of a removed one: its re-walk calls the removed key's equals on it,
+    // and an equals that throws ends removeIf there (the map keeps the removals made before it).
+    rows.add("hm_eq_throws\t" + run(() -> {
+      Map<CK, String> m = new HashMap<>();
+      m.put(new CK(4, 1), "a"); m.put(new CK(0, 3), "a"); m.put(new CK(2, 3), "b"); m.put(new CK(5, 4), "c");
+      StringBuilder seen = new StringBuilder();
+      armed = true;
+      log.setLength(0);
+      try {
+        m.keySet().removeIf(k -> { seen.append(k).append(' '); return k.id == 4 || k.id == 2; });
+        return "no throw";
+      } catch (IllegalStateException e) {
+        armed = false;
+        return thrown(e) + "|seen=" + seen + "|" + mapText(m) + "|log=" + log;
+      } finally { armed = false; }
+    }));
+    rows.add("hs_eq_throws\t" + run(() -> {
+      Set<CK> s = new HashSet<>();
+      s.add(new CK(4, 1)); s.add(new CK(0, 3)); s.add(new CK(2, 3)); s.add(new CK(5, 4));
+      StringBuilder seen = new StringBuilder();
+      armed = true;
+      log.setLength(0);
+      try {
+        s.removeIf(k -> { seen.append(k).append(' '); return k.id == 4 || k.id == 2; });
+        return "no throw";
+      } catch (IllegalStateException e) {
+        armed = false;
+        return thrown(e) + "|seen=" + seen + "|" + it(s) + "|log=" + log;
+      } finally { armed = false; }
+    }));
+    // The bin re-walk on a set: the removed key's equals runs on each kept key ahead of it.
+    rows.add("hs_jar_keys\t" + run(() -> {
+      Set<K> s = new HashSet<>();
+      for (int i = 0; i < 8; i++) s.add(new K(i, i % 3));
+      log.setLength(0);
+      boolean r = s.removeIf(k -> k.id % 4 == 0);
+      return r + it(s) + "|" + log;
     }));
     StringBuilder out = new StringBuilder();
     for (String row : rows) {

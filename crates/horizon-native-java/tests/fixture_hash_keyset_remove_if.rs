@@ -268,6 +268,35 @@ public class Probe {
     boolean r = m.keySet().removeIf(k -> { calls[0]++; return k.equals("k1") || (calls[0] > 100 && Thread.holdsLock(k)); });
     return r + "|" + m + "|" + calls[0];
   }
+  static boolean armed;
+  /// A key whose `equals` reaches a counted call once `armed`.
+  static final class CE {
+    final int id;
+    CE(int id) { this.id = id; }
+    @Override public boolean equals(Object o) {
+      if (armed) Thread.holdsLock(this);
+      return o instanceof CE c && c.id == id;
+    }
+    @Override public int hashCode() { return 3; }
+  }
+  /// `removeIf` removes `CE(2)`: the re-walk of its bin runs `CE(2).equals(CE(0))`, which is counted
+  /// (Java's answer to that `equals` is not known), so the removal and the `removeIf` are counted.
+  public static String countedEqualsMap() {
+    Map<CE, Integer> m = new HashMap<>();
+    m.put(new CE(0), 0); m.put(new CE(2), 2);
+    StringBuilder trace = new StringBuilder();
+    armed = true;
+    m.keySet().removeIf(k -> { trace.append(k.id).append(' '); return k.id == 2; });
+    return trace.toString();
+  }
+  public static String countedEqualsSet() {
+    Set<CE> s = new HashSet<>();
+    s.add(new CE(0)); s.add(new CE(2));
+    StringBuilder trace = new StringBuilder();
+    armed = true;
+    s.removeIf(k -> { trace.append(k.id).append(' '); return k.id == 2; });
+    return trace.toString();
+  }
   /// The map is unknown to the run after the counted `removeIf`: using it stops the run.
   public static String usesMap() {
     Map<String, Integer> m = new HashMap<>();
@@ -306,6 +335,30 @@ fn counted_predicate_tests_count_the_remove_if() {
             ),
             None => assert!(counted.is_empty(), "{method}: {counted:?}"),
         }
+    }
+}
+
+/// A jar key's `equals` that reaches a counted call during `removeNode`'s bin re-walk: the walk's
+/// answer is not Java's, so the `removeIf` is counted (`remove_node_walk` returns `Ok(None)`), for a
+/// map's key set and for a set alike. The `equals` is the only counted call besides the `removeIf`.
+#[test]
+fn counted_equals_in_the_re_walk_counts_the_remove_if() {
+    let fixture = Fixture::build(
+        "hash-keyset-remove-if-counted-equals",
+        &[("demo/Probe.java", COUNTED_TESTS)],
+    );
+    let owner = "java/util/Set#removeIf(Ljava/util/function/Predicate;)Z";
+    for method in ["countedEqualsMap", "countedEqualsSet"] {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        assert_eq!(fixture.text_on(&mut host, method), "0 2 ", "{method}");
+        let counted = host.unknown_host_calls();
+        let holds = counted
+            .iter()
+            .any(|(call, n)| call.starts_with("java/lang/Thread#holdsLock") && *n == 1);
+        assert!(
+            holds && counted.iter().any(|(call, n)| call == owner && *n == 1),
+            "{method}: {counted:?}"
+        );
     }
 }
 
