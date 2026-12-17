@@ -30,6 +30,13 @@ pub(crate) struct IoMem {
     /// File sinks a writer has held more than [`SPILL_UNITS`] back from: Java may have written
     /// part of it to the file already, which a reader of the file would see.
     spilled: BTreeSet<String>,
+    /// File sinks opened for appending: the bytes the file held when the writer opened (the new
+    /// encoder starts after them, with its own byte-order mark) and how much of the sink's text
+    /// they stand for.
+    prefix: BTreeMap<String, (Vec<u8>, usize)>,
+    /// File sinks a `PrintStream` publishes print by print: how much of the sink's text the file
+    /// already holds, so a print encodes only what it added.
+    published: BTreeMap<String, (usize, usize)>,
 }
 
 impl IoMem {
@@ -50,6 +57,71 @@ impl IoMem {
 
     pub(crate) fn autoflush(&self, marker: &str) -> bool {
         self.autoflush.contains(marker)
+    }
+
+    /// A writer opened `sink` for appending to a file that held `bytes` (the text of which is the
+    /// first `text_len` bytes of the sink's text): its own encoder starts after them.
+    pub(crate) fn begin_generation(&mut self, sink: &str, bytes: Vec<u8>, text_len: usize) {
+        self.prefix.insert(sink.to_owned(), (bytes, text_len));
+        self.published.remove(sink);
+    }
+
+    /// A writer truncated `sink`: nothing precedes its text.
+    pub(crate) fn truncated(&mut self, sink: &str) {
+        self.prefix.remove(sink);
+        self.published.remove(sink);
+    }
+
+    /// The bytes before the current writer's text on `sink` and the length of the text they
+    /// stand for.
+    pub(crate) fn prefix(&self, sink: &str) -> (&[u8], usize) {
+        self.prefix
+            .get(sink)
+            .map_or((&[], 0), |(bytes, len)| (bytes.as_slice(), *len))
+    }
+
+    /// How much of `sink`'s text and how many bytes a `PrintStream` last published, if it tracks
+    /// them.
+    pub(crate) fn published(&self, sink: &str) -> Option<(usize, usize)> {
+        self.published.get(sink).copied()
+    }
+
+    pub(crate) fn set_published(&mut self, sink: &str, text_len: usize, bytes_len: usize) {
+        self.published
+            .insert(sink.to_owned(), (text_len, bytes_len));
+    }
+
+    /// Whether a writer above `marker` holds text back.
+    pub(crate) fn held_above(&self, marker: &str) -> bool {
+        self.dirty
+            .keys()
+            .any(|outer| outer != marker && self.reaches(outer, marker))
+    }
+
+    /// The writers and streams `marker` wraps, nearest first.
+    pub(crate) fn wrapped_chain(&self, marker: &str) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut current = marker;
+        while let Some(next) = self.wraps.get(current) {
+            if chain.len() >= 64 {
+                break;
+            }
+            chain.push(next.clone());
+            current = next;
+        }
+        chain
+    }
+
+    fn reaches(&self, from: &str, to: &str) -> bool {
+        let mut current = from;
+        for _ in 0..64 {
+            match self.wraps.get(current) {
+                Some(next) if next == to => return true,
+                Some(next) => current = next,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// `units` UTF-16 units went into the buffering writer `marker`; whether it now holds more
@@ -114,6 +186,20 @@ pub(crate) fn buffers_chars(class: &str) -> bool {
     )
 }
 
+/// Whether `class` is a writer or stream that keeps its own position in a file it writes.
+pub(crate) fn is_file_writer(class: &str) -> bool {
+    matches!(
+        class,
+        "java/io/OutputStreamWriter"
+            | "java/io/BufferedWriter"
+            | "java/io/FileWriter"
+            | "java/io/PrintWriter"
+            | "java/io/PrintStream"
+            | "java/io/FileOutputStream"
+            | "java/io/Writer"
+    )
+}
+
 /// Whether `class` is a stream of bytes a writer chain encodes into.
 pub(crate) fn is_byte_stream(class: &str) -> bool {
     matches!(
@@ -122,6 +208,22 @@ pub(crate) fn is_byte_stream(class: &str) -> bool {
             | "java/io/OutputStream"
             | "java/io/FileOutputStream"
             | "java/io/PrintStream"
+    )
+}
+
+/// Whether `class` is a writer or stream the runtime models as a link of a writer chain.
+pub(crate) fn is_chain_link(class: &str) -> bool {
+    matches!(
+        class,
+        "java/io/BufferedWriter"
+            | "java/io/FileWriter"
+            | "java/io/OutputStreamWriter"
+            | "java/io/StringWriter"
+            | "java/io/PrintWriter"
+            | "java/io/PrintStream"
+            | "java/io/OutputStream"
+            | "java/io/FileOutputStream"
+            | "java/io/ByteArrayOutputStream"
     )
 }
 
@@ -150,5 +252,32 @@ mod tests {
         assert!(mem.is_spilled("file:a"));
         mem.flushed("w");
         assert!(!mem.is_spilled("file:a"));
+    }
+
+    #[test]
+    fn a_writer_above_is_found_through_the_chain() {
+        let mut mem = IoMem::default();
+        mem.wrap("buffered", "osw");
+        mem.wrap("osw", "stream");
+        assert!(!mem.held_above("stream"));
+        mem.wrote("buffered", "mem:a", 1);
+        assert!(mem.held_above("stream"));
+        assert!(mem.held_above("osw"));
+        assert!(!mem.held_above("buffered"));
+        assert_eq!(mem.wrapped_chain("buffered"), ["osw", "stream"]);
+        assert!(mem.wrapped_chain("stream").is_empty());
+    }
+
+    #[test]
+    fn an_appending_writer_encodes_after_the_bytes_the_file_held() {
+        let mut mem = IoMem::default();
+        assert_eq!(mem.prefix("file:a"), (&[][..], 0));
+        mem.begin_generation("file:a", vec![1, 2], 2);
+        assert_eq!(mem.prefix("file:a"), (&[1u8, 2][..], 2));
+        mem.set_published("file:a", 4, 6);
+        assert_eq!(mem.published("file:a"), Some((4, 6)));
+        mem.truncated("file:a");
+        assert_eq!(mem.prefix("file:a"), (&[][..], 0));
+        assert_eq!(mem.published("file:a"), None);
     }
 }

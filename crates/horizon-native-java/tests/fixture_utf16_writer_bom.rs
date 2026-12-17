@@ -255,3 +255,214 @@ fn rows_that_were_silently_wrong_are_answered_now() {
         assert_eq!(counted, 0, "{row}");
     }
 }
+
+impl Runner {
+    /// Every row of `keys` answers exactly the JDK's line and counts nothing.
+    fn assert_exact(&mut self, keys: &[&str]) {
+        for key in keys {
+            let oracle = ORACLE
+                .lines()
+                .find(|line| line.starts_with(&format!("{key}=")))
+                .unwrap_or_else(|| panic!("no row {key}"));
+            let (line, counted) = self.key_row(key);
+            assert_eq!(line, oracle, "{key}");
+            assert_eq!(counted, 0, "{key} counted");
+        }
+    }
+
+    /// Every row of `keys` is counted as an unknown host call.
+    fn assert_counted(&mut self, keys: &[&str]) {
+        for key in keys {
+            let (_, counted) = self.key_row(key);
+            assert!(counted > 0, "{key} was answered");
+        }
+    }
+}
+
+#[test]
+fn autoflush_and_check_error_over_a_file_publish_the_text() {
+    let mut runner = Runner::new("utf16-writer-bom-autoflush");
+    // The file holds `println`'s text (and has its length) with no flush or close: Java wrote
+    // `610a` where the file read empty.
+    assert_eq!(
+        runner.key_row("file.pw.autoflush.fos|UTF-8|bmp"),
+        (
+            "file.pw.autoflush.fos|UTF-8|bmp=c3a9e4b8ad0a 6 c3a9e4b8ad0a".to_owned(),
+            0
+        )
+    );
+    assert_eq!(
+        runner.key_row("file.pw.checkerror|UTF-16|bmp"),
+        (
+            "file.pw.checkerror|UTF-16|bmp=feff00e94e2d false feff00e94e2d".to_owned(),
+            0
+        )
+    );
+    runner.assert_exact(&[
+        "file.pw.autoflush.fos|UTF-16|emoji",
+        "file.pw.autoflush.fw|UTF-8|bmp",
+        "file.pw.autoflush.fw|UTF-16LE|emoji",
+        "file.pw.printf.autoflush|UTF-16|bmp",
+        "file.pw.checkerror|UTF-8|emoji",
+        // Without autoFlush the text stays held back: the file is empty.
+        "file.pw.noautoflush|UTF-8|bmp",
+        "file.pw.noautoflush|UTF-16|emoji",
+    ]);
+}
+
+#[test]
+fn an_append_writes_its_own_byte_order_mark_after_the_bytes_the_file_holds() {
+    let mut runner = Runner::new("utf16-writer-bom-append");
+    for (row, line) in [
+        // One mark per open: `feff0061feff0062`, where the runtime wrote one.
+        (
+            "file.ws.append.twice|UTF-16|bmp",
+            "12 feff00e94e2dfeff00e94e2d",
+        ),
+        (
+            "file.fw.cs.append.twice|UTF-16|bmp",
+            "12 feff00e94e2dfeff00e94e2d",
+        ),
+        // The bytes already in the file keep their charset: the new text is encoded alone.
+        ("file.ws.append.u8|UTF-16|bmp", "feff00e94e2dc3a9"),
+        ("file.ws.append.cs.after.u8|UTF-16|bmp", "c3a9feff00e94e2d"),
+        ("file.fw.append.default|UTF-16|bmp", "feff00e94e2dc3a9"),
+        // `FileWriter(file, charset, true)` appended nothing before: it truncated.
+        (
+            "file.fw.cs.append.twice|UTF-8|bmp",
+            "10 c3a9e4b8adc3a9e4b8ad",
+        ),
+        ("file.fw.cs.append.pre|UTF-8|bmp", "6 41c3a9e4b8ad"),
+        ("file.fw.cs.append.pre|UTF-16|bmp", "7 41feff00e94e2d"),
+    ] {
+        let (result, counted) = runner.key_row(row);
+        assert_eq!(result, format!("{row}={line}"));
+        assert_eq!(counted, 0, "{row}");
+    }
+    runner.assert_exact(&[
+        "file.fw.cs.append.str|UTF-16LE|emoji",
+        // `append = false` truncates, as the constructors without the flag do.
+        "file.fw.cs.append.false|UTF-8|bmp",
+        "file.fw.cs.append.false|UTF-16|emoji",
+    ]);
+    // Several `Files.newBufferedWriter` options, and an overwrite in place, stay counted.
+    runner.assert_counted(&[
+        "file.bw.nio.append.twice|UTF-8|bmp",
+        "file.bw.nio.write.create|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn a_writer_over_a_stream_the_runtime_does_not_model_is_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-unmodelled-streams");
+    // `BufferedWriter(OutputStreamWriter(BufferedOutputStream(FileOutputStream)))` wrote
+    // nothing into the file and counted nothing.
+    runner.assert_counted(&[
+        "file.bw.bos.fos|UTF-8|bmp",
+        "file.bw.bos.close|UTF-16|bmp",
+        "file.dos.osw|UTF-8|bmp",
+        "file.pw.bos|UTF-8|bmp",
+        "file.ps.bos|UTF-16|bmp",
+        "bos.filter.osw|UTF-8|bmp",
+        "bos.gzip.osw|UTF-8|bmp",
+        "bos.anon.osw|UTF-16|bmp",
+    ]);
+}
+
+#[test]
+fn closing_a_writer_closes_what_it_wraps() {
+    let mut runner = Runner::new("utf16-writer-bom-closed-chain");
+    for (row, line) in [
+        (
+            "bos.osw.innerwrite|UTF-16|bmp",
+            "feff00e94e2d Stream closed",
+        ),
+        ("file.osw.fosclose|UTF-8|bmp", "Stream Closed c3a9e4b8ad"),
+        ("file.fw.innerwrite|UTF-8|bmp", "Stream closed c3a9e4b8ad"),
+        ("file.pw.innerwrite|UTF-8|bmp", "Stream closed c3a9e4b8ad"),
+    ] {
+        let (result, counted) = runner.key_row(row);
+        assert_eq!(result, format!("{row}={line}"));
+        assert_eq!(counted, 0, "{row}");
+    }
+    runner.assert_exact(&[
+        "bos.osw.innerflush.after|UTF-8|emoji",
+        // A `StringWriter` is not closed by what wraps it.
+        "sw.pw.innerwrite|UTF-8|bmp",
+    ]);
+    // An inner writer closed on its own under an outer one that holds text (or is used again),
+    // and an inner flush under an outer writer that holds text: the outer buffer is not the
+    // inner one's.
+    runner.assert_counted(&[
+        "bos.osw.outerafterinner|UTF-8|bmp",
+        "file.bw.fw.innerflush|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn a_file_a_writer_has_spilled_into_is_counted_for_its_length() {
+    let mut runner = Runner::new("utf16-writer-bom-spill");
+    runner.assert_counted(&[
+        "file.fw.length.big|UTF-8|bmp",
+        "file.bw.length.big|UTF-8|bmp",
+        "file.pw.length.big|UTF-16|bmp",
+    ]);
+    runner.assert_exact(&[
+        "file.fw.length.small|UTF-8|bmp",
+        "file.fw.length.small|UTF-16|emoji",
+        // `Files.lines` and `readAllLines` end a line at its terminator and start no empty one.
+        "file.fw.lines.unflushed|UTF-8|bmp",
+        "file.empty.lines|UTF-8|bmp",
+        "file.lines.shapes|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn lone_surrogates_that_reach_a_writer_through_strings_are_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-lone");
+    runner.assert_counted(&[
+        "bos.osw.valueof.lone|UTF-8|lone",
+        "bos.osw.substring.lone|UTF-8|lone",
+        "bos.ps.printobj.lone|UTF-8|lone",
+        "bos.ps.printf.lone|UTF-16|lone",
+        "bos.pw.valueof.lone|ISO-8859-1|lone",
+        "file.bw.valueof.lone|UTF-16LE|lone",
+    ]);
+}
+
+#[test]
+fn null_and_unknown_charsets_and_a_null_text_throw_or_are_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-arguments");
+    runner.assert_exact(&[
+        "bos.osw.nullname|UTF-8|bmp",
+        "bos.osw.nullcs|UTF-8|bmp",
+        "bos.ps.nullname|UTF-16|emoji",
+        "bos.ps.nullcs|UTF-16|emoji",
+        "bos.osw.nullwrite|UTF-8|bmp",
+        "bos.bw.nullwrite|UTF-16|bmp",
+        "bos.pw.nullwrite|UTF-8|emoji",
+        // A closed encoder has no name.
+        "bos.osw.getencoding.closed|UTF-16|bmp",
+    ]);
+    // A name the runtime cannot say is supported or not, and `PrintStream(String)`, which
+    // truncates the file it opens.
+    runner.assert_counted(&[
+        "file.pw.badname|UTF-8|bmp",
+        "file.ps.badname|UTF-8|bmp",
+        "bos.osw.badname|UTF-8|bmp",
+        "file.ps.string.truncate|UTF-8|bmp",
+        "bos.osw.getencoding|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn a_print_stream_over_a_file_publishes_each_print_without_encoding_the_whole_text_again() {
+    let mut runner = Runner::new("utf16-writer-bom-print-loop");
+    // 700 `println`s, the file's length and checksum read after the loop and after the close:
+    // the byte-order mark once, then each print's own bytes.
+    runner.assert_exact(&[
+        "file.ps.loop|UTF-8|bmp",
+        "file.ps.loop|UTF-16|bmp",
+        "file.ps.loop|UTF-16LE|emoji",
+    ]);
+}

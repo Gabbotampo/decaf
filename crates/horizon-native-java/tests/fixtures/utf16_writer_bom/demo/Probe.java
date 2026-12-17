@@ -1,6 +1,9 @@
 package demo;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.FilterOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
@@ -59,6 +62,36 @@ public final class Probe {
         "sw.pw.kinds", "bos.osw.bigclose", "file.osw.bigclose",
     };
 
+    /**
+     * Routes found by review: autoFlush and checkError over a file, appends (the byte-order mark
+     * is written once per writer opened), the charset of an append, streams other than the
+     * modelled ones under a writer, a stream closed through the writer that wraps it, spilled
+     * and held text read through File.length, and arguments that must throw. bmp and emoji only.
+     */
+    static final String[] REVIEW_ROUTES = {
+        "file.pw.autoflush.fos", "file.pw.autoflush.fw", "file.pw.printf.autoflush",
+        "file.pw.checkerror", "file.pw.noautoflush",
+        "file.ws.append.twice", "file.ws.append.u8", "file.ws.append.cs.after.u8",
+        "file.fw.append.default", "file.fw.cs.append.twice", "file.fw.cs.append.pre",
+        "file.fw.cs.append.str", "file.bw.nio.append.twice", "file.fw.cs.append.false",
+        "file.bw.bos.fos", "file.dos.osw", "file.pw.bos", "bos.filter.osw", "bos.gzip.osw",
+        "bos.anon.osw", "file.bw.bos.close", "file.ps.bos",
+        "bos.osw.innerwrite", "bos.osw.innerflush.after", "file.fw.innerwrite",
+        "file.osw.fosclose", "file.pw.innerwrite", "bos.osw.outerafterinner", "sw.pw.innerwrite",
+        "file.fw.length.big", "file.bw.length.big", "file.pw.length.big", "file.fw.length.small",
+        "file.fw.lines.unflushed", "file.bw.fw.innerflush", "file.empty.lines",
+        "bos.osw.nullname", "bos.osw.nullcs", "bos.ps.nullname", "bos.ps.nullcs",
+        "file.pw.badname", "file.ps.badname", "bos.osw.badname", "bos.osw.nullwrite",
+        "bos.bw.nullwrite", "bos.pw.nullwrite", "file.ps.string.truncate",
+        "bos.osw.getencoding.closed", "bos.osw.getencoding", "file.ps.loop",
+        "file.lines.shapes", "file.bw.nio.write.create", "file.bw.nio.create.truncate",
+    };
+    /** Lone surrogates that reach a writer through String methods, not a literal. */
+    static final String[] REVIEW_LONE_ROUTES = {
+        "bos.osw.valueof.lone", "bos.osw.substring.lone", "bos.ps.printobj.lone",
+        "bos.ps.printf.lone", "bos.pw.valueof.lone", "file.bw.valueof.lone",
+    };
+
     static int files;
 
     static String text(String key) {
@@ -102,6 +135,14 @@ public final class Probe {
         return out.length() == 0 ? "-" : out.toString().trim();
     }
 
+    static int sum(byte[] bytes) {
+        int result = 1;
+        for (byte value : bytes) {
+            result = 31 * result + value;
+        }
+        return result;
+    }
+
     static Path path() {
         return Path.of("u1-" + (files++) + ".bin");
     }
@@ -124,7 +165,9 @@ public final class Probe {
         }
         String[] rows = new String[ROUTES.length * CHARSETS.length * TEXTS.length
             + SHAPE_ROUTES.length * SHAPE_CHARSETS.length * SHORT_TEXTS.length
-            + LONE_ROUTES.length * CHARSETS.length];
+            + LONE_ROUTES.length * CHARSETS.length
+            + REVIEW_ROUTES.length * SHAPE_CHARSETS.length * SHORT_TEXTS.length
+            + REVIEW_LONE_ROUTES.length * CHARSETS.length];
         int next = 0;
         for (String route : ROUTES) {
             for (String c : CHARSETS) {
@@ -141,6 +184,18 @@ public final class Probe {
             }
         }
         for (String route : LONE_ROUTES) {
+            for (String c : CHARSETS) {
+                rows[next++] = route + "|" + c + "|lone";
+            }
+        }
+        for (String route : REVIEW_ROUTES) {
+            for (String c : SHAPE_CHARSETS) {
+                for (String t : SHORT_TEXTS) {
+                    rows[next++] = route + "|" + c + "|" + t;
+                }
+            }
+        }
+        for (String route : REVIEW_LONE_ROUTES) {
             for (String c : CHARSETS) {
                 rows[next++] = route + "|" + c + "|lone";
             }
@@ -822,6 +877,504 @@ public final class Probe {
                 long size = Files.readAllBytes(path).length;
                 Files.deleteIfExists(path);
                 return Long.toString(size);
+            }
+            case "file.pw.autoflush.fos": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(new FileOutputStream(path.toFile()), true, cs(c));
+                writer.println(t);
+                String before = hex(Files.readAllBytes(path)) + " " + path.toFile().length();
+                writer.close();
+                return before + " " + fileHex(path);
+            }
+            case "file.pw.autoflush.fw": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(new FileWriter(path.toFile(), cs(c)), true);
+                writer.println(t);
+                String before = hex(Files.readAllBytes(path)) + " " + Files.readAllBytes(path).length;
+                writer.close();
+                return before + " " + fileHex(path);
+            }
+            case "file.pw.printf.autoflush": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(new FileWriter(path.toFile(), cs(c)), true);
+                writer.printf("%s", t);
+                String before = hex(Files.readAllBytes(path));
+                writer.close();
+                return before + " " + fileHex(path);
+            }
+            case "file.pw.checkerror": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(path.toFile(), cs(c));
+                writer.print(t);
+                boolean error = writer.checkError();
+                String before = hex(Files.readAllBytes(path)) + " " + error;
+                writer.close();
+                return before + " " + fileHex(path);
+            }
+            case "file.pw.noautoflush": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(new FileWriter(path.toFile(), cs(c)), false);
+                writer.println(t);
+                String before = hex(Files.readAllBytes(path)) + " " + path.toFile().length();
+                writer.close();
+                return before + " " + fileHex(path);
+            }
+            case "file.ws.append.twice": {
+                Path path = path();
+                Files.writeString(path, t, cs(c), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                Files.writeString(path, t, cs(c), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                return path.toFile().length() + " " + fileHex(path);
+            }
+            case "file.ws.append.u8": {
+                Path path = path();
+                Files.writeString(path, t, cs(c));
+                Files.writeString(path, "é", StandardOpenOption.APPEND);
+                return fileHex(path);
+            }
+            case "file.ws.append.cs.after.u8": {
+                Path path = path();
+                Files.writeString(path, "é");
+                Files.writeString(path, t, cs(c), StandardOpenOption.APPEND);
+                return fileHex(path);
+            }
+            case "file.fw.append.default": {
+                Path path = path();
+                Writer first = new FileWriter(path.toFile(), cs(c));
+                first.write(t);
+                first.close();
+                Writer second = new FileWriter(path.toFile(), true);
+                second.write("é");
+                second.close();
+                return fileHex(path);
+            }
+            case "file.fw.cs.append.twice": {
+                Path path = path();
+                Writer first = new FileWriter(path.toFile(), cs(c), true);
+                first.write(t);
+                first.close();
+                Writer second = new FileWriter(path.toFile(), cs(c), true);
+                second.write(t);
+                second.close();
+                return path.toFile().length() + " " + fileHex(path);
+            }
+            case "file.fw.cs.append.pre": {
+                Path path = path();
+                Files.write(path, new byte[] {0x41});
+                Writer writer = new FileWriter(path.toFile(), cs(c), true);
+                writer.write(t);
+                writer.close();
+                return path.toFile().length() + " " + fileHex(path);
+            }
+            case "file.fw.cs.append.str": {
+                Path path = path();
+                Writer first = new FileWriter(path.toString(), cs(c), true);
+                first.write(t);
+                first.close();
+                Writer second = new FileWriter(path.toString(), cs(c), true);
+                second.write("Z");
+                second.close();
+                return fileHex(path);
+            }
+            case "file.bw.nio.append.twice": {
+                Path path = path();
+                Writer first = Files.newBufferedWriter(path, cs(c), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                first.write(t);
+                first.close();
+                Writer second = Files.newBufferedWriter(path, cs(c), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                second.write(t);
+                second.close();
+                return fileHex(path);
+            }
+            case "file.fw.cs.append.false": {
+                Path path = path();
+                Files.write(path, new byte[] {0x41});
+                Writer writer = new FileWriter(path.toFile(), cs(c), false);
+                writer.write(t);
+                writer.close();
+                return fileHex(path);
+            }
+            case "file.bw.bos.fos": {
+                Path path = path();
+                Writer writer = new BufferedWriter(new OutputStreamWriter(
+                    new BufferedOutputStream(new FileOutputStream(path.toFile())), cs(c)));
+                writer.write(t);
+                writer.close();
+                return path.toFile().length() + " " + fileHex(path);
+            }
+            case "file.dos.osw": {
+                Path path = path();
+                Writer writer = new OutputStreamWriter(
+                    new DataOutputStream(new FileOutputStream(path.toFile())), cs(c));
+                writer.write(t);
+                writer.close();
+                return fileHex(path);
+            }
+            case "file.pw.bos": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(
+                    new BufferedOutputStream(new FileOutputStream(path.toFile())), false, cs(c));
+                writer.print(t);
+                writer.close();
+                return fileHex(path);
+            }
+            case "bos.filter.osw": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(new FilterOutputStream(bytes), cs(c));
+                writer.write(t);
+                writer.flush();
+                return hex(bytes.toByteArray()) + " " + bytes.size();
+            }
+            case "bos.gzip.osw": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                java.util.zip.GZIPOutputStream gzip = new java.util.zip.GZIPOutputStream(bytes);
+                Writer writer = new OutputStreamWriter(gzip, cs(c));
+                writer.write(t);
+                writer.close();
+                return Integer.toString(bytes.size() > 0 ? 1 : 0);
+            }
+            case "bos.anon.osw": {
+                final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(new OutputStream() {
+                    @Override public void write(int b) {
+                        bytes.write(b);
+                    }
+                }, cs(c));
+                writer.write(t);
+                writer.flush();
+                return hex(bytes.toByteArray());
+            }
+            case "file.bw.bos.close": {
+                Path path = path();
+                Writer writer = new BufferedWriter(new OutputStreamWriter(
+                    new BufferedOutputStream(new FileOutputStream(path.toFile())), cs(c)));
+                writer.write(t);
+                writer.close();
+                return fileHex(path);
+            }
+            case "file.ps.bos": {
+                Path path = path();
+                PrintStream stream = new PrintStream(new BufferedOutputStream(new FileOutputStream(path.toFile())), false, cs(c));
+                stream.print(t);
+                stream.close();
+                return fileHex(path);
+            }
+            case "bos.osw.innerwrite": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer inner = new OutputStreamWriter(bytes, cs(c));
+                Writer outer = new BufferedWriter(inner);
+                outer.write(t);
+                outer.close();
+                try {
+                    inner.write("B");
+                    inner.flush();
+                } catch (java.io.IOException error) {
+                    return hex(bytes.toByteArray()) + " " + error.getMessage();
+                }
+                return hex(bytes.toByteArray()) + " no-error";
+            }
+            case "bos.osw.innerflush.after": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer inner = new OutputStreamWriter(bytes, cs(c));
+                Writer outer = new BufferedWriter(inner);
+                outer.write(t);
+                outer.close();
+                try {
+                    inner.flush();
+                } catch (java.io.IOException error) {
+                    return hex(bytes.toByteArray()) + " " + error.getMessage();
+                }
+                return hex(bytes.toByteArray()) + " no-error";
+            }
+            case "file.fw.innerwrite": {
+                Path path = path();
+                FileWriter inner = new FileWriter(path.toFile(), cs(c));
+                Writer outer = new BufferedWriter(inner);
+                outer.write(t);
+                outer.close();
+                try {
+                    inner.write("b");
+                    inner.close();
+                } catch (java.io.IOException error) {
+                    return error.getMessage() + " " + fileHex(path);
+                }
+                return "no-error " + fileHex(path);
+            }
+            case "file.osw.fosclose": {
+                Path path = path();
+                FileOutputStream stream = new FileOutputStream(path.toFile());
+                Writer writer = new OutputStreamWriter(stream, cs(c));
+                writer.write(t);
+                writer.close();
+                try {
+                    stream.write(66);
+                } catch (java.io.IOException error) {
+                    return error.getMessage() + " " + fileHex(path);
+                }
+                return "no-error " + fileHex(path);
+            }
+            case "file.pw.innerwrite": {
+                Path path = path();
+                Writer inner = new OutputStreamWriter(new FileOutputStream(path.toFile()), cs(c));
+                PrintWriter outer = new PrintWriter(inner);
+                outer.print(t);
+                outer.close();
+                try {
+                    inner.write("B");
+                    inner.flush();
+                } catch (java.io.IOException error) {
+                    return error.getMessage() + " " + fileHex(path);
+                }
+                return "no-error " + fileHex(path);
+            }
+            case "bos.osw.outerafterinner": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer inner = new OutputStreamWriter(bytes, cs(c));
+                Writer outer = new BufferedWriter(inner);
+                outer.write(t);
+                inner.close();
+                try {
+                    outer.write("b");
+                    outer.flush();
+                } catch (java.io.IOException error) {
+                    return hex(bytes.toByteArray()) + " " + error.getMessage();
+                }
+                return hex(bytes.toByteArray()) + " no-error";
+            }
+            case "sw.pw.innerwrite": {
+                java.io.StringWriter inner = new java.io.StringWriter();
+                PrintWriter outer = new PrintWriter(inner);
+                outer.print(t);
+                outer.close();
+                inner.write("B");
+                return units(inner.toString());
+            }
+            case "file.fw.length.big": {
+                Path path = path();
+                FileWriter writer = new FileWriter(path.toFile(), cs(c));
+                writer.write("a".repeat(9000));
+                long length = path.toFile().length();
+                writer.close();
+                long size = Files.readAllBytes(path).length;
+                Files.deleteIfExists(path);
+                return length + " " + size;
+            }
+            case "file.bw.length.big": {
+                Path path = path();
+                Writer writer = Files.newBufferedWriter(path, cs(c));
+                writer.write("a".repeat(20000));
+                long length = path.toFile().length();
+                writer.close();
+                long size = Files.readAllBytes(path).length;
+                Files.deleteIfExists(path);
+                return length + " " + size;
+            }
+            case "file.pw.length.big": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(path.toFile(), cs(c));
+                writer.print("a".repeat(20000));
+                long length = path.toFile().length();
+                writer.close();
+                long size = Files.readAllBytes(path).length;
+                Files.deleteIfExists(path);
+                return length + " " + size;
+            }
+            case "file.fw.length.small": {
+                Path path = path();
+                FileWriter writer = new FileWriter(path.toFile(), cs(c));
+                writer.write(t);
+                long before = path.toFile().length();
+                writer.close();
+                return before + " " + path.toFile().length();
+            }
+            case "file.fw.lines.unflushed": {
+                Path path = path();
+                FileWriter writer = new FileWriter(path.toFile(), cs(c));
+                writer.write("abc");
+                long lines = Files.lines(path).count();
+                writer.close();
+                return Long.toString(lines);
+            }
+            case "file.bw.fw.innerflush": {
+                Path path = path();
+                FileWriter inner = new FileWriter(path.toFile(), cs(c));
+                Writer outer = new BufferedWriter(inner);
+                outer.write(t);
+                inner.flush();
+                String before = hex(Files.readAllBytes(path));
+                outer.close();
+                return before + " " + fileHex(path);
+            }
+            case "file.empty.lines": {
+                Path path = path();
+                Files.writeString(path, "");
+                long lines = Files.lines(path).count();
+                return lines + " " + Files.readAllLines(path).size();
+            }
+            case "bos.osw.nullname": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, (String) null);
+                writer.write("A");
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.osw.nullcs": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, (Charset) null);
+                writer.write("A");
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.ps.nullname": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream stream = new PrintStream(bytes, true, (String) null);
+                stream.print("A");
+                return hex(bytes.toByteArray());
+            }
+            case "bos.ps.nullcs": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream stream = new PrintStream(bytes, true, (Charset) null);
+                stream.print("A");
+                return hex(bytes.toByteArray());
+            }
+            case "file.pw.badname": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(path.toString(), "nope");
+                writer.print("A");
+                writer.close();
+                return fileHex(path);
+            }
+            case "file.ps.badname": {
+                Path path = path();
+                PrintStream stream = new PrintStream(path.toString(), "nope");
+                stream.print("A");
+                stream.close();
+                return fileHex(path);
+            }
+            case "bos.osw.badname": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, "nope");
+                writer.write("A");
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.osw.nullwrite": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                writer.write((String) null);
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.bw.nullwrite": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new BufferedWriter(new OutputStreamWriter(bytes, cs(c)));
+                writer.write((String) null);
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.pw.nullwrite": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintWriter writer = new PrintWriter(bytes, false, cs(c));
+                writer.write((String) null);
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "file.ps.string.truncate": {
+                Path path = path();
+                Files.write(path, new byte[] {1, 2, 3});
+                PrintStream stream = new PrintStream(path.toString());
+                String before = hex(Files.readAllBytes(path));
+                stream.close();
+                return before;
+            }
+            case "bos.osw.getencoding.closed": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OutputStreamWriter writer = new OutputStreamWriter(bytes, cs(c));
+                writer.write(t);
+                writer.close();
+                return String.valueOf(writer.getEncoding());
+            }
+            case "file.ps.loop": {
+                Path path = path();
+                PrintStream stream = new PrintStream(new FileOutputStream(path.toFile()), false, cs(c));
+                for (int i = 0; i < 700; i++) {
+                    stream.println(t + i);
+                }
+                String before = path.toFile().length() + " " + sum(Files.readAllBytes(path));
+                stream.close();
+                return before + " " + sum(Files.readAllBytes(path));
+            }
+            case "file.lines.shapes": {
+                String[] texts = {"", "a", "a\n", "a\n\n", "a\r\nb", "a\rb", "\n", "\r\n", "a\n\nb\n"};
+                StringBuilder out = new StringBuilder();
+                for (String text : texts) {
+                    Path path = path();
+                    Files.writeString(path, text);
+                    long count = Files.lines(path).count();
+                    out.append(count).append(Files.readAllLines(path)).append(';');
+                    Files.deleteIfExists(path);
+                }
+                return out.toString();
+            }
+            case "file.bw.nio.write.create": {
+                Path path = path();
+                Files.write(path, new byte[] {0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e});
+                Writer writer = Files.newBufferedWriter(path, cs(c), StandardOpenOption.WRITE, StandardOpenOption.CREATE);
+                writer.write(t);
+                writer.close();
+                return fileHex(path);
+            }
+            case "file.bw.nio.create.truncate": {
+                Path path = path();
+                Files.write(path, new byte[] {0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e, 0x7e});
+                Writer writer = Files.newBufferedWriter(path, cs(c), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+                writer.write(t);
+                writer.close();
+                return fileHex(path);
+            }
+            case "bos.osw.getencoding": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OutputStreamWriter writer = new OutputStreamWriter(bytes, cs(c));
+                return String.valueOf(writer.getEncoding());
+            }
+            case "bos.osw.valueof.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                writer.write(String.valueOf((char) 0xd83d));
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.osw.substring.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                writer.write("😀".substring(0, 1));
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.ps.printobj.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream stream = new PrintStream(bytes, false, cs(c));
+                stream.print((Object) String.valueOf((char) 0xd83d));
+                return hex(bytes.toByteArray());
+            }
+            case "bos.ps.printf.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream stream = new PrintStream(bytes, false, cs(c));
+                stream.printf("%s", String.valueOf((char) 0xd83d));
+                return hex(bytes.toByteArray());
+            }
+            case "bos.pw.valueof.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintWriter writer = new PrintWriter(bytes, false, cs(c));
+                writer.print((Object) String.valueOf((char) 0xd83d));
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "file.bw.valueof.lone": {
+                Path path = path();
+                Writer writer = Files.newBufferedWriter(path, cs(c));
+                writer.write(String.valueOf((char) 0xd83d));
+                writer.close();
+                return fileHex(path);
             }
             default:
                 return "unknown route";

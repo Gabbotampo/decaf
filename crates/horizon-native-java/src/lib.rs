@@ -17788,6 +17788,53 @@ fn default_locale_changes_ascii_case(text: &str, upper: bool) -> bool {
     text.contains(if upper { 'i' } else { 'I' })
 }
 
+/// The lines of a file as `BufferedReader.readLine` (and `Files.lines`) split it: `\n`, `\r` and
+/// `\r\n` end a line, and a terminator at the end of the text starts no further, empty one.
+fn java_file_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let (mut lines, mut start, mut index) = (Vec::new(), 0, 0);
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\n' => {
+                lines.push(&text[start..index]);
+                index += 1;
+                start = index;
+            }
+            b'\r' => {
+                lines.push(&text[start..index]);
+                index += 1;
+                if bytes.get(index) == Some(&b'\n') {
+                    index += 1;
+                }
+                start = index;
+            }
+            _ => index += 1,
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod java_file_lines_tests {
+    use super::java_file_lines;
+
+    #[test]
+    fn a_terminator_ends_a_line_and_starts_no_empty_one() {
+        assert!(java_file_lines("").is_empty());
+        assert_eq!(java_file_lines("a"), ["a"]);
+        assert_eq!(java_file_lines("a\n"), ["a"]);
+        assert_eq!(java_file_lines("a\n\n"), ["a", ""]);
+        assert_eq!(java_file_lines("a\r\nb"), ["a", "b"]);
+        assert_eq!(java_file_lines("a\rb"), ["a", "b"]);
+        assert_eq!(java_file_lines("\n"), [""]);
+        assert_eq!(java_file_lines("\r\n"), [""]);
+        assert_eq!(java_file_lines("a\n\nb\n"), ["a", "", "b"]);
+    }
+}
+
 /// `java.io.File.hashCode` on Linux: `path.hashCode() ^ 1234321`.
 fn file_hash(path: &str) -> i32 {
     stable_hash(path) ^ 1234321
@@ -34628,15 +34675,7 @@ impl<H: Host> Runtime<'_, H> {
         text: String,
         charset: &str,
     ) -> Result<(), NativeError> {
-        let bytes = Self::encode_io_text(&text, charset).unwrap_or_else(|| {
-            let _ = self.host.unknown_operand_call(&MethodRef {
-                owner: "java/nio/file/Files".into(),
-                name: "writeString".into(),
-                descriptor: "(Ljava/nio/file/Path;Ljava/lang/CharSequence;)Ljava/nio/file/Path;"
-                    .into(),
-            });
-            text.as_bytes().to_vec()
-        });
+        let bytes = self.io_encode_counted(&text, charset, "writeString");
         self.ensure_io_capacity(&path, text.len() + bytes.len())?;
         self.io_file_bytes.insert(path.clone(), bytes);
         self.io_files.insert(path, text);
@@ -34850,12 +34889,59 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             self.io_writers.entry(key.clone()).or_default();
         }
-        self.io_writer_charsets
-            .entry(key.clone())
-            .or_insert_with(|| "UTF-8".into());
+        if truncate {
+            // A writer that opens the file itself starts its own encoder: nothing of an earlier
+            // writer's charset or appended prefix carries over.
+            self.io_writer_charsets.insert(key.clone(), "UTF-8".into());
+            self.io_mem.truncated(&key);
+        } else {
+            self.io_writer_charsets
+                .entry(key.clone())
+                .or_insert_with(|| "UTF-8".into());
+        }
         if !truncate && let Some(path) = key.strip_prefix("file:") {
             self.watch_writer_opened(path, false);
         }
+        Ok(())
+    }
+
+    /// Open a writer marker that appends to the file `path` (`FileWriter(file, true)`,
+    /// `Files.newBufferedWriter(path, APPEND)`): a new encoder over the file as it is now, so its
+    /// text is encoded alone (a UTF-16 writer writes its byte-order mark again) after the bytes
+    /// the file holds, in whatever charset they were written. Another writer still open over the
+    /// file, with its own buffer and position, is counted.
+    fn io_open_appending_writer(
+        &mut self,
+        r: &MethodRef,
+        marker: &str,
+        path: String,
+    ) -> Result<(), NativeError> {
+        let other_open = self.io_paths.iter().any(|(other, other_path)| {
+            other != marker
+                && *other_path == path
+                && !self.io_closed.contains(other)
+                && jar_object::key_class(other).is_some_and(io_mem_sink::is_file_writer)
+        });
+        if other_open {
+            self.host.unknown_operand_call(r)?;
+        }
+        self.ensure_io_capacity(&path, 0)?;
+        let key = format!("file:{path}");
+        self.io_paths.insert(marker.to_owned(), path.clone());
+        let text = self.io_files.get(&path).cloned().unwrap_or_default();
+        let bytes = self
+            .io_file_bytes
+            .get(&path)
+            .cloned()
+            .unwrap_or_else(|| text.as_bytes().to_vec());
+        self.io_mem
+            .begin_generation(&key, bytes.clone(), text.len());
+        self.io_writers.insert(key.clone(), text.clone());
+        self.io_writer_charsets.insert(key.clone(), "UTF-8".into());
+        self.watch_writer_opened(&path, false);
+        // The constructor creates the file when it is missing.
+        self.io_files.entry(path.clone()).or_insert(text);
+        self.io_file_bytes.entry(path).or_insert(bytes);
         Ok(())
     }
 
@@ -34863,20 +34949,7 @@ impl<H: Host> Runtime<'_, H> {
         let Some(wrapped) = jar_object::object_key(wrapped) else {
             return false;
         };
-        if !matches!(
-            jar_object::key_class(wrapped),
-            Some(
-                "java/io/BufferedWriter"
-                    | "java/io/FileWriter"
-                    | "java/io/OutputStreamWriter"
-                    | "java/io/StringWriter"
-                    | "java/io/PrintWriter"
-                    | "java/io/PrintStream"
-                    | "java/io/OutputStream"
-                    | "java/io/FileOutputStream"
-                    | "java/io/ByteArrayOutputStream"
-            )
-        ) {
+        if !jar_object::key_class(wrapped).is_some_and(io_mem_sink::is_chain_link) {
             return false;
         }
         let Some(key) = self.io_sink_key(wrapped) else {
@@ -34918,6 +34991,17 @@ impl<H: Host> Runtime<'_, H> {
         if key == "mem:system-out" {
             self.host.write_console(text);
         }
+        // The model's text cannot hold a lone surrogate: it holds U+FFFD there, where Java
+        // writes `?` or keeps the half for its encoder. A text with U+FFFD is therefore not
+        // known to be what the program wrote, and is counted (also when it was written).
+        if text.contains('\u{fffd}') {
+            self.mark_counted_io_sink(marker);
+            self.host.unknown_operand_call(&MethodRef {
+                owner: "java/io/Writer".into(),
+                name: "write".into(),
+                descriptor: "(Ljava/lang/String;)V".into(),
+            })?;
+        }
         let byte_sink = io_mem_sink::is_byte_sink(&key);
         let file_sink = key.starts_with("file:");
         self.io_writers
@@ -34939,10 +35023,176 @@ impl<H: Host> Runtime<'_, H> {
                 }
             } else if file_sink && class == "java/io/PrintStream" {
                 // A `PrintStream` passes every print straight to its stream.
-                self.io_commit(marker);
+                self.io_publish_print(marker, &key, text.len());
             }
         }
         Ok(())
+    }
+
+    /// A flush of `marker` (an explicit one, a `PrintWriter`'s autoFlush or `checkError`): what
+    /// the writers up to it hold reaches the sink, and a file shows it. A writer above `marker`
+    /// that still holds text back is not flushed by it, and the sink's text, which the file
+    /// would show, includes it: `false`, for the caller to count.
+    fn io_flush_published(&mut self, marker: &str) -> bool {
+        if self.io_mem.held_above(marker) {
+            self.mark_counted_io_sink(marker);
+            return false;
+        }
+        self.io_commit(marker);
+        self.io_mem.flushed(marker);
+        true
+    }
+
+    /// A `PrintStream` printed `added` bytes of text into the file sink `key`: publish them.
+    /// The file holds the bytes of the text before them already (a print before this one
+    /// published them), so only the added text is encoded and appended; a print that finds the
+    /// file otherwise, or the first, publishes the whole sink as a flush would.
+    fn io_publish_print(&mut self, marker: &str, key: &str, added: usize) {
+        let (Some(path), Some(total)) = (
+            self.io_paths.get(marker).cloned(),
+            self.io_writers.get(key).map(String::len),
+        ) else {
+            return;
+        };
+        let before = total.saturating_sub(added);
+        let charset = self
+            .io_writer_charsets
+            .get(key)
+            .map_or("UTF-8", String::as_str);
+        // The byte-order mark came with the first print: the rest is big-endian without one.
+        let step = if charset == "UTF-16" {
+            "UTF-16BE"
+        } else {
+            charset
+        };
+        let held = self.io_file_bytes.get(&path).map(Vec::len);
+        if self.io_mem.published(key) == Some((before, held.unwrap_or(0)))
+            && let Some(text) = self.io_writers.get(key)
+            && let Some(new_text) = text.get(before..)
+            && let Some(encoded) = Self::encode_io_text(new_text, step)
+        {
+            let new_text = new_text.to_owned();
+            let file = self.io_file_bytes.entry(path.clone()).or_default();
+            file.extend(encoded);
+            let length = file.len();
+            self.io_files
+                .entry(path.clone())
+                .or_default()
+                .push_str(&new_text);
+            self.io_mem.set_published(key, total, length);
+            self.watch_writer_committed(&path, length);
+            return;
+        }
+        self.io_commit(marker);
+        let length = self.io_file_bytes.get(&path).map_or(0, Vec::len);
+        self.io_mem.set_published(key, total, length);
+    }
+
+    /// The argument that names a stream or writer a constructor wraps, when the runtime does not
+    /// model that class as a link of a writer chain (`BufferedOutputStream`, `DataOutputStream`,
+    /// `GZIPOutputStream`, a program's own `OutputStream` or `Writer`): what the writer puts into
+    /// it is not known, and the constructor is counted.
+    fn io_unmodelled_stream_argument(r: &MethodRef, args: &[Value]) -> bool {
+        let parameters = descriptor_arguments(&r.descriptor);
+        matches!(
+            parameters.first().map(String::as_str),
+            Some("Ljava/io/OutputStream;" | "Ljava/io/Writer;")
+        ) && args
+            .first()
+            .and_then(jar_object::object_key)
+            .is_some_and(|key| !jar_object::key_class(key).is_some_and(io_mem_sink::is_chain_link))
+    }
+
+    /// The charset argument of a writer constructor (`OutputStreamWriter(out, cs)`,
+    /// `PrintStream(out, flag, name)`, `FileWriter(file, cs, append)`, ...): a `null` one throws
+    /// (`OutputStreamWriter` and `PrintStream` a `NullPointerException` naming the parameter,
+    /// as JDK 25 does), and a name the runtime does not know may or may not be supported: that
+    /// is counted rather than taken for UTF-8. `true` when the constructor was answered here.
+    fn io_charset_guard(&mut self, r: &MethodRef, args: &[Value]) -> Result<bool, NativeError> {
+        let parameters = descriptor_arguments(&r.descriptor);
+        let Some(position) = parameters.iter().enumerate().skip(1).find_map(|(i, p)| {
+            matches!(
+                p.as_str(),
+                "Ljava/nio/charset/Charset;" | "Ljava/lang/String;"
+            )
+            .then_some(i)
+        }) else {
+            return Ok(false);
+        };
+        let by_name = parameters[position] == "Ljava/lang/String;";
+        match args.get(position) {
+            Some(Value::Ref(None)) => {
+                if matches!(
+                    r.owner.as_str(),
+                    "java/io/OutputStreamWriter" | "java/io/PrintStream"
+                ) && parameters.first().map(String::as_str) == Some("Ljava/io/OutputStream;")
+                {
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/NullPointerException".into(),
+                        message: Some(if by_name { "charsetName" } else { "charset" }.into()),
+                        frame: None,
+                    });
+                }
+                self.host.unknown_operand_call(r)?;
+                Ok(true)
+            }
+            Some(value) if by_name => {
+                if expect_ref(value)
+                    .is_some_and(|name| jdk_model::canonical_charset(name).is_none())
+                {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// `Files.writeString(path, text, charset, APPEND)`: the file keeps the bytes it holds and
+    /// the text is encoded alone after them (a UTF-16 text brings its own byte-order mark).
+    fn io_append_encoded_file(
+        &mut self,
+        path: String,
+        text: String,
+        charset: &str,
+    ) -> Result<(), NativeError> {
+        let encoded = self.io_encode_counted(&text, charset, "writeString");
+        let mut bytes = self.io_file_bytes.get(&path).cloned().unwrap_or_else(|| {
+            self.io_files
+                .get(&path)
+                .map(|held| held.as_bytes().to_vec())
+                .unwrap_or_default()
+        });
+        let mut view = self.io_files.get(&path).cloned().unwrap_or_default();
+        view.push_str(&text);
+        bytes.extend(encoded);
+        self.ensure_io_capacity(&path, view.len() + bytes.len())?;
+        self.io_file_bytes.insert(path.clone(), bytes);
+        self.io_files.insert(path, view);
+        Ok(())
+    }
+
+    /// `text` encoded in `charset`, or counted (`api`) and taken as UTF-8 where the model does
+    /// not encode it exactly.
+    fn io_encode_counted(&mut self, text: &str, charset: &str, api: &str) -> Vec<u8> {
+        if text.contains('\u{fffd}') {
+            let _ = self.host.unknown_operand_call(&MethodRef {
+                owner: "java/nio/file/Files".into(),
+                name: api.into(),
+                descriptor: "(Ljava/nio/file/Path;Ljava/lang/CharSequence;)Ljava/nio/file/Path;"
+                    .into(),
+            });
+        }
+        Self::encode_io_text(text, charset).unwrap_or_else(|| {
+            let _ = self.host.unknown_operand_call(&MethodRef {
+                owner: "java/nio/file/Files".into(),
+                name: api.into(),
+                descriptor: "(Ljava/nio/file/Path;Ljava/lang/CharSequence;)Ljava/nio/file/Path;"
+                    .into(),
+            });
+            text.as_bytes().to_vec()
+        })
     }
 
     /// FileOutputStream writes are unbuffered and each stream has its own
@@ -34998,14 +35248,17 @@ impl<H: Host> Runtime<'_, H> {
                 .get(&key)
                 .map(String::as_str)
                 .unwrap_or("UTF-8");
-            let bytes = Self::encode_io_text(&text, charset).unwrap_or_else(|| {
+            let (before, skip) = self.io_mem.prefix(&key);
+            let written = text.get(skip..).unwrap_or_default();
+            let mut bytes = before.to_vec();
+            bytes.extend(Self::encode_io_text(written, charset).unwrap_or_else(|| {
                 let _ = self.host.unknown_operand_call(&MethodRef {
                     owner: "java/io/Writer".into(),
                     name: "write".into(),
                     descriptor: "(Ljava/lang/String;)V".into(),
                 });
-                text.as_bytes().to_vec()
-            });
+                written.as_bytes().to_vec()
+            }));
             self.watch_writer_committed(&path, bytes.len());
             self.io_file_bytes.insert(path.clone(), bytes);
             self.io_files.insert(path, text);
@@ -35401,6 +35654,11 @@ impl<H: Host> Runtime<'_, H> {
                     ("isDirectory", "()Z") => Value::Int(i32::from(
                         self.file_kind(&path) == file_attributes::FileKind::Directory,
                     )),
+                    // A writer holding more than its encoder's buffer may have let some of it
+                    // into the file already: the committed bytes are not the length.
+                    ("length", "()J") if self.io_mem.is_spilled(&format!("file:{path}")) => {
+                        return self.counted_unknown(r).map(Some);
+                    }
                     ("length", "()J") => Value::Long(self.io_file_bytes.get(&path).map_or_else(
                         || self.io_files.get(&path).map_or(0, String::len) as i64,
                         |bytes| bytes.len() as i64,
@@ -35572,9 +35830,8 @@ impl<H: Host> Runtime<'_, H> {
                         let Some(text) = self.io_files.get(&path).cloned() else {
                             return Ok(None);
                         };
-                        let lines = text
-                            .split('\n')
-                            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                        let lines = java_file_lines(&text)
+                            .into_iter()
                             .map(|line| Value::Ref(Some(line.to_owned())))
                             .collect();
                         self.new_array_list(lines)?
@@ -35597,9 +35854,8 @@ impl<H: Host> Runtime<'_, H> {
                         let Some(text) = self.io_files.get(&path).cloned() else {
                             return Ok(None);
                         };
-                        let lines = text
-                            .split('\n')
-                            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                        let lines = java_file_lines(&text)
+                            .into_iter()
                             .map(|line| Value::Ref(Some(line.to_owned())))
                             .collect();
                         self.new_stream(class, method, lines)
@@ -35682,17 +35938,18 @@ impl<H: Host> Runtime<'_, H> {
                             .get(1)
                             .map(|value| expect_string(value).to_owned())
                             .unwrap_or_default();
-                        let text = if append {
-                            format!(
-                                "{}{}",
-                                self.io_files.get(&path).cloned().unwrap_or_default(),
-                                text
-                            )
+                        if append {
+                            let held = self.io_files.get(&path).map_or(0, String::len);
+                            self.watch_whole_write(&path, held == 0 && text.is_empty());
+                            let charset = args.iter().rev().find_map(|value| {
+                                expect_ref(value).and_then(|text| text.strip_prefix("charset/"))
+                            });
+                            let charset = charset.unwrap_or("UTF-8").to_owned();
+                            self.io_append_encoded_file(path, text, &charset)?;
                         } else {
-                            text
-                        };
-                        self.watch_whole_write(&path, text.is_empty());
-                        self.io_store_file_with_charset_args(path, text, args)?;
+                            self.watch_whole_write(&path, text.is_empty());
+                            self.io_store_file_with_charset_args(path, text, args)?;
+                        }
                         args.first().cloned().unwrap_or(Value::Ref(None))
                     }
                     ("write", descriptor) if descriptor.starts_with("(Ljava/nio/file/Path;") => {
@@ -35811,6 +36068,9 @@ impl<H: Host> Runtime<'_, H> {
                     {
                         let value = self.new_object("java/io/BufferedWriter");
                         if let Some(writer) = jar_object::object_key(&value) {
+                            if self.io_charset_guard(r, args)? {
+                                return Ok(Some(value));
+                            }
                             self.io_open_writer(writer, Some(path), true)?;
                             self.io_set_writer_charset(writer, r, args);
                         }
@@ -35842,10 +36102,21 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                if Self::io_unmodelled_stream_argument(r, args) || self.io_charset_guard(r, args)? {
+                    if Self::io_unmodelled_stream_argument(r, args) {
+                        self.host.unknown_operand_call(r)?;
+                    }
+                    return Ok(Some(Value::Void));
+                }
+                // The trailing boolean of `FileWriter(file, [charset,] append)`; for the other
+                // constructors the second argument (`PrintWriter(out, autoFlush)`).
+                let flag = if r.owner == "java/io/FileWriter" {
+                    args.last()
+                } else {
+                    args.get(1)
+                };
                 let appending = r.descriptor.ends_with("Z)V")
-                    && args
-                        .get(1)
-                        .is_some_and(|value| expect_int(r, value).unwrap_or(0) != 0);
+                    && flag.is_some_and(|value| expect_int(r, value).unwrap_or(0) != 0);
                 // `PrintWriter(Writer)` and `PrintWriter(OutputStream)` wrap one
                 // of ours; a `File`/`String` argument is a file the constructor
                 // itself opens.
@@ -35859,7 +36130,12 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 } else {
                     let path = args.first().and_then(|value| self.io_path_of(value));
-                    self.io_open_writer(&marker, path, !appending)?;
+                    match path {
+                        Some(path) if appending && r.owner == "java/io/FileWriter" => {
+                            self.io_open_appending_writer(r, &marker, path)?;
+                        }
+                        path => self.io_open_writer(&marker, path, !appending)?,
+                    }
                 }
                 self.io_set_writer_charset(&marker, r, args);
                 // `PrintWriter(Writer|OutputStream, autoFlush[, ...])`: `println`, `printf` and
@@ -35884,6 +36160,13 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                if Self::io_unmodelled_stream_argument(r, args) {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
+                if self.io_charset_guard(r, args)? {
+                    return Ok(Some(Value::Void));
+                }
                 if !args
                     .first()
                     .is_some_and(|value| self.io_bind_writer(&marker, value))
@@ -35898,6 +36181,10 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                if Self::io_unmodelled_stream_argument(r, args) {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
                 if !args
                     .first()
                     .is_some_and(|value| self.io_bind_writer(&marker, value))
@@ -35926,6 +36213,18 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                // A stream the runtime does not model under the `PrintStream`, and a file the
+                // constructor opens (and truncates) itself, are counted.
+                if Self::io_unmodelled_stream_argument(r, args)
+                    || r.descriptor.starts_with("(Ljava/lang/String;")
+                    || r.descriptor.starts_with("(Ljava/io/File;")
+                {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
+                if self.io_charset_guard(r, args)? {
+                    return Ok(Some(Value::Void));
+                }
                 if !args
                     .first()
                     .is_some_and(|value| self.io_bind_writer(&marker, value))
@@ -36062,6 +36361,37 @@ impl<H: Host> Runtime<'_, H> {
                 let file_output_byte_array = r.owner == "java/io/FileOutputStream"
                     && r.name == "write"
                     && matches!(r.descriptor.as_str(), "([B)V" | "([BII)V");
+                // A writer whose stream or inner writer was closed on its own (not through this
+                // writer) fails at its next write or flush, as its own encoder or buffer is not
+                // told: not modelled, counted.
+                if !is_closed
+                    && matches!(
+                        r.name.as_str(),
+                        "write"
+                            | "append"
+                            | "print"
+                            | "println"
+                            | "printf"
+                            | "format"
+                            | "newLine"
+                            | "flush"
+                            | "checkError"
+                    )
+                    && self.io_mem.wrapped_chain(&marker).iter().any(|inner| {
+                        self.io_closed.contains(inner)
+                            && !matches!(
+                                jar_object::key_class(inner),
+                                Some("java/io/StringWriter" | "java/io/ByteArrayOutputStream")
+                            )
+                    })
+                {
+                    self.mark_counted_io_sink(&marker);
+                    return self.counted_unknown(r).map(Some);
+                }
+                if is_closed && r.name == "getEncoding" && r.descriptor == "()Ljava/lang/String;" {
+                    // A closed encoder has no name.
+                    return Ok(Some(Value::Ref(None)));
+                }
                 if is_closed && !file_output_byte_array && r.name != "close" {
                     match marker_class {
                         // The encoder's own text, for a write and for a flush alike.
@@ -36089,6 +36419,31 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 Ok(Some(match (r.name.as_str(), r.descriptor.as_str()) {
+                    // `write((String) null)` throws from the line that takes its length; the
+                    // writers that do not (`StringWriter` appends "null") are counted.
+                    ("write", "(Ljava/lang/String;)V")
+                        if matches!(args.first(), Some(Value::Ref(None))) =>
+                    {
+                        let variable = match marker_class {
+                            "java/io/OutputStreamWriter"
+                            | "java/io/BufferedWriter"
+                            | "java/io/FileWriter" => "str",
+                            "java/io/PrintWriter" => "s",
+                            _ => return self.counted_unknown(r).map(Some),
+                        };
+                        return Err(NativeError::UncaughtException {
+                            class: "java/lang/NullPointerException".into(),
+                            message: Some(format!(
+                                "Cannot invoke \"String.length()\" because \"{variable}\" is null"
+                            )),
+                            frame: None,
+                        });
+                    }
+                    ("write", "(Ljava/lang/String;II)V")
+                        if matches!(args.first(), Some(Value::Ref(None))) =>
+                    {
+                        return self.counted_unknown(r).map(Some);
+                    }
                     ("write", "(Ljava/lang/String;)V") => {
                         let text = args.first().map(expect_string).unwrap_or_default();
                         self.io_write(&marker, text)?;
@@ -36408,8 +36763,11 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         self.io_write(&marker, &text)?;
                         // `PrintWriter.println` flushes when the writer was built with `autoFlush`.
-                        if r.name == "println" && self.io_mem.autoflush(&marker) {
-                            self.io_mem.flushed(&marker);
+                        if r.name == "println"
+                            && self.io_mem.autoflush(&marker)
+                            && !self.io_flush_published(&marker)
+                        {
+                            return self.counted_unknown(r).map(Some);
                         }
                         Value::Void
                     }
@@ -36429,34 +36787,51 @@ impl<H: Host> Runtime<'_, H> {
                             return Ok(None);
                         };
                         self.io_write(&marker, &text)?;
-                        if self.io_mem.autoflush(&marker) {
-                            self.io_mem.flushed(&marker);
+                        if self.io_mem.autoflush(&marker) && !self.io_flush_published(&marker) {
+                            return self.counted_unknown(r).map(Some);
                         }
                         receiver.cloned().unwrap_or(Value::Void)
                     }
                     ("flush", "()V") => {
-                        self.io_commit(&marker);
-                        self.io_mem.flushed(&marker);
+                        if !self.io_flush_published(&marker) {
+                            return self.counted_unknown(r).map(Some);
+                        }
                         Value::Void
                     }
                     ("close", "()V") => {
                         if !self.io_closed.contains(&marker) {
-                            self.io_commit(&marker);
-                            self.io_mem.flushed(&marker);
+                            // A writer above this one that holds text back cannot write it to
+                            // what this close closes: counted.
+                            if !self.io_flush_published(&marker) {
+                                return self.counted_unknown(r).map(Some);
+                            }
                             // `StringWriter.close` and `ByteArrayOutputStream.close` do
-                            // nothing: both stay open.
+                            // nothing: both stay open. Closing a writer closes what it wraps.
                             if !matches!(
                                 marker_class,
                                 "java/io/StringWriter" | "java/io/ByteArrayOutputStream"
                             ) {
                                 self.io_closed.insert(marker.clone());
+                                for inner in self.io_mem.wrapped_chain(&marker) {
+                                    if !matches!(
+                                        jar_object::key_class(&inner),
+                                        Some(
+                                            "java/io/StringWriter"
+                                                | "java/io/ByteArrayOutputStream"
+                                        )
+                                    ) {
+                                        self.io_closed.insert(inner);
+                                    }
+                                }
                             }
                         }
                         Value::Void
                     }
                     // `checkError` flushes the stream first.
                     ("checkError", "()Z") => {
-                        self.io_mem.flushed(&marker);
+                        if !self.io_flush_published(&marker) {
+                            return self.counted_unknown(r).map(Some);
+                        }
                         Value::Int(0)
                     }
                     // A `StringWriter` answers its text and a settled
