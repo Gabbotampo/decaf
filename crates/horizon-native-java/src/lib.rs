@@ -37164,9 +37164,13 @@ impl<H: Host> Runtime<'_, H> {
                 // the adapter list, the naming and exclusion strategies, `@Expose`,
                 // the date format, the version or the number strategies, so none of
                 // those options can change its text (the oracle of
-                // `fixture_gson_tojson_element`, one row per option). Only the
-                // writer's own options apply, and `style` holds them. A value that
-                // is not a modelled tree (a null is `null`) stays counted.
+                // `fixture_gson_tojson_element`, one row per option). What does
+                // apply is the writer's formatting, and the `Gson`'s `htmlSafe`,
+                // `serializeNulls` and strictness: the `String` and `Appendable`
+                // forms write with a fresh writer built from `style`, and the
+                // `JsonWriter` form sets them on the given writer for the call
+                // (its arm below). A value that is not a modelled tree (a null is
+                // `null`) stays counted.
                 let writes_tree = r.name == "toJson"
                     && r.descriptor.starts_with("(Lcom/google/gson/JsonElement;")
                     && args.first().is_some_and(|tree| {
