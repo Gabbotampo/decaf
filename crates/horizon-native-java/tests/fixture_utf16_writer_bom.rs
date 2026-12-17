@@ -431,6 +431,12 @@ fn lone_surrogates_that_reach_a_writer_through_strings_are_counted() {
         "bos.ps.printf.lone|UTF-16|lone",
         "bos.pw.valueof.lone|ISO-8859-1|lone",
         "file.bw.valueof.lone|UTF-16LE|lone",
+        "bos.osw.builder.lone|UTF-8|lone",
+        "bos.osw.newstring.lone|UTF-16|lone",
+        "bos.osw.chartostring.lone|US-ASCII|lone",
+        "bos.osw.concat.lone|UTF-8|lone",
+        "bos.osw.array.lone|UTF-16LE|lone",
+        "file.pw.printobj.lone|UTF-8|lone",
     ]);
 }
 

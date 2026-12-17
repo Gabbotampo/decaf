@@ -42,9 +42,11 @@ What stays counted, and why (each is a row of `java25.txt` the runtime does not 
 - a character the charset cannot encode (`US-ASCII`/`ISO-8859-1` with `é中`, `😀`): Java writes
   `?`; the model does not make the replacement;
 - a lone surrogate, in a literal, through `write(int)`, `append(char)` or a range that cuts a pair,
-  and through `String.valueOf(char)`, `substring`, `print(Object)` or `printf`: the model's text
-  cannot hold it and holds U+FFFD instead, so every text with a U+FFFD that reaches a writer is
-  counted (a genuine U+FFFD is counted too: the runtime cannot tell the two apart);
+  and through `String.valueOf(char)`, `substring`, `StringBuilder`, `new String(char[])`,
+  `Character.toString`, `print(Object)` or `printf` (18 rows of the oracle; the String model counts
+  each of them already). The model's text cannot hold a lone surrogate and holds U+FFFD instead, so
+  every text with a U+FFFD that reaches a writer is counted too, a genuine U+FFFD with it (the
+  runtime cannot tell the two apart);
 - a read of a `ByteArrayOutputStream` while a writer over it holds text back (no flush or close
   since the last write), more than 2000 units held back (the encoder spills at 8192 bytes), a
   second writer over the same stream (its own buffer, its own byte-order mark), raw `write(int)`

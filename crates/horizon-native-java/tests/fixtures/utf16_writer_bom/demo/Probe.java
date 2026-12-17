@@ -90,6 +90,8 @@ public final class Probe {
     static final String[] REVIEW_LONE_ROUTES = {
         "bos.osw.valueof.lone", "bos.osw.substring.lone", "bos.ps.printobj.lone",
         "bos.ps.printf.lone", "bos.pw.valueof.lone", "file.bw.valueof.lone",
+        "bos.osw.builder.lone", "bos.osw.newstring.lone", "bos.osw.chartostring.lone",
+        "bos.osw.concat.lone", "bos.osw.array.lone", "file.pw.printobj.lone",
     };
 
     static int files;
@@ -1385,6 +1387,51 @@ public final class Probe {
                 writer.print((Object) String.valueOf((char) 0xd83d));
                 writer.close();
                 return hex(bytes.toByteArray());
+            }
+            case "bos.osw.builder.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                writer.write(new StringBuilder().append((char) (0xd800 + c.length())).toString());
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.osw.newstring.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                writer.write(new String(new char[] {(char) (0xd800 + c.length())}));
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.osw.chartostring.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                writer.write(Character.toString((char) (0xd800 + c.length())));
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.osw.concat.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                char half = (char) (0xd800 + c.length());
+                writer.write("" + half);
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "bos.osw.array.lone": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                Writer writer = new OutputStreamWriter(bytes, cs(c));
+                char[] units = {'x', (char) (0xd800 + c.length())};
+                writer.write(new String(units, 1, 1));
+                writer.close();
+                return hex(bytes.toByteArray());
+            }
+            case "file.pw.printobj.lone": {
+                Path path = path();
+                PrintWriter writer = new PrintWriter(path.toFile(), cs(c));
+                Object half = String.valueOf((char) (0xd800 + c.length()));
+                writer.print(half);
+                writer.close();
+                return fileHex(path);
             }
             case "file.bw.valueof.lone": {
                 Path path = path();
