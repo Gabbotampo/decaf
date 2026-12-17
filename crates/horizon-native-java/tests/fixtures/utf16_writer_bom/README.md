@@ -20,6 +20,19 @@ writer closed through the writer that wraps it (and the other way round), `Files
 file, lone surrogates reaching a writer through `String.valueOf(char)`, `substring`, `print(Object)` and
 `printf`, and null or unknown charsets and a null text.
 
+The third block of rows (`FIX_FULL_ROUTES`, `FIX_CHARSET_ROUTES` and `FIX_ROUTES` in the probe, from row 1643)
+holds what the second review found wrong, all of it silent: `Files.write(path, lines[, charset])`
+(over every charset and four texts), readers that decode a file's bytes in a charset
+(`InputStreamReader(FileInputStream, cs)`, `FileReader(file, cs)`, `Files.lines/readAllLines/readString/newBufferedReader`
+with a charset, and raw byte shapes: an odd byte, byte-order marks, a surrogate pair, a lone surrogate); raw bytes
+and writers over one `FileOutputStream` or `Files.newOutputStream` stream (the UTF-8 byte-order-mark idiom, `write(65)`
+before or after the writer, a byte array, text held back, a `PrintWriter`); two writers over one stream (each
+with its own byte-order mark, the order they flush in, closing both) and two `FileWriter`s over one file; a file deleted
+or moved while a writer has it open; files Java refuses to open for writing (a missing parent, a directory, a file used
+as a directory, the root, a path under `/tmp`); a `null` stream, writer or file given to a constructor and a buffer size of
+0 or less. The `open.*` rows print the exception class only for the constructors (the message is the operating
+system's, in its locale); a user other than root runs the probe (`open.fw.root` is a permission error for such a user).
+
 `java25.txt` is the unedited output of `demo.Probe` on JDK 25, one `route|charset|text=result`
 line per row (`-` is no bytes). Run it in an empty directory: the file routes create and delete
 `u1-N.bin` there. Generated on the build machine (Linux x86_64), from a clean copy of this folder:
@@ -82,3 +95,29 @@ of a closed writer is `null`; `write((String) null)` throws the `NullPointerExce
 `OutputStreamWriter`, `BufferedWriter`, `FileWriter` and `PrintWriter`; `Files.lines` and
 `readAllLines` split lines as `BufferedReader` does; a `PrintStream` over a file encodes only what a
 print added.
+
+Answered by the second review's fixes, each with oracle rows (and a test that the neighbouring shapes stay counted):
+`Files.write(path, lines[, charset])` with a list of strings stores the lines, each followed by `\n`, encoded as one text
+(one byte-order mark for `UTF-16`; the file the JDK writes, truncated first); a `null` first operand of
+`OutputStreamWriter`, `PrintWriter(OutputStream|Writer[, flag])`, `PrintStream(OutputStream[, flag[, name]])`,
+`FileWriter(String|File[, append])`, `PrintWriter(String|File)`, `FileOutputStream(File|String)` and `BufferedWriter`
+throws the `NullPointerException` JDK 25 throws (message included), a buffer size of 0 or less the
+`IllegalArgumentException` of `BufferedWriter` and `BufferedReader` (after the `null` check); `InputStreamReader` and
+`FileReader` decode the bytes of the file in `ISO-8859-1`, `US-ASCII` (a byte above 0x7f is one U+FFFD),
+`UTF-16`, `UTF-16BE` and `UTF-16LE` (`UTF-16` drops and follows a byte-order mark, big-endian without one).
+
+Counted by the second review's fixes: a writer, print writer or print stream built over a file stream that raw bytes
+went into or that another chain wraps, and a raw `write` to a stream a chain wraps; any `FileWriter`, `PrintWriter`,
+`Files.newBufferedWriter`, `Files.newOutputStream` or `FileOutputStream` opened over a file another writer has open (the
+runtime keeps one text per file, Java one position per writer); `File.delete`, `Files.delete`, `Files.deleteIfExists` and
+`Files.move`/`copy` of a file a writer has open; a write-open of a file that is a directory, whose parent is not a
+directory the model knows (a missing one, a file, the root) for the constructors, `Files.write`, `Files.writeString`,
+`Files.newBufferedWriter` and `Files.newOutputStream`; a `null` operand of a shape the oracle does not show (a
+`Charset` variant of `PrintStream`, `FileWriter(File, Charset)`...); `Files.write(path, lines)` with a set, a list of
+character sequences that are not strings, a `null` line or a character the charset cannot encode; an `InputStreamReader`
+or `FileReader` over a file of bytes that are not UTF-8 (the replacement count of the decoder), over odd or malformed
+`UTF-16`, in a charset it does not decode, or with a `Charset` or name it does not know; `Files.lines` with a charset
+that is not UTF-8.
+`Reader.read()` of text with a supplementary character returned the high surrogate and dropped the low
+one (found by the reader rows): that read is counted. A file written under `/tmp` (the host's temporary
+directory, which exists) is not taken for a missing parent: `tmp.*` rows.

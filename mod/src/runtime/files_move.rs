@@ -106,6 +106,14 @@ impl<H: Host> Runtime<'_, H> {
                 (None, _) => return self.host.unknown_operand_call(r).map(Some),
             }
         }
+        // A file a writer has open stays the writer's when it is moved or replaced (Java keeps
+        // writing to the inode, under its new name or none): the model keeps the writer's text
+        // under the name, so the call is counted.
+        if (moving && self.io_path_open_for_writing(&source))
+            || self.io_path_open_for_writing(&target)
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
         let Some(text) = self.io_files.get(&source).cloned() else {
             if library_dispatch::resource_text(&mut *self.host, &source).is_some() {
                 return self.host.unknown_operand_call(r).map(Some);

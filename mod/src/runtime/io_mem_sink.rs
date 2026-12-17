@@ -37,6 +37,13 @@ pub(crate) struct IoMem {
     /// File sinks a `PrintStream` publishes print by print: how much of the sink's text the file
     /// already holds, so a print encodes only what it added.
     published: BTreeMap<String, (usize, usize)>,
+    /// File streams (`FileOutputStream`, `Files.newOutputStream`) a writer chain was built over.
+    /// Each chain keeps its own encoder, buffer and byte-order mark, and raw bytes written to the
+    /// stream go around it, so the order and count of the bytes the file holds is not the sink's
+    /// text: a second chain, or raw bytes before or after one, are counted.
+    chained: BTreeSet<String>,
+    /// The writers and streams opened over a file in this run.
+    opened: BTreeSet<String>,
 }
 
 impl IoMem {
@@ -49,6 +56,26 @@ impl IoMem {
         let count = self.chains.entry(sink.to_owned()).or_default();
         *count += 1;
         *count
+    }
+
+    /// The writer or stream `marker` was opened over a file.
+    pub(crate) fn opened(&mut self, marker: &str) {
+        self.opened.insert(marker.to_owned());
+    }
+
+    /// Whether the writer or stream `marker` was opened over a file in this run.
+    pub(crate) fn is_opened(&self, marker: &str) -> bool {
+        self.opened.contains(marker)
+    }
+
+    /// A chain was built over the file stream `stream`.
+    pub(crate) fn chain_over_stream(&mut self, stream: &str) {
+        self.chained.insert(stream.to_owned());
+    }
+
+    /// Whether a chain was ever built over the file stream `stream`.
+    pub(crate) fn stream_has_chain(&self, stream: &str) -> bool {
+        self.chained.contains(stream)
     }
 
     pub(crate) fn set_autoflush(&mut self, marker: &str) {
@@ -174,6 +201,18 @@ pub(crate) fn is_byte_sink(sink: &str) -> bool {
     sink.starts_with("mem:") && sink.contains("java/io/ByteArrayOutputStream#")
 }
 
+/// Whether the writer or stream `marker` encodes into the file stream `wrapped` it was built over
+/// (an `OutputStreamWriter`, `PrintWriter` or `PrintStream` over a `FileOutputStream`, which is also
+/// what `Files.newOutputStream` returns).
+pub(crate) fn chains_over_file_stream(marker: &str, wrapped: &str) -> bool {
+    crate::runtime::jar_object::key_class(marker).is_some_and(|class| {
+        matches!(
+            class,
+            "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
+        )
+    }) && crate::runtime::jar_object::key_class(wrapped) == Some("java/io/FileOutputStream")
+}
+
 /// Whether `class` is a writer that holds text back until it is flushed.
 pub(crate) fn buffers_chars(class: &str) -> bool {
     matches!(
@@ -230,6 +269,15 @@ pub(crate) fn is_chain_link(class: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chain_over_a_file_stream_is_remembered() {
+        let mut mem = IoMem::default();
+        assert!(!mem.stream_has_chain("stream"));
+        mem.chain_over_stream("stream");
+        assert!(mem.stream_has_chain("stream"));
+        assert!(!mem.stream_has_chain("other"));
+    }
 
     #[test]
     fn flush_clears_the_writer_and_the_ones_it_wraps_only() {

@@ -106,6 +106,42 @@ fn check_slice(slice: usize, slices: usize) {
     );
 }
 
+/// Not a check: `U1_DUMP=<file> cargo test -p horizon-native-java --test fixture_utf16_writer_bom
+/// dump_rows -- --ignored` writes `key|counted|line` for every row, which is how `answered.txt` is
+/// regenerated (the rows with no count whose line is the JDK's) and how a row is looked at;
+/// `U1_ONLY=<text>` runs only the rows whose key contains the text.
+#[test]
+#[ignore = "writes the runtime's line and count for every row to $U1_DUMP"]
+fn dump_rows() {
+    let Ok(target) = std::env::var("U1_DUMP") else {
+        return;
+    };
+    let mut runner = Runner::new("utf16-writer-bom-dump");
+    let mut out = String::new();
+    // `U1_ONLY=text` runs only the rows whose key contains it (rows share one runtime, so a row
+    // can depend on the ones before it: run the pair together).
+    let only = std::env::var("U1_ONLY").unwrap_or_default();
+    for (index, oracle) in ORACLE.lines().enumerate() {
+        let key = oracle.split_once('=').unwrap().0;
+        if !key.contains(&only) {
+            continue;
+        }
+        let before = runner.host.unknown_host_calls();
+        let (line, counted) = runner.row(index);
+        let exact = counted == 0 && line == oracle;
+        // The calls this row counted, by name (the host keeps a running table).
+        let after = runner.host.unknown_host_calls();
+        let calls = after
+            .iter()
+            .filter(|call| !before.contains(call))
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!("{key}\t{counted}\t{exact}\t{line}\t{calls}\n"));
+    }
+    std::fs::write(target, out).unwrap();
+}
+
 #[test]
 fn rows_slice_0_answer_the_jdk_line_or_are_counted() {
     check_slice(0, 4);
@@ -475,4 +511,251 @@ fn a_print_stream_over_a_file_publishes_each_print_without_encoding_the_whole_te
         "file.ps.loop|UTF-16|bmp",
         "file.ps.loop|UTF-16LE|emoji",
     ]);
+}
+
+// What the second review of the writer family found (rows from `FIX_*` in the probe): each test
+// holds the shapes the runtime answers to the JDK's line, and the neighbouring shapes it cannot
+// answer to being counted.
+
+#[test]
+fn files_write_of_lines_stores_the_encoded_lines_and_counts_what_it_cannot_encode() {
+    let mut runner = Runner::new("utf16-writer-bom-lines");
+    // `Files.write(path, lines[, charset])` stored an empty file, so a later read answered empty
+    // or 0 and `readAllBytes` answered no bytes.
+    runner.assert_exact(&[
+        "lines.write.cs|UTF-8|bmp",
+        "lines.write.cs|UTF-8|emoji",
+        "lines.write.cs|UTF-8|empty",
+        // One byte-order mark for the whole file, not one per line.
+        "lines.write.cs|UTF-16|bmp",
+        "lines.write.cs|UTF-16|empty",
+        "lines.write.cs|UTF-16LE|emoji",
+        "lines.write.cs|UTF-16BE|bmp",
+        "lines.write.cs|US-ASCII|ascii",
+        "lines.write.cs|ISO-8859-1|ascii",
+        "lines.write.default|UTF-8|bmp",
+        "lines.write.array|UTF-16|emoji",
+        // The file an earlier write left is truncated, an empty line is one separator and no
+        // line is no byte.
+        "lines.write.truncate|UTF-8|bmp",
+        "lines.write.emptyline|UTF-16|bmp",
+        "lines.write.emptylist|UTF-8|bmp",
+        // The file then reads back: `readAllLines`, `readString`, `readAllBytes`, the returned path.
+        "lines.write.readback|UTF-8|bmp",
+        "lines.write.readback|UTF-8|emoji",
+    ]);
+    // A character the charset cannot encode throws `UnmappableCharacterException` in Java, after
+    // the lines before it reached the file; lines that are not a list of strings, a `null` line
+    // (`NullPointerException`, the file half written) and the options that append are not modelled.
+    runner.assert_counted(&[
+        "lines.write.cs|US-ASCII|bmp",
+        "lines.write.cs|US-ASCII|emoji",
+        "lines.write.cs|ISO-8859-1|bmp",
+        "lines.write.cs|ISO-8859-1|emoji",
+        "lines.write.set|UTF-8|bmp",
+        "lines.write.sb|UTF-8|bmp",
+        "lines.write.null|UTF-8|bmp",
+        "lines.write.append|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn raw_bytes_around_a_writer_over_a_file_stream_are_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-raw");
+    // The byte-order-mark idiom wrote `efbbbf` and lost it; `write(65)` before or after the
+    // writer, a byte array, text held back while bytes went around it, a `PrintWriter` over the
+    // stream: each landed at the wrong offset, silently.
+    runner.assert_counted(&[
+        "fos.bom.osw|UTF-8|bmp",
+        "nio.bom.osw|UTF-8|bmp",
+        "fos.byte.osw|UTF-8|bmp",
+        "fos.bytes.osw|UTF-8|bmp",
+        "fos.osw.then.byte|UTF-8|bmp",
+        "nio.osw.then.byte|UTF-8|bmp",
+        "fos.pw.then.byte|UTF-8|bmp",
+        "fos.pw.osw.then.byte|UTF-16|bmp",
+        "fos.osw.unflushed.bytes|UTF-8|bmp",
+    ]);
+    // A writer alone over the stream, and raw bytes alone, stay exact.
+    runner.assert_exact(&[
+        "fos.osw.single|UTF-8|bmp",
+        "fos.osw.single|UTF-16|emoji",
+        "fos.raw.only|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn two_writers_over_one_file_stream_are_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-two");
+    // Each writer has its own encoder and byte-order mark and flushes on its own: the second
+    // `UTF-16` mark was missing, and writers that flushed in another order than they wrote landed
+    // in the wrong order.
+    runner.assert_counted(&[
+        "fos.two.osw.bom|UTF-16|bmp",
+        "fos.two.osw.bom|UTF-8|bmp",
+        "fos.two.osw.order|UTF-8|bmp",
+        "fos.two.osw.closeorder|UTF-8|bmp",
+        "fos.two.ps|UTF-16|bmp",
+        "nio.two.osw|UTF-16|bmp",
+        "fos.two.pw|UTF-8|bmp",
+        "fos.ps.osw.mix|UTF-8|bmp",
+    ]);
+    // Two writers on one file, each opened by its own constructor.
+    runner.assert_counted(&[
+        "fw.two.trunc|UTF-8|bmp",
+        "fw.two.offset|UTF-8|bmp",
+        "fw.two.pw|UTF-8|bmp",
+    ]);
+    // One after the other is two writers one at a time.
+    runner.assert_exact(&["fw.one.ok|UTF-8|bmp", "fw.one.ok|UTF-16|emoji"]);
+}
+
+#[test]
+fn readers_decode_the_bytes_of_a_file_in_their_charset() {
+    let mut runner = Runner::new("utf16-writer-bom-readers");
+    // `Files.write(path, bytes)` then `InputStreamReader(FileInputStream, UTF_16)` read U+FFFD and
+    // NULs; the ISO-8859-1 read of bytes above 0x7f read U+FFFD.
+    runner.assert_exact(&[
+        "rd.isr.fis|UTF-16|bmp",
+        "rd.isr.fis|UTF-16LE|bmp",
+        "rd.isr.fis|UTF-16BE|ascii",
+        "rd.isr.fis|ISO-8859-1|bmp",
+        "rd.isr.fis|US-ASCII|bmp",
+        "rd.isr.name|UTF-16|bmp",
+        "rd.filereader|UTF-16|bmp",
+        "rd.filereader|ISO-8859-1|empty",
+        "rd.raw.even|UTF-16|raw",
+        "rd.raw.even|UTF-16LE|raw",
+        "rd.raw.even|ISO-8859-1|raw",
+        "rd.raw.even|US-ASCII|raw",
+        "rd.raw.even.fr|UTF-16BE|raw",
+        // A byte-order mark is dropped by `UTF-16` and kept by the other two.
+        "rd.raw.bebom|UTF-16|raw",
+        "rd.raw.bebom|UTF-16BE|raw",
+        "rd.raw.lebom|UTF-16|raw",
+        "rd.raw.lebom|UTF-16LE|raw",
+        "rd.raw.bomonly|UTF-16|raw",
+        "rd.raw.pair|UTF-16LE|raw",
+        "rd.raw.odd|ISO-8859-1|raw",
+        "rd.raw.odd|US-ASCII|raw",
+        "rd.raw.empty|UTF-16|raw",
+    ]);
+    // Input that Java's decoder replaces (an odd byte, a lone surrogate, a malformed UTF-8
+    // sequence) is counted, as is a reader the model does not decode in that charset.
+    runner.assert_counted(&[
+        "rd.raw.odd|UTF-16|raw",
+        "rd.raw.odd|UTF-16LE|raw",
+        "rd.raw.odd|UTF-8|raw",
+        "rd.raw.lonehigh|UTF-16|raw",
+        "rd.raw.pair|UTF-8|raw",
+        // `read()` of a supplementary character is two reads, and the text cannot be left holding
+        // the low surrogate: it returned the high one and dropped the other.
+        "rd.raw.pair|UTF-16|raw",
+        "rd.isr.fis|UTF-16|emoji",
+        "br.size1|UTF-8|emoji",
+        // `Files.lines` and the `Files` readers take a charset of their own.
+        "rd.lines.cs|UTF-16|bmp",
+        "rd.readalllines.cs|UTF-16|bmp",
+        "rd.readstring.cs|ISO-8859-1|bmp",
+        "rd.newbr.cs|UTF-16|bmp",
+    ]);
+}
+
+#[test]
+fn a_file_deleted_or_moved_under_a_writer_is_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-delete");
+    // The writer commits to its original path: the file came back after `File.delete` and the
+    // moved file stayed empty.
+    runner.assert_counted(&[
+        "del.fw.flush|UTF-8|bmp",
+        "del.fw.empty|UTF-8|bmp",
+        "del.pw.nio|UTF-8|bmp",
+        "del.fos|UTF-8|bmp",
+        "move.fw|UTF-8|bmp",
+        "del.bw.nio|UTF-8|bmp",
+        "del.nio.is.open|UTF-8|bmp",
+    ]);
+    // A writer that was closed first leaves the file to the delete.
+    runner.assert_exact(&["del.after.close|UTF-8|bmp", "del.after.close|UTF-16|emoji"]);
+}
+
+#[test]
+fn a_file_java_may_refuse_to_open_for_writing_is_counted_not_created() {
+    let mut runner = Runner::new("utf16-writer-bom-open");
+    // A missing parent directory and a directory as the file: Java throws (with the operating
+    // system's own words for the constructors), the model created the file.
+    runner.assert_counted(&[
+        "open.fw.noparent.string|UTF-8|bmp",
+        "open.fw.noparent.file|UTF-8|bmp",
+        "open.pw.noparent.string|UTF-8|bmp",
+        "open.pw.noparent.file|UTF-8|bmp",
+        "open.fos.noparent.file|UTF-8|bmp",
+        "open.fos.noparent.string|UTF-8|bmp",
+        "open.nio.bw.noparent|UTF-8|bmp",
+        "open.nio.ws.noparent|UTF-8|bmp",
+        "open.nio.wbytes.noparent|UTF-8|bmp",
+        "open.nio.os.noparent|UTF-8|bmp",
+        "open.nio.wlines.noparent|UTF-8|bmp",
+        "open.fw.dir|UTF-8|bmp",
+        "open.pw.dir|UTF-8|bmp",
+        "open.fos.dir|UTF-8|bmp",
+        "open.nio.bw.dir|UTF-8|bmp",
+        "open.nio.ws.dir|UTF-8|bmp",
+        // A path outside the model's directories: a directory Java knows (`/tmp`), a parent it
+        // does not have, a file used as a directory, the root.
+        "open.fw.abs.dir|UTF-8|bmp",
+        "open.fos.abs.dir|UTF-8|bmp",
+        "open.pw.abs.dir|UTF-8|bmp",
+        "open.fw.abs.noparent|UTF-8|bmp",
+        "open.fos.abs.noparent|UTF-8|bmp",
+        "open.fos.abs.noparent.file|UTF-8|bmp",
+        "open.pw.abs.noparent|UTF-8|bmp",
+        "open.fw.fileparent|UTF-8|bmp",
+        "open.fw.root|UTF-8|bmp",
+    ]);
+    // A directory made first is a directory the file can be opened in.
+    runner.assert_exact(&[
+        "open.fw.mkdirs.ok|UTF-8|bmp",
+        "open.fw.mkdirs.ok|UTF-16|bmp",
+    ]);
+}
+
+#[test]
+fn null_operands_and_buffer_sizes_throw_as_java_does() {
+    let mut runner = Runner::new("utf16-writer-bom-null");
+    runner.assert_exact(&[
+        "null.osw|UTF-8|bmp",
+        "null.osw.cs|UTF-8|bmp",
+        "null.osw.name|UTF-8|bmp",
+        "null.pw.os|UTF-8|bmp",
+        "null.pw.writer|UTF-8|bmp",
+        "null.pw.os.flag|UTF-8|bmp",
+        "null.pw.writer.flag|UTF-8|bmp",
+        "null.ps|UTF-8|bmp",
+        "null.ps.flag|UTF-8|bmp",
+        "null.ps.name|UTF-8|bmp",
+        "null.fw.string|UTF-8|bmp",
+        "null.fw.file|UTF-8|bmp",
+        "null.fw.string.append|UTF-8|bmp",
+        "null.pw.string|UTF-8|bmp",
+        "null.pw.file|UTF-8|bmp",
+        "null.pw.string.cs|UTF-8|bmp",
+        "null.fos.file|UTF-8|bmp",
+        "null.fos.string|UTF-8|bmp",
+        "null.bw|UTF-8|bmp",
+        "null.bw.size|UTF-8|bmp",
+        // The `null` is checked before the size, as `BufferedWriter` and `BufferedReader` do.
+        "bw.null.size0|UTF-8|bmp",
+        "br.null.size0|UTF-8|bmp",
+        "bw.size0|UTF-8|bmp",
+        "bw.sizeneg|UTF-8|bmp",
+        "br.size0|UTF-8|bmp",
+        "br.sizeneg|UTF-8|bmp",
+        "bw.size1|UTF-8|bmp",
+        "bw.size1|UTF-16|bmp",
+        "br.size1|UTF-8|bmp",
+    ]);
+    // `PrintStream(out, flag, Charset)` does not throw for a `null` stream, and a `null` operand
+    // of a shape the oracle does not show is counted.
+    runner.assert_counted(&["null.ps.cs|UTF-8|bmp"]);
 }
