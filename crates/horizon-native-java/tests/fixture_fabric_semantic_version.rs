@@ -126,9 +126,12 @@ fn a_mods_own_semantic_version_is_java25s() {
 
 /// Whether a seeded game version is a release id (ASCII digits and dots): Fabric Loader's
 /// `McVersionLookup.normalizeVersion` rewrites any other game version id before parsing it
-/// (`26.3+v260915` gives `26.3.v.260915`), so only a release id is answered.
+/// (`26.3+v260915` gives `26.3.v.260915`), so only a release id is answered, except the April
+/// Fools id `2.0`, which the loader rewrites to `1.5.2-2.0` (see the `fabric_modmetadata_version`
+/// fixture).
 fn release_id(text: &str) -> bool {
     !text.is_empty()
+        && text != "2.0"
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || byte == b'.')

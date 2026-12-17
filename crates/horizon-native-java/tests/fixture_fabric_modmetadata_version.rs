@@ -115,6 +115,18 @@ fn the_oracle_holds_what_the_runtime_answers() {
         let (_, row) = singles.iter().find(|(t, _)| t == text).expect(text);
         assert!(!semantic(row), "{text}");
     }
+    // The game id `2.0` is rewritten by the loader to `1.5.2-2.0`: the row the runtime does not
+    // answer for a seeded game version `2.0` (it counts it).
+    let (_, april_fools) = singles
+        .iter()
+        .find(|(t, _)| t == "1.5.2-2.0")
+        .expect("1.5.2-2.0");
+    assert!(
+        april_fools.contains("friendly=1.5.2-2.0 ")
+            && april_fools.contains("components=1,5,2 ")
+            && april_fools.contains("prerelease=2.0 "),
+        "{april_fools}"
+    );
     // Every ASCII `SemanticVersion` text pairs with every game version.
     let pairs = describes();
     for (text, row) in singles
@@ -122,7 +134,7 @@ fn the_oracle_holds_what_the_runtime_answers() {
         .filter(|(t, row)| semantic(row) && !t.is_empty())
     {
         let count = pairs.iter().filter(|(t, _, _)| t == text).count();
-        assert_eq!(count, 6, "{text}: {row}");
+        assert_eq!(count, 7, "{text}: {row}");
     }
 }
 
@@ -169,8 +181,9 @@ fn a_mods_version_and_its_comparisons_are_java25s() {
 
 /// Fabric Loader rewrites the game's own version id before it parses it (fabric-loader 0.20.1
 /// on Java 25: `1.21.1-pre1` gives `1.21.1-beta.1`, `26.3-snapshot-1` gives `26.3-alpha.1`,
-/// `26.3+v260915` gives `26.3.v.260915`), so a seeded game version that is not a release id is
-/// counted, never answered from its raw text.
+/// `26.3+v260915` gives `26.3.v.260915`, and the April Fools id `2.0` gives `1.5.2-2.0`), so a
+/// seeded game version that is not a release id, and `2.0`, is counted, never answered from its
+/// raw text.
 #[test]
 fn a_non_release_game_version_is_counted() {
     let fixture = build("fabric-modmetadata-version-prerelease-game", "1.2.3");
@@ -181,6 +194,7 @@ fn a_non_release_game_version_is_counted() {
         "26.3+v260915",
         "1.0.0-rc.1",
         "0.4.0-beta.1+build.5",
+        "2.0",
     ] {
         let mut host = fixture.jar.seed_host(host(Some(game)));
         let _ = fixture.jar.invoke_method_with_args(

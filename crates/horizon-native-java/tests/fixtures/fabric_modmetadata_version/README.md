@@ -5,8 +5,11 @@ Fabric Loader 0.20.1 jar (Apache-2.0). For each `version` text a Fabric mod migh
 `fabric.mod.json`, it calls `Version.parse(text)` (what `ModMetadata.getVersion()` returns) and
 prints `demo/Probe.java`'s `single` (friendly string, `toString`, `instanceof SemanticVersion`,
 components, pre-release and build keys), `type` and `nullCompare`, then, for a `SemanticVersion`,
-`describe` against each of six game version texts: `compareTo` both ways and with itself,
-`equals`, `hashCode`.
+`describe` against each of seven game version texts: `compareTo` both ways and with itself,
+`equals`, `hashCode`. It also prints `pair(a, b)` rows: `describe` of two pre-release texts, which
+a seeded game version cannot reach (the game's own version is a release id), so the
+`PAIRS` table in `src/fabric_version.rs`'s unit tests holds them (numeric identifiers compare by
+length, `1.0.0-beta.2` before `1.0.0-beta.11`).
 
 ```
 /usr/lib/jvm/java-25-openjdk/bin/java -version
@@ -33,3 +36,15 @@ What stays counted (the test checks each): the texts the loader turns into a `St
 (`v1.0.0`, `abc`, `x`, `1.x`, `1..2`, `2147483648`, `1.0.0-a..b`, ...), whose class this runtime
 does not model; the `SemanticVersion` texts with non-ASCII characters (`1.0.0+é`); the empty text;
 `compareTo(null)`; `getClass()` on a version.
+
+The game version is not parsed as it is: Fabric Loader's `McVersionLookup.normalizeVersion` rewrites
+it first (`1.21.1-pre1` to `1.21.1-beta.1`, `26.3-snapshot-1` to `26.3-alpha.1`, `26.3+v260915` to
+`26.3.v.260915`), so the runtime answers a seeded game version only when it is a release id (ASCII
+digits and dots), and counts every other one. Among the release ids exactly one is rewritten: `2.0`
+(the 2013 April Fools snapshot) becomes `1.5.2-2.0`, components `1,5,2` and pre-release `2.0`
+(the `single("1.5.2-2.0")` row), so the runtime counts a seeded game version `2.0`
+(`a_non_release_game_version_is_counted`). Checked on Java 25 by comparing `Version.parse(text)`
+with `Version.parse(McVersionLookup.normalizeVersion(text, null))` (also with the release id as the
+second argument) for every digits-and-dots text of up to 7 characters that parses as a
+`SemanticVersion` (21.4 million texts): `2.0` is the only one whose version changes. Running
+`McVersionLookup` needs the ASM jar on the class path besides the loader jar.

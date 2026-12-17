@@ -17269,9 +17269,9 @@ impl Host for StdHost {
                 "()Lnet/fabricmc/loader/api/Version;",
             ) if host_fabric_loader::metadata_id(receiver).is_some() => {
                 let id = host_fabric_loader::metadata_id(receiver).unwrap_or_default();
-                // A `Version` is a `SemanticVersion` handle for a text the oracle shows
-                // (`fabric_version.rs`); any other text (and a mod the run's list does not
-                // name) is counted, never a plain `String`.
+                // A `Version` is a `SemanticVersion` handle for a text `fabric_version.rs`
+                // `parse` accepts; any other text (and a mod the run's list does not name) is
+                // counted, never a plain `String`.
                 match self.mods.get(&id).and_then(|version| {
                     if id == "minecraft" {
                         fabric_version::game_version_value(version)
@@ -55019,7 +55019,7 @@ mandatory = true
             name: "getVersion".into(),
             descriptor: "()Lnet/fabricmc/loader/api/Version;".into(),
         };
-        // `1.2.3` has an oracle row (`fabric_version.rs`): a `SemanticVersion` handle.
+        // `1.2.3` is a text `fabric_version.rs` `parse` accepts: a `SemanticVersion` handle.
         let version_value = host
             .invoke_instance(&version, &host_fabric_loader::metadata("demo"), &[])
             .unwrap();
@@ -55033,7 +55033,7 @@ mandatory = true
                 .unwrap(),
             Value::Ref(Some("1.2.3".into()))
         );
-        // A text with no oracle row (the loader builds a `StringVersion` for `abc`) is counted,
+        // A text `parse` rejects (the loader builds a `StringVersion` for `abc`) is counted,
         // never a plain `String`.
         let mut other = StdHost::new().with_mod("demo", "abc");
         let other_value = other

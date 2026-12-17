@@ -13,8 +13,9 @@
 //! Both oracle captures hold the loader's answer for every shape the parser tells apart (the core
 //! components, a pre-release and a build part, empty parts, leading zeros, the `int` bound, the
 //! texts it rejects); the fixture tests run every row and the unit tests below a few. The game's
-//! own version is the exception: the loader normalizes it before parsing, so only a release id is
-//! answered for it ([`game_version_value`]). For every other text
+//! own version is the exception: the loader normalizes it before parsing, so only a release id
+//! (ASCII digits and dots, except the April Fools id `2.0`) is answered for it
+//! ([`game_version_value`]). For every other text
 //! `getVersion()` is counted (an unknown host call), never a plain `String`: the loader answers
 //! the texts it rejects (`v1.0.0`, `abc`, `1.x`, `2147483648`) with a `StringVersion`, a class this
 //! runtime does not model, so a cast, `instanceof`, `getClass()` or `toString` on a `String` would
@@ -247,10 +248,14 @@ pub(crate) fn version_value(text: &str) -> Option<Value> {
 /// does not parse the game's own version id: `McVersionLookup.normalizeVersion` rewrites it first
 /// (`1.21.1-pre1` becomes `1.21.1-beta.1`, `26.3-snapshot-1` becomes `26.3-alpha.1`,
 /// `26.3+v260915` becomes `26.3.v.260915`, as fabric-loader 0.20.1 shows on Java 25). Only a
-/// release id, ASCII digits and dots, comes out of that rewrite with the same `Version`, so any
-/// other seed is `None` and the caller counts `getVersion()`.
+/// release id, ASCII digits and dots, comes out of that rewrite with the same `Version`, with one
+/// exception: `McVersionLookup`'s table maps the 2013 April Fools id `2.0` to `1.5.2-2.0`, a
+/// `Version` with the components `1,5,2` and the pre-release `2.0` (checked on Java 25 for every
+/// digits-and-dots text up to 7 characters: `2.0` is the only one that changes). Any other seed
+/// is `None` and the caller counts `getVersion()`.
 pub(crate) fn game_version_value(text: &str) -> Option<Value> {
     if text.is_empty()
+        || text == "2.0"
         || !text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || byte == b'.')
@@ -271,7 +276,7 @@ pub(crate) enum Call {
     /// Not a version handle, or a call the shared `Object` and `Comparable` rows answer
     /// ([`METHODS`]).
     Other,
-    /// A version handle's call no oracle row shows: counted.
+    /// A version handle's call this model does not answer: counted.
     Counted,
     /// Answered.
     Answer(Result<Value, NativeError>),
@@ -368,7 +373,8 @@ mod tests {
     use super::*;
 
     /// `(a, b, a.compareTo(b), b.compareTo(a), a.equals(b), a.hashCode(), b.hashCode())` as Java 25
-    /// printed them (`tests/fixtures/fabric_modmetadata_version/java25.txt`).
+    /// printed them (the `describe(..)` and `pair(..)` rows of
+    /// `tests/fixtures/fabric_modmetadata_version/java25.txt`).
     const PAIRS: &[(&str, &str, i32, i32, bool, i32, i32)] = &[
         ("1.2.3", "26.3", -1, 1, false, 2249641, 129210),
         (
@@ -416,6 +422,48 @@ mod tests {
         ("1.0.0-1", "1.0.0-rc.1", -1, 1, false, 2245435, 40665564),
         ("1.0.0-A", "1.0.0-rc.1", -49, 49, false, 2245611, 40665564),
         ("1.0+a+b", "1.0", 0, 0, false, 167064, 72416),
+        // The `pair(..)` rows of the oracle: pre-release identifiers that are numbers compare by
+        // length first (`2` before `11`, where a plain string compare would put `11` first), and
+        // one with a leading zero is no number.
+        (
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            -1,
+            1,
+            false,
+            1864785372,
+            1906425002,
+        ),
+        ("1.0.0-2", "1.0.0-11", -1, 1, false, 2245446, 2262144),
+        (
+            "1.0.0-alpha.9",
+            "1.0.0-alpha.10",
+            -1,
+            1,
+            false,
+            -1394506397,
+            -347374427,
+        ),
+        (
+            "1.0.0-alpha.2",
+            "1.0.0-alpha.3",
+            -1,
+            1,
+            false,
+            -1394506474,
+            -1394506463,
+        ),
+        ("1.0.0-01", "1.0.0-1", 1, -1, false, 2261803, 2245435),
+        ("1.0.0-1", "1.0.0-alpha", -1, 1, false, 2245435, 1024253994),
+        (
+            "1.0.0-1.2",
+            "1.0.0-1.10.3",
+            -1,
+            1,
+            false,
+            2779111,
+            -1262629269,
+        ),
     ];
 
     /// `(text, friendly, components, prerelease, build)` as Java 25 printed them
