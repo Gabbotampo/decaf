@@ -33,6 +33,16 @@ as a directory, the root, a path under `/tmp`); a `null` stream, writer or file 
 0 or less. The `open.*` rows print the exception class only for the constructors (the message is the operating
 system's, in its locale); a user other than root runs the probe (`open.fw.root` is a permission error for such a user).
 
+The fourth block of rows (from row 2721; the probe's `R3_ROUTES`, `LINE_ROUTES` and `CS_ROUTES`) holds what the third
+review found. The policy of that round is to count what the runtime cannot show exact, not to model more. Route
+groups: `np.*` (paths with `.`/`..` segments, a missing parent, NUL, `File.mkdir`, `mkdirs`, `createNewFile`), `fo.*`
+(a path touched by another API while a writer is open on it), `rdc.*` (reader constructors and reads after close),
+`mix.*` (raw stream reads mixed with a reader over the same stream, a reader opened before a file is rewritten),
+`pso.*` (a writer over a `PrintStream`), `u8.*` (malformed UTF-8 shapes), `sc.*` (`Scanner(File)`), `rl.*`
+(`readLine` over lone `CR`, `LF CR`, `CR LF` texts in five charsets), `cs.*` (charset names Java has or lacks) and
+`prop.*` (`file.encoding`, `native.encoding`, `stdout.encoding`). The probe holds no row table: a table of 4000
+entries saturates the runtime's taint walk (4096 edges) and every later row would count `Array#get`.
+
 `java25.txt` is the unedited output of `demo.Probe` on JDK 25, one `route|charset|text=result`
 line per row (`-` is no bytes). Run it in an empty directory: the file routes create and delete
 `u1-N.bin` there. Generated on the build machine (Linux x86_64), from a clean copy of this folder:
@@ -43,6 +53,10 @@ mkdir -p scratch && cd scratch
 "$J/javac" --release 21 -d . ../demo/Probe.java
 "$J/java" -XX:ActiveProcessorCount=1 -Xmx512m -cp . demo.Probe > java25.txt
 ```
+
+The `IOException` rows print the class only (the message is the operating system's, in its locale) unless the
+message is `Stream closed` or `Invalid file path`. `prop.nativeencoding` and `prop.stdoutencoding` depend on the
+environment of the machine that ran the probe: the runtime counts them.
 
 Java version: `openjdk 25.0.5.1 2026-11-17`, `OpenJDK 64-Bit Server VM (build 25.0.5.1, mixed mode,
 sharing)`. No jar is involved. Two runs give the same bytes.
@@ -121,3 +135,31 @@ that is not UTF-8.
 `Reader.read()` of text with a supplementary character returned the high surrogate and dropped the low
 one (found by the reader rows): that read is counted. A file written under `/tmp` (the host's temporary
 directory, which exists) is not taken for a missing parent: `tmp.*` rows.
+
+Third review (round 3 of this slice): narrowed. Counted, not answered, and never created or thrown by the runtime:
+
+- A file path is answered only when every segment is a plain name (no `.`, no `..`, no NUL, no empty segment except
+  a leading root, at most 4095 bytes and 255 per segment) and its parent directory is known to exist. Any other path
+  given to `FileWriter`, `FileOutputStream`, `PrintWriter`, `FileReader`, `FileInputStream`, `Scanner(File)`,
+  `Files.write*`, `Files.newBufferedWriter`, `Files.newOutputStream`, `Files.read*`, `Files.newBufferedReader`,
+  `File.createNewFile`, `File.mkdir` and `File.mkdirs` is counted.
+- A path with a writer or output stream open on it is counted for every other call on it (another writer, `Files.write*`,
+  `delete`, `move`, `copy` from or to it, truncate, a reader) until all its writers are closed. A side effect: 90 rows
+  of the earlier blocks that read the file back while the writer is open (`file.osw.flush`, `file.osw.unflushed`,
+  `file.fw.lines.unflushed`, `file.ps.unflushed`, `file.pw.autoflush.*`, `file.pw.printf.autoflush`,
+  `file.pw.checkerror`, `file.pw.noautoflush`, `file.ps.loop`) were answered before and are counted now.
+- `InputStreamReader`, `FileReader`, `FileInputStream` and `Scanner(File)` constructors: a null or unknown `Charset` or
+  charset name, a null file name or file, a directory, and any read after close are counted. Raw reads on a stream a reader
+  or `BufferedInputStream` wraps, and any read after the file was rewritten under the reader, are counted.
+- A writer, `PrintWriter` or `PrintStream` over a `PrintStream` is counted.
+- `Files.readString`, `readAllLines`, `lines` and `newBufferedReader` of a malformed UTF-8 file are answered only for the
+  eight shapes the `u8.*` rows prove (`c0 80`, `e0 80 80`, `ed a0 80`, `f5`, `ff`, `80`, `e2`, `f0 90`); other malformed
+  files are counted. A truncated sequence at the end of the input of a reader is one U+FFFD.
+- `BufferedReader.readLine` ends a line at `LF`, `CR` or `CR LF`.
+- `Charset.forName`, `Charset.isSupported`, `String(bytes, name)` and `getBytes(name)` answer `UnsupportedCharsetException`,
+  `false` or `UnsupportedEncodingException` only for a legal name Java 25 lacks (`charset_names_25.txt` holds the 927
+  names Java has, generated from `Charset.availableCharsets()` and its aliases). A name Java has that the runtime does
+  not encode, and an illegal name, are counted.
+- `File.mkdir` and `File.mkdirs` of an existing path return `false`; `System.getProperty("file.encoding")` is `UTF-8`;
+  `native.encoding`, `stdout.encoding` and `stderr.encoding` stay unset and are counted.
+- `Files.copy` of an input stream the runtime does not model is counted (it was a silent `NullPointerException`).

@@ -44,6 +44,14 @@ pub(crate) struct IoMem {
     chained: BTreeSet<String>,
     /// The writers and streams opened over a file in this run.
     opened: BTreeSet<String>,
+    /// File input streams a reader or another stream was built over. Java's reader pulls a whole
+    /// decoder buffer from the stream, so a raw read of the stream afterwards sees what is left
+    /// after that buffer, not the next byte: the runtime hands out the next byte.
+    wrapped_inputs: BTreeSet<String>,
+    /// The path and the bytes a reader or input stream saw when it was opened. Java reads the
+    /// file as it is at each read; the runtime reads its snapshot, so a read after the file
+    /// changed is counted.
+    snapshots: BTreeMap<String, (String, Vec<u8>)>,
 }
 
 impl IoMem {
@@ -76,6 +84,34 @@ impl IoMem {
     /// Whether a chain was ever built over the file stream `stream`.
     pub(crate) fn stream_has_chain(&self, stream: &str) -> bool {
         self.chained.contains(stream)
+    }
+
+    /// A reader or stream was built over the file input stream `stream`.
+    pub(crate) fn wrap_input(&mut self, stream: &str) {
+        self.wrapped_inputs.insert(stream.to_owned());
+    }
+
+    /// Whether a reader or stream was built over the file input stream `stream`.
+    pub(crate) fn input_is_wrapped(&self, stream: &str) -> bool {
+        self.wrapped_inputs.contains(stream)
+    }
+
+    /// The reader or input stream `marker` read the file `path` as `bytes` when it opened.
+    pub(crate) fn snapshot(&mut self, marker: &str, path: &str, bytes: Vec<u8>) {
+        self.snapshots
+            .insert(marker.to_owned(), (path.to_owned(), bytes));
+    }
+
+    /// What `marker` saw of its file when it opened: the path and the bytes.
+    pub(crate) fn snapshot_of(&self, marker: &str) -> Option<&(String, Vec<u8>)> {
+        self.snapshots.get(marker)
+    }
+
+    /// `to` reads what `from` read: a reader built over another one.
+    pub(crate) fn inherit_snapshot(&mut self, from: &str, to: &str) {
+        if let Some(seen) = self.snapshots.get(from).cloned() {
+            self.snapshots.insert(to.to_owned(), seen);
+        }
     }
 
     pub(crate) fn set_autoflush(&mut self, marker: &str) {

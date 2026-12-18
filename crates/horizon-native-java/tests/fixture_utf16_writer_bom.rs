@@ -23,6 +23,14 @@
 //! come back, a missing parent directory created, a `null` stream accepted) and 48 more were
 //! counted that are answered now. The tests at the end hold each shape to the JDK's line or to
 //! being counted.
+//!
+//! The third review (1872 rows from row 2721, the `R3_ROUTES`, `LINE_ROUTES` and `CS_ROUTES` blocks
+//! of the probe) was closed by narrowing. Measured on the 4592 rows of this oracle: the code of
+//! `a8971390a` (before this round) answered 789 of the 1872 rows of that block silently wrong; now
+//! none of the 4592 is silently wrong: 1785 rows are answered (535 of them in
+//! this block) and 2807 are counted. The policy is in the README: a path with a dot segment or a
+//! missing parent, a path another writer has open, reader constructors without an oracle row, and
+//! mixed raw and reader reads are counted, not modelled.
 
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
@@ -291,8 +299,6 @@ fn rows_that_were_silently_wrong_are_answered_now() {
             "c3a9e4b8ad Stream closed",
         ),
         ("sw.close.write|UTF-8|bmp", "00e9 4e2d 005a"),
-        // `PrintStream` passes every print straight to its file.
-        ("file.ps.unflushed|UTF-8|bmp", "c3a9e4b8ad c3a9e4b8ad"),
     ] {
         let (result, counted) = runner.key_row(row);
         assert_eq!(result, format!("{row}={line}"));
@@ -324,31 +330,19 @@ impl Runner {
 }
 
 #[test]
-fn autoflush_and_check_error_over_a_file_publish_the_text() {
+fn autoflush_and_check_error_over_a_file_are_counted_while_the_writer_is_open() {
     let mut runner = Runner::new("utf16-writer-bom-autoflush");
-    // The file holds `println`'s text (and has its length) with no flush or close: Java wrote
-    // `610a` where the file read empty.
-    assert_eq!(
-        runner.key_row("file.pw.autoflush.fos|UTF-8|bmp"),
-        (
-            "file.pw.autoflush.fos|UTF-8|bmp=c3a9e4b8ad0a 6 c3a9e4b8ad0a".to_owned(),
-            0
-        )
-    );
-    assert_eq!(
-        runner.key_row("file.pw.checkerror|UTF-16|bmp"),
-        (
-            "file.pw.checkerror|UTF-16|bmp=feff00e94e2d false feff00e94e2d".to_owned(),
-            0
-        )
-    );
-    runner.assert_exact(&[
+    // The oracle rows read the file back while the writer still holds it open. The runtime
+    // keeps one text per file and Java one position per writer, so every call on a path with
+    // a writer open on it is counted until the writer is closed (review 3, finding 2).
+    runner.assert_counted(&[
+        "file.pw.autoflush.fos|UTF-8|bmp",
+        "file.pw.checkerror|UTF-16|bmp",
         "file.pw.autoflush.fos|UTF-16|emoji",
         "file.pw.autoflush.fw|UTF-8|bmp",
         "file.pw.autoflush.fw|UTF-16LE|emoji",
         "file.pw.printf.autoflush|UTF-16|bmp",
         "file.pw.checkerror|UTF-8|emoji",
-        // Without autoFlush the text stays held back: the file is empty.
         "file.pw.noautoflush|UTF-8|bmp",
         "file.pw.noautoflush|UTF-16|emoji",
     ]);
@@ -454,12 +448,13 @@ fn a_file_a_writer_has_spilled_into_is_counted_for_its_length() {
         "file.fw.length.big|UTF-8|bmp",
         "file.bw.length.big|UTF-8|bmp",
         "file.pw.length.big|UTF-16|bmp",
+        // Read back while the writer is still open.
+        "file.fw.lines.unflushed|UTF-8|bmp",
     ]);
     runner.assert_exact(&[
         "file.fw.length.small|UTF-8|bmp",
         "file.fw.length.small|UTF-16|emoji",
         // `Files.lines` and `readAllLines` end a line at its terminator and start no empty one.
-        "file.fw.lines.unflushed|UTF-8|bmp",
         "file.empty.lines|UTF-8|bmp",
         "file.lines.shapes|UTF-8|bmp",
     ]);
@@ -510,14 +505,98 @@ fn null_and_unknown_charsets_and_a_null_text_throw_or_are_counted() {
 }
 
 #[test]
-fn a_print_stream_over_a_file_publishes_each_print_without_encoding_the_whole_text_again() {
+fn a_print_stream_loop_over_a_file_is_counted_while_the_stream_is_open() {
     let mut runner = Runner::new("utf16-writer-bom-print-loop");
-    // 700 `println`s, the file's length and checksum read after the loop and after the close:
-    // the byte-order mark once, then each print's own bytes.
-    runner.assert_exact(&[
+    // 700 `println`s, the file read back after the loop while the stream is still open: counted
+    // (review 3).
+    runner.assert_counted(&[
         "file.ps.loop|UTF-8|bmp",
         "file.ps.loop|UTF-16|bmp",
         "file.ps.loop|UTF-16LE|emoji",
+    ]);
+}
+
+// What the third review found (rows `np.*`, `fo.*`, `rdc.*`, `mix.*`, `pso.*`, `u8.*`, `rl.*`,
+// `cs.*`, `prop.*` of the probe): the runtime answers only the shapes whose rows it holds exact
+// and counts the neighbours it does not model.
+
+#[test]
+fn paths_with_dot_segments_or_a_missing_parent_are_counted_not_created() {
+    let mut runner = Runner::new("utf16-writer-bom-paths");
+    runner.assert_counted(&[
+        "np.fw.dotdot|UTF-8|bmp",
+        "np.fos.dotdot|UTF-8|bmp",
+        "np.nio.write.dotdot|UTF-8|bmp",
+        "np.cnf.dotdot|UTF-8|bmp",
+        "np.mkdir.root|UTF-8|bmp",
+        "np.fw.missing.then.parent|UTF-8|bmp",
+    ]);
+    // A plain name under a directory that exists stays exact.
+    runner.assert_exact(&[
+        "np.mkdir.again|UTF-8|bmp",
+        "np.mkdirs.again|UTF-8|bmp",
+        "np.cnf.new|UTF-8|bmp",
+        "np.cnf.dir|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn a_path_touched_while_a_writer_is_open_on_it_is_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-open-path");
+    runner.assert_counted(&[
+        "fo.fw.ws|UTF-8|bmp",
+        "fo.fw.wbytes|UTF-8|bmp",
+        "fo.fw.copy|UTF-8|bmp",
+        "pso.osw.file|UTF-8|bmp",
+        "pso.ps.file|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn reader_constructors_answer_only_shapes_with_an_oracle_row() {
+    let mut runner = Runner::new("utf16-writer-bom-readers");
+    runner.assert_counted(&[
+        "rdc.isr.bais.nope|UTF-8|bmp",
+        "rdc.isr.bais.nullcs|UTF-8|bmp",
+        "rdc.fr.nullstring|UTF-8|bmp",
+        "rdc.fis.nullstring|UTF-8|bmp",
+        "rdc.br.afterclose|UTF-8|bmp",
+        "rdc.fr.afterclose|UTF-8|bmp",
+        "rdc.fis.dir|UTF-8|bmp",
+        "rdc.readstring.dir|UTF-8|bmp",
+        "rdc.fr.dir|UTF-8|bmp",
+        "mix.isr.fis|UTF-8|bmp",
+        "mix.bis|UTF-8|bmp",
+        "mix.fr.rewrite|UTF-8|bmp",
+    ]);
+    runner.assert_exact(&[
+        "rdc.fr.missing|UTF-8|bmp",
+        "rdc.fis.missing|UTF-8|bmp",
+        "rdc.br.doubleclose|UTF-8|bmp",
+        "mix.isr.only|UTF-8|bmp",
+        "mix.bis.only|UTF-8|bmp",
+        "sc.missing|UTF-8|bmp",
+    ]);
+}
+
+#[test]
+fn read_line_ends_a_line_at_a_lone_carriage_return() {
+    let mut runner = Runner::new("utf16-writer-bom-readline");
+    runner.assert_exact(&[
+        "rl.fr|UTF-8|crcr",
+        "rl.fr|UTF-8|cr_end",
+        "rl.fr|UTF-8|lfcr",
+        "rl.isr|UTF-8|crcr",
+    ]);
+}
+
+#[test]
+fn charset_names_java_has_are_not_called_unsupported() {
+    let mut runner = Runner::new("utf16-writer-bom-charset-names");
+    runner.assert_exact(&[
+        "cs.forname|nope|ascii",
+        "cs.forname|utf8|ascii",
+        "prop.fileencoding|UTF-8|bmp",
     ]);
 }
 

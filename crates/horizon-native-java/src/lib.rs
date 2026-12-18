@@ -4958,6 +4958,8 @@ impl StdHost {
                 ("java.vm.name".into(), "Horizon native Java".into()),
                 ("os.name".into(), "Linux".into()),
                 ("file.separator".into(), "/".into()),
+                // Java 25's default (JEP 400): the property still reads UTF-8.
+                ("file.encoding".into(), "UTF-8".into()),
                 // The JVM always sets the working directory and home. Config
                 // libraries build their file from them
                 // (`Path.of(System.getProperty("user.dir"), "config", name)`
@@ -5860,6 +5862,22 @@ impl StdHost {
             }),
             None => self.properties.get(key).cloned(),
         }
+    }
+
+    /// The properties whose value is the machine's locale or terminal (`native.encoding`,
+    /// `stdout.encoding`, `stderr.encoding`, `sun.jnu.encoding`, `sun.stdout.encoding`,
+    /// `sun.stderr.encoding`): the JVM sets them, and which value depends on where it runs, so
+    /// an unset one is counted, never `null`.
+    fn environment_encoding_property(key: &str) -> bool {
+        matches!(
+            key,
+            "native.encoding"
+                | "stdout.encoding"
+                | "stderr.encoding"
+                | "sun.jnu.encoding"
+                | "sun.stdout.encoding"
+                | "sun.stderr.encoding"
+        )
     }
 
     pub fn with_property(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
@@ -12589,6 +12607,10 @@ impl Host for StdHost {
                     Value::Ref(Some(key)) => key,
                     _ => return Ok(Value::Ref(None)),
                 };
+                // The encodings the JVM takes from the machine's locale and terminal.
+                if Self::environment_encoding_property(key) && self.system_property(key).is_none() {
+                    return self.unknown_host_call(r);
+                }
                 Ok(Value::Ref(self.system_property(key)))
             }
             // `Boolean.getBoolean(name)`: whether the system property `name`
@@ -12616,6 +12638,9 @@ impl Host for StdHost {
                     Value::Ref(value) => value.clone(),
                     _ => None,
                 };
+                if Self::environment_encoding_property(key) && self.system_property(key).is_none() {
+                    return self.unknown_host_call(r);
+                }
                 Ok(Value::Ref(self.system_property(key).or(default)))
             }
             // One `Properties` object for the run, holding the properties
@@ -35022,6 +35047,20 @@ impl<H: Host> Runtime<'_, H> {
         let Some(wrapped) = args.first().and_then(jar_object::object_key) else {
             return Ok(false);
         };
+        // A writer, print writer or print stream over a `PrintStream`: the stream has its own
+        // text and its own order of flushes, so the writer's held text and the stream's own
+        // prints land in an order the model's one text per sink does not keep.
+        if jar_object::key_class(wrapped) == Some("java/io/PrintStream")
+            && jar_object::key_class(marker).is_some_and(|class| {
+                matches!(
+                    class,
+                    "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
+                )
+            })
+        {
+            self.host.unknown_operand_call(r)?;
+            return Ok(true);
+        }
         if !io_mem_sink::chains_over_file_stream(marker, wrapped) {
             return Ok(false);
         }
@@ -35043,18 +35082,73 @@ impl<H: Host> Runtime<'_, H> {
     /// creating the file.
     fn io_open_unknown(&mut self, path: &str) -> bool {
         let canonical = host_path::sandbox_canonical(path);
-        if self.file_kind(&canonical) == file_attributes::FileKind::Directory {
+        self.file_kind(&canonical) == file_attributes::FileKind::Directory
+            || !self.io_parent_is_directory(&canonical)
+    }
+
+    /// Whether the parent directory of the canonical path `canonical` is one the model knows to
+    /// exist (the host's temporary directory exists and takes files, whatever the model has
+    /// recorded under it). A path with no parent (the root) has none.
+    fn io_parent_is_directory(&mut self, canonical: &str) -> bool {
+        match canonical.rsplit_once('/') {
+            Some(("/tmp", _)) => true,
+            Some((parent, _)) if !parent.is_empty() => {
+                self.file_kind(parent) == file_attributes::FileKind::Directory
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether every segment of the path `raw`, as the program spelt it, is a plain name: no `.`
+    /// or `..` segment (the model resolves them by the text, the file system by the directories
+    /// they pass through, so a missing directory before a `..` changes the answer), no NUL, no
+    /// empty segment (a leading root apart) and no name or path the file system refuses for its
+    /// length. Any other path is counted by the writers, readers and the `File` calls that open
+    /// or create a file.
+    fn io_plain_path(raw: &str) -> bool {
+        const NAME_MAX: usize = 255;
+        const PATH_MAX: usize = 4095;
+        if raw.is_empty() || raw.len() > PATH_MAX || raw.contains('\0') {
+            return false;
+        }
+        let body = raw.strip_prefix('/').unwrap_or(raw);
+        body.is_empty()
+            || body.split('/').all(|name| {
+                !name.is_empty() && name != "." && name != ".." && name.len() <= NAME_MAX
+            })
+    }
+
+    /// The path a value names as the program spelt it (a `Path` as `UnixPath` keeps it, a `File`
+    /// as `UnixFileSystem.normalize` kept it, a `String` as it is): [`Self::io_path_of`] without
+    /// the lexical canonicalisation.
+    fn io_raw_path_of(&self, value: &Value) -> Option<String> {
+        if let Some(path) = host_path::path_key(value) {
+            return Some(path.to_string());
+        }
+        let text = expect_ref(value)?;
+        Some(
+            self.io_paths
+                .get(text)
+                .cloned()
+                .unwrap_or_else(|| text.clone()),
+        )
+    }
+
+    /// Whether the canonical path `path` is a directory: Java refuses to read it.
+    fn io_read_directory(&mut self, path: &str) -> bool {
+        self.file_kind(path) == file_attributes::FileKind::Directory
+    }
+
+    /// Whether a reader of the file `raw` names must be counted: a path that is not plain, or a
+    /// directory (Java refuses to open it), or a file a writer has open (the model reads the
+    /// text the writer holds, Java the bytes it has put into the file).
+    fn io_read_refused(&mut self, raw: &str) -> bool {
+        if !Self::io_plain_path(raw) {
             return true;
         }
-        match canonical.rsplit_once('/') {
-            // The host's temporary directory exists and takes files, whatever the model has
-            // recorded under it.
-            Some(("/tmp", _)) => false,
-            Some((parent, _)) if !parent.is_empty() => {
-                self.file_kind(parent) != file_attributes::FileKind::Directory
-            }
-            _ => true,
-        }
+        let canonical = host_path::sandbox_canonical(raw);
+        self.file_kind(&canonical) == file_attributes::FileKind::Directory
+            || self.io_other_writer_open("", &canonical)
     }
 
     /// Whether a writer or stream other than `marker` is open over `path`: it has its own buffer
@@ -35520,9 +35614,9 @@ impl<H: Host> Runtime<'_, H> {
                         && (0x80..=0xbf).contains(&remaining[2])
                     {
                         3
-                    } else if remaining.len() < 2
-                        || ((0xf0..=0xf4).contains(&first) && remaining.len() < 4)
-                    {
+                    } else if remaining.len() < 2 || error.error_len().is_none() {
+                        // A sequence the input ends in the middle of is one malformed input, as
+                        // long as the bytes it has are the start of a sequence.
                         remaining.len()
                     } else {
                         1
@@ -35546,6 +35640,26 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             Some(length)
         }
+    }
+
+    /// Whether `bytes` is one of the files the oracle (`fixtures/non_utf8_readers`) reads in
+    /// UTF-8 with a `MalformedInputException`: the length the exception carries depends on the
+    /// reader (`Files.readString`, `readAllLines`, `lines`, `newBufferedReader`) and on the
+    /// bytes in a way the model has only these eight shapes of, each the whole file. Any other
+    /// malformed file is counted, where Java's length (and the valid text before the error) is
+    /// not the model's.
+    fn io_malformed_shape_proven(bytes: &[u8]) -> bool {
+        const PROVEN: [&[u8]; 8] = [
+            &[0xc0, 0x80],
+            &[0xe0, 0x80, 0x80],
+            &[0xed, 0xa0, 0x80],
+            &[0xf5],
+            &[0xff],
+            &[0x80],
+            &[0xe2],
+            &[0xf0, 0x90],
+        ];
+        PROVEN.contains(&bytes)
     }
 
     fn io_malformed_error(length: usize) -> NativeError {
@@ -35587,7 +35701,9 @@ impl<H: Host> Runtime<'_, H> {
                 jdk_model::canonical_charset(expect_ref(args.get(1)?)?).map(str::to_owned)
             }
             // The decoders the runtime models are UTF-8's (`charset_decoder.rs`).
-            Some("Ljava/nio/charset/CharsetDecoder;") => Some("UTF-8".into()),
+            Some("Ljava/nio/charset/CharsetDecoder;") => {
+                expect_ref(args.get(1)?).map(|_| "UTF-8".into())
+            }
             _ => None,
         }
     }
@@ -35700,6 +35816,53 @@ impl<H: Host> Runtime<'_, H> {
         String::from_utf16(&units).ok()
     }
 
+    /// Reads the model cannot answer as Java does, whatever the stream or reader is: a raw read
+    /// of a file input stream a reader or another stream was built over (Java's reader pulled a
+    /// whole decoder buffer from it, so the next byte is not the one the stream is at), and a
+    /// read of a reader or stream whose file changed since it was opened (Java reads the file as
+    /// it is at each read, the model its snapshot). Counted; `None` for every other call.
+    fn io_read_guard(
+        &mut self,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+    ) -> Result<Option<Value>, NativeError> {
+        // A scanner reads a file lazily as well: every call but `close` is a read.
+        let scanner =
+            r.owner == "java/util/Scanner" && !matches!(r.name.as_str(), "<init>" | "close");
+        if !(scanner || r.owner.starts_with("java/io/"))
+            || (!scanner
+                && !matches!(
+                    r.name.as_str(),
+                    "read"
+                        | "readAllBytes"
+                        | "readNBytes"
+                        | "skip"
+                        | "skipNBytes"
+                        | "available"
+                        | "transferTo"
+                        | "mark"
+                        | "reset"
+                        | "ready"
+                        | "readLine"
+                        | "lines"
+                ))
+        {
+            return Ok(None);
+        }
+        let Some(marker) = receiver.and_then(expect_ref) else {
+            return Ok(None);
+        };
+        let stale = self.io_mem.snapshot_of(marker).is_some_and(|(path, seen)| {
+            let now = self.io_file_bytes.get(path).map(Vec::as_slice);
+            let text = self.io_files.get(path).map(|text| text.as_bytes());
+            now.or(text) != Some(seen.as_slice())
+        });
+        if self.io_mem.input_is_wrapped(marker) || stale {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        Ok(None)
+    }
+
     /// Open a reader marker over a virtual file, or report the exception Java
     /// raises for a file that does not exist. A config loader guards its read
     /// with `exists` or catches the `IOException` and writes defaults.
@@ -35753,10 +35916,23 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(bytes) = self.io_file_bytes.get(path)
             && let Some(length) = Self::io_reader_malformed_utf8_len(bytes)
         {
+            // Only the byte strings the oracle shows have an exception the model can name.
+            if !Self::io_malformed_shape_proven(bytes) {
+                self.host.unknown_operand_call(r)?;
+            }
             self.io_reader_errors.insert(marker.to_owned(), length);
         }
         self.io_stream_paths
             .insert(marker.to_owned(), path.to_owned());
+        // What the reader saw of the file: a read after the file changed is counted.
+        if let Some(bytes) = self
+            .io_file_bytes
+            .get(path)
+            .cloned()
+            .or_else(|| self.io_files.get(path).map(|text| text.as_bytes().to_vec()))
+        {
+            self.io_mem.snapshot(marker, path, bytes);
+        }
         Ok(())
     }
 
@@ -35791,10 +35967,23 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 match (r.name.as_str(), r.descriptor.as_str()) {
                     ("<init>", "(Ljava/io/File;)V") => {
+                        // A path that is not plain names, a directory and a file a writer has
+                        // open are counted, as for every other reader of a file.
+                        if args
+                            .first()
+                            .and_then(|value| self.io_raw_path_of(value))
+                            .is_some_and(|raw| self.io_read_refused(&raw))
+                        {
+                            self.host.unknown_operand_call(r)?;
+                            return Ok(Some(Value::Void));
+                        }
                         let Some(path) = args.first().and_then(|v| self.io_path_of(v)) else {
                             return Ok(None);
                         };
                         let key = host_path::sandbox_canonical(&path);
+                        if let Some(bytes) = self.io_file_bytes.get(&key).cloned() {
+                            self.io_mem.snapshot(&marker, &key, bytes);
+                        }
                         let Some(bytes) = self.io_file_bytes.get(&key) else {
                             return Err(NativeError::UncaughtException {
                                 class: "java/io/FileNotFoundException".into(),
@@ -35978,6 +36167,19 @@ impl<H: Host> Runtime<'_, H> {
                         path_value(&display_path)
                     }
                     ("mkdir", "()Z") | ("mkdirs", "()Z") | ("createNewFile", "()Z") => {
+                        // Only a path of plain names below a directory the model knows exists:
+                        // for any other Java throws (`createNewFile`, a missing parent), creates
+                        // the parents (`mkdirs`) or resolves `..` through directories the model
+                        // does not have. A path that exists (a file or a directory) is not
+                        // created again: `false`.
+                        if !Self::io_plain_path(&display_path)
+                            || !self.io_parent_is_directory(&path)
+                        {
+                            return self.host.unknown_operand_call(r).map(Some);
+                        }
+                        if self.file_kind(&path) != file_attributes::FileKind::Missing {
+                            return Ok(Some(Value::Int(0)));
+                        }
                         if r.name == "mkdirs" {
                             self.watch_directories_created(&path);
                         } else {
@@ -36063,6 +36265,43 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return Ok(Some(value));
                 }
+                if r.descriptor.starts_with("(Ljava/nio/file/Path;") {
+                    let writes = matches!(
+                        r.name.as_str(),
+                        "write" | "writeString" | "newBufferedWriter" | "newOutputStream"
+                    );
+                    let reads = matches!(
+                        r.name.as_str(),
+                        "readAllBytes"
+                            | "readAllLines"
+                            | "lines"
+                            | "readString"
+                            | "newBufferedReader"
+                            | "newInputStream"
+                    );
+                    let existence = matches!(
+                        r.name.as_str(),
+                        "exists"
+                            | "notExists"
+                            | "isRegularFile"
+                            | "isDirectory"
+                            | "isReadable"
+                            | "isSymbolicLink"
+                            | "isExecutable"
+                    );
+                    // Opening a file whose path is not plain names (`..`, `.`, an empty segment,
+                    // a NUL) or reading a directory is counted, and so is any other call on a
+                    // path a writer has open: the writer has its own buffer and its own offset in
+                    // the file (a rewrite under it leaves the bytes past its offset), which the
+                    // model keeps once per file.
+                    if ((writes || reads)
+                        && (!Self::io_plain_path(&display_path)
+                            || (reads && self.io_read_directory(&path))))
+                        || (!existence && self.io_other_writer_open("", &path))
+                    {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                }
                 if let Some(value) = self.jar_root_files(r, &display_path, class, method)? {
                     return Ok(Some(value));
                 }
@@ -36114,6 +36353,9 @@ impl<H: Host> Runtime<'_, H> {
                         if let Some(bytes) = self.io_file_bytes.get(&path)
                             && let Some(length) = Self::io_reader_malformed_utf8_len(bytes)
                         {
+                            if !Self::io_malformed_shape_proven(bytes) {
+                                return self.host.unknown_operand_call(r).map(Some);
+                            }
                             return Err(Self::io_malformed_error(length));
                         }
                         let Some(text) = self.io_files.get(&path).cloned() else {
@@ -36132,6 +36374,9 @@ impl<H: Host> Runtime<'_, H> {
                         if let Some(bytes) = self.io_file_bytes.get(&path)
                             && let Some(length) = Self::io_reader_malformed_utf8_len(bytes)
                         {
+                            if !Self::io_malformed_shape_proven(bytes) {
+                                return self.host.unknown_operand_call(r).map(Some);
+                            }
                             return Err(NativeError::UncaughtException {
                                 class: "java/io/UncheckedIOException".into(),
                                 message: Some(format!(
@@ -36155,6 +36400,9 @@ impl<H: Host> Runtime<'_, H> {
                         if let Some(bytes) = self.io_file_bytes.get(&path)
                             && let Some(length) = Self::io_read_string_malformed_utf8_len(bytes)
                         {
+                            if !Self::io_malformed_shape_proven(bytes) {
+                                return self.host.unknown_operand_call(r).map(Some);
+                            }
                             return Err(Self::io_malformed_error(length));
                         }
                         match self.io_files.get(&path) {
@@ -36458,6 +36706,18 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 } else {
                     let path = args.first().and_then(|value| self.io_path_of(value));
+                    // A path that is not plain names (`..`, `.`, an empty segment, a NUL): counted.
+                    let names_a_file = r.descriptor.starts_with("(Ljava/lang/String;")
+                        || r.descriptor.starts_with("(Ljava/io/File;");
+                    if names_a_file
+                        && args
+                            .first()
+                            .and_then(|value| self.io_raw_path_of(value))
+                            .is_some_and(|raw| !Self::io_plain_path(&raw))
+                    {
+                        self.host.unknown_operand_call(r)?;
+                        return Ok(Some(Value::Void));
+                    }
                     // A file Java may refuse to open, and a file another writer has open (its own
                     // buffer and position, which the model keeps once per file): counted.
                     if let Some(path) = &path
@@ -36622,6 +36882,26 @@ impl<H: Host> Runtime<'_, H> {
                         None => {}
                     }
                 }
+                // A `null` name, a path that is not plain names, a directory and a file a writer
+                // has open are counted by a reader (Java's exceptions, or the bytes the writer
+                // has put into the file, are not the model's text); a writer counts a path that
+                // is not plain names.
+                if r.owner == "java/io/FileInputStream"
+                    && matches!(args.first(), Some(Value::Ref(None)))
+                {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
+                let file_argument = r.descriptor.starts_with("(Ljava/lang/String;")
+                    || r.descriptor.starts_with("(Ljava/io/File;");
+                if file_argument
+                    && let Some(raw) = args.first().and_then(|value| self.io_raw_path_of(value))
+                    && (!Self::io_plain_path(&raw)
+                        || (r.owner == "java/io/FileInputStream" && self.io_read_refused(&raw)))
+                {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
                 let Some(path) = args.first().and_then(|value| self.io_path_of(value)) else {
                     return Ok(None);
                 };
@@ -36664,6 +36944,20 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                // A `null` name, a charset Java would refuse or the model cannot decode, a path
+                // that is not plain names, a directory and a file a writer has open: counted.
+                let unknown_charset = descriptor_arguments(&r.descriptor).len() > 1
+                    && Self::io_reader_charset(r, args).is_none();
+                if unknown_charset
+                    || matches!(args.first(), Some(Value::Ref(None)))
+                    || args
+                        .first()
+                        .and_then(|value| self.io_raw_path_of(value))
+                        .is_some_and(|raw| self.io_read_refused(&raw))
+                {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
                 let Some(path) = args.first().and_then(|value| self.io_path_of(value)) else {
                     return Ok(None);
                 };
@@ -36692,6 +36986,16 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                // A `null` charset or charset name, a name the model does not know and a decoder
+                // that is `null` are the JDK's exceptions (or a charset it cannot decode): the
+                // oracle shows none of them, so they are counted, whatever the stream is.
+                if !matches!(args.first(), Some(Value::Ref(None)))
+                    && descriptor_arguments(&r.descriptor).len() > 1
+                    && Self::io_reader_charset(r, args).is_none()
+                {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
                 let (stream, text) = match args.first().and_then(expect_ref) {
                     Some(stream) => match self.string_readers.get(stream).cloned() {
                         Some(text) => (stream.clone(), text),
@@ -36728,6 +37032,14 @@ impl<H: Host> Runtime<'_, H> {
                         return Ok(Some(Value::Void));
                     }
                 };
+                // Java's reader pulls a decoder buffer from the stream: a raw read of the stream
+                // afterwards is not the next byte (counted by `io_read_guard`), and the reader
+                // sees the file as it was when the stream was opened.
+                if jar_object::key_class(&stream) == Some("java/io/FileInputStream") {
+                    self.io_mem.wrap_input(&stream);
+                }
+                self.io_mem.inherit_snapshot(&stream, &marker);
+                self.io_mem.wrap(&marker, &stream);
                 self.string_readers.insert(marker, text);
                 Ok(Some(Value::Void))
             }
@@ -36757,6 +37069,8 @@ impl<H: Host> Runtime<'_, H> {
                 if let Some(length) = self.io_reader_errors.remove(reader) {
                     self.io_reader_errors.insert(marker.clone(), length);
                 }
+                self.io_mem.inherit_snapshot(reader, &marker);
+                self.io_mem.wrap(&marker, reader);
                 self.string_readers.insert(marker, text);
                 Ok(Some(Value::Void))
             }
@@ -37662,6 +37976,19 @@ impl<H: Host> Runtime<'_, H> {
                 if !self.string_readers.contains_key(&marker) {
                     return Ok(None);
                 }
+                // A read after `close` throws `IOException: Stream closed` in Java; no oracle
+                // row shows the message for every reader, so it is counted.
+                // The reader, or a reader or stream it was built over, was closed.
+                if r.name != "close"
+                    && (self.io_closed.contains(&marker)
+                        || self
+                            .io_mem
+                            .wrapped_chain(&marker)
+                            .iter()
+                            .any(|inner| self.io_closed.contains(inner)))
+                {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
                 if r.name != "close"
                     && let Some(length) = self.io_reader_errors.get(&marker)
                 {
@@ -37697,8 +38024,17 @@ impl<H: Host> Runtime<'_, H> {
                             .get_mut(&marker)
                             .cloned()
                             .unwrap_or_default();
-                        let (line, rest) = match text.split_once('\n') {
-                            Some((line, rest)) => (line.strip_suffix('\r').unwrap_or(line), rest),
+                        // A line ends at `\n`, at `\r` or at `\r\n`; a `\n` after a `\r` is the
+                        // same terminator, a `\r` after a `\n` is another.
+                        let (line, rest) = match text.find(['\n', '\r']) {
+                            Some(end) => {
+                                let terminator = if text[end..].starts_with("\r\n") {
+                                    2
+                                } else {
+                                    1
+                                };
+                                (&text[..end], &text[end + terminator..])
+                            }
                             None => (text.as_str(), ""),
                         };
                         let line = if line.is_empty() && text.is_empty() {
@@ -37733,7 +38069,14 @@ impl<H: Host> Runtime<'_, H> {
                             .insert(marker.clone(), String::from_utf16_lossy(&units));
                         Value::Long(skipped as i64)
                     }
-                    ("close", "()V") => Value::Void,
+                    ("close", "()V") => {
+                        // Closing a reader closes what it was built over.
+                        for inner in self.io_mem.wrapped_chain(&marker) {
+                            self.io_closed.insert(inner);
+                        }
+                        self.io_closed.insert(marker.clone());
+                        Value::Void
+                    }
                     _ => return Ok(None),
                 }))
             }
@@ -41871,6 +42214,11 @@ impl<H: Host> Runtime<'_, H> {
         }
         if dispatched.is_none()
             && let Some(value) = anchor_replacement
+        {
+            dispatched = Some(value);
+        }
+        if dispatched.is_none()
+            && let Some(value) = invoke_or_catch!(at, self.io_read_guard(&r, receiver.as_ref()))
         {
             dispatched = Some(value);
         }

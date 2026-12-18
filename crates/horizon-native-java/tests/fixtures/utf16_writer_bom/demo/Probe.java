@@ -1,6 +1,9 @@
 package demo;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.FileReader;
@@ -10,6 +13,7 @@ import java.io.Reader;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.Arrays;
+import java.util.Scanner;
 import java.util.List;
 import java.util.TreeSet;
 import java.io.ByteArrayOutputStream;
@@ -150,6 +154,69 @@ public final class Probe {
         "open.pw.abs.noparent", "open.fw.fileparent", "open.fw.root", "open.nio.ws.dir",
     };
 
+    /**
+     * Routes found by the third review of the writer family: paths with `.` and `..` segments, a
+     * file a writer has open touched by another call, readers over streams that other readers or
+     * files have used, `File.createNewFile`, `mkdir` and `mkdirs`, a reader's lines and the
+     * text of a truncated sequence. Over four charsets and the `bmp` and `emoji` texts.
+     */
+    static final String[] R3_ROUTES = {
+        "np.fw.dotdot", "np.fw.dotdot.file", "np.pw.dotdot", "np.fos.dotdot", "np.fos.dotdot.file",
+        "np.nio.write.dotdot", "np.nio.wlines.dotdot", "np.nio.ws.dotdot", "np.nio.bw.dotdot",
+        "np.nio.os.dotdot", "np.fw.dot", "np.fw.dotsegment", "np.fw.slashslash", "np.fw.nul",
+        "np.fw.absdotdot", "np.fw.missing.then.parent", "np.fw.p.dot", "np.fw.sibling",
+        "np.reader.dotdot", "np.fis.dotdot", "np.nio.readstring.dotdot", "np.nio.readbytes.dotdot",
+        "np.nio.newbr.dotdot", "np.cnf.dotdot", "np.cnf.missing", "np.cnf.new", "np.cnf.again",
+        "np.cnf.dir", "np.mkdir.new", "np.mkdir.again", "np.mkdirs.again", "np.mkdirs.nested",
+        "np.mkdir.missingparent", "np.mkdir.dot", "np.mkdirs.dot", "np.mkdir.dotdot",
+        "np.mkdir.root", "np.mkdirs.root", "np.mkdir.file", "np.mkdirs.file", "np.mkdir.dotdotdir",
+        "np.cnf.dotdot.exists", "np.cnf.nul",
+        "fo.fw.ws", "fo.fw.wbytes", "fo.fw.wlines", "fo.fw.readbytes", "fo.fw.readstring",
+        "fo.fw.reader", "fo.fw.copy", "fo.fw.exists", "fo.fos.ws", "fo.fos.wbytes", "fo.fos.reader",
+        "fo.pw.ws", "fo.bw.ws", "fo.fw.fw", "fo.fw.then.closed", "fo.fw.ws.read.after",
+        "fo.fw.append.ws", "fo.nio.os.ws", "fo.fw.truncate", "fo.fw.delete", "fo.fw.move",
+        "fo.fw.size", "fo.fw.length",
+        "rdc.isr.bais.nope", "rdc.isr.bais.nullcs", "rdc.isr.bais.nullname", "rdc.isr.fis.nope",
+        "rdc.isr.fis.nullcs", "rdc.isr.fis.nullname", "rdc.fr.nullstring", "rdc.fr.nullfile",
+        "rdc.fis.nullstring", "rdc.fis.nullfile", "rdc.fr.nope", "rdc.fr.nullcs",
+        "rdc.br.afterclose", "rdc.fr.afterclose", "rdc.isr.afterclose", "rdc.br.doubleclose",
+        "rdc.fis.dir", "rdc.fr.dir", "rdc.readstring.dir", "rdc.readbytes.dir", "rdc.newbr.dir",
+        "rdc.fis.missing", "rdc.fr.missing", "rdc.readstring.missing",
+        "mix.isr.fis", "mix.isr.avail", "mix.bis", "mix.bis.avail", "mix.fr.rewrite",
+        "mix.fis.rewrite", "mix.isr.only", "mix.bis.only", "mix.fr.append", "mix.br.rewrite",
+        "pso.osw.file", "pso.osw.bos", "pso.pw.file", "pso.pw.bos", "pso.ps.file", "pso.osw.only",
+        "u8.trunc2", "u8.trunc2.lead", "u8.trunc2.tail", "u8.trunc3", "u8.f4bad", "u8.trunc.e0",
+        "u8.trunc.single", "u8.trunc.f0", "u8.ok",
+        "u8.mal.readstring.a", "u8.mal.readstring.b", "u8.mal.readstring.c", "u8.mal.readalllines.a",
+        "u8.mal.readalllines.b", "u8.mal.readalllines.c", "u8.mal.lines.a", "u8.mal.lines.b",
+        "u8.mal.lines.c", "u8.mal.newbr.a", "u8.mal.newbr.b", "u8.mal.newbr.c", "u8.mal.fr.a",
+        "u8.mal.fr.b", "u8.mal.fr.c", "u8.mal.isr.a", "u8.mal.isr.b", "u8.mal.isr.c",
+        "ps.mkdir.again", "prop.fileencoding", "prop.nativeencoding", "prop.stdoutencoding",
+        "sc.dotdot", "sc.dir", "sc.open", "sc.rewrite", "sc.ok", "sc.missing",
+        "rdc.inner.closed", "rdc.isr.innerclose", "rdc.outer.close.inner", "fo.fw.copy.over",
+        "fo.fw.copy.stream",
+        "u8.t.0", "u8.t.1", "u8.t.2", "u8.t.3", "u8.t.4", "u8.t.5", "u8.t.6", "u8.t.7", "u8.t.8",
+        "u8.t.9",
+    };
+    /** The charsets and the line shapes of the reader rows (`rl.*`). */
+    static final String[] LINE_CHARSETS = {"UTF-8", "ISO-8859-1", "US-ASCII", "UTF-16", "UTF-16LE"};
+    static final String[] LINE_TEXTS = {
+        "crcr", "cr_end", "lfcr", "lfcr_only", "crlfcr", "lf", "crlf", "crlf_only", "empty", "cr_only",
+        "lf_only", "mixed", "trailing", "double_crlf", "crcrlf", "lflf",
+    };
+    static final String[] LINE_ROUTES = {"rl.fr", "rl.nbr", "rl.isr", "rl.lines", "rl.readalllines"};
+    /** Charset names the model does not encode, illegal names and unsupported names. */
+    static final String[] CS_NAMES = {
+        "UTF-32", "UTF-32BE", "windows-1252", "cp1252", "Cp1252", "UnicodeBig", "UnicodeBigUnmarked",
+        "UnicodeLittle", "UnicodeLittleUnmarked", "unicode", "X-UTF-16LE-BOM", "", "a b",
+        "UTF-16BE ", "nope", "default", "utf8", "latin1", "UTF-8", "-x", "x_y", "ISO-8859-15",
+        "US_ASCII", "Big5", "Shift_JIS", "UTF-7",
+    };
+    static final String[] CS_ROUTES = {
+        "cs.forname", "cs.issupported", "cs.string.name", "cs.getbytes.name", "cs.osw.name",
+        "cs.isr.name", "cs.fw.name", "cs.ps.name",
+    };
+
     static int files;
 
     static String text(String key) {
@@ -158,6 +225,21 @@ public final class Probe {
             case "bmp": return "é中";
             case "emoji": return "😀";
             case "lone": return "\ud800";
+            case "crcr": return "a\rb\rc";
+            case "cr_end": return "a\r";
+            case "lfcr": return "a\n\rb";
+            case "lfcr_only": return "\n\r";
+            case "crlfcr": return "a\r\n\rb";
+            case "lf": return "a\nb";
+            case "crlf": return "a\r\nb";
+            case "crlf_only": return "\r\n";
+            case "cr_only": return "\r";
+            case "lf_only": return "\n";
+            case "mixed": return "a\rb\nc\r\nd\n\re";
+            case "trailing": return "a\nb\n";
+            case "double_crlf": return "a\r\n\r\nb";
+            case "crcrlf": return "a\r\r\nb";
+            case "lflf": return "a\n\nb";
             default: return "";
         }
     }
@@ -222,85 +304,66 @@ public final class Probe {
         return result;
     }
 
-    public static int count() {
-        return plan().length;
+    static String[][][] blocks;
+
+    /**
+     * The row blocks, in the order of the oracle: routes, charsets and texts of each. No table
+     * of a row per element is kept: the runtime walks what the static fields hold when a call is
+     * counted, up to 4096 references, and a table of 4374 rows is more than that.
+     */
+    static String[][][] blocks() {
+        if (blocks != null) {
+            return blocks;
+        }
+        String[] lone = {"lone"};
+        String[] raw = {"raw"};
+        String[] ascii = {"ascii"};
+        blocks = new String[][][] {
+            {ROUTES, CHARSETS, TEXTS},
+            {SHAPE_ROUTES, SHAPE_CHARSETS, SHORT_TEXTS},
+            {LONE_ROUTES, CHARSETS, lone},
+            {REVIEW_ROUTES, SHAPE_CHARSETS, SHORT_TEXTS},
+            {REVIEW_LONE_ROUTES, CHARSETS, lone},
+            {FIX_FULL_ROUTES, CHARSETS, TEXTS},
+            {FIX_CHARSET_ROUTES, CHARSETS, raw},
+            {FIX_ROUTES, SHAPE_CHARSETS, SHORT_TEXTS},
+            {R3_ROUTES, SHAPE_CHARSETS, SHORT_TEXTS},
+            {LINE_ROUTES, LINE_CHARSETS, LINE_TEXTS},
+            {CS_ROUTES, CS_NAMES, ascii},
+        };
+        return blocks;
     }
 
-    static String[] plan;
+    public static int count() {
+        int total = 0;
+        for (String[][] block : blocks()) {
+            total += block[0].length * block[1].length * block[2].length;
+        }
+        return total;
+    }
 
-    static String[] plan() {
-        if (plan != null) {
-            return plan;
-        }
-        String[] rows = new String[ROUTES.length * CHARSETS.length * TEXTS.length
-            + SHAPE_ROUTES.length * SHAPE_CHARSETS.length * SHORT_TEXTS.length
-            + LONE_ROUTES.length * CHARSETS.length
-            + REVIEW_ROUTES.length * SHAPE_CHARSETS.length * SHORT_TEXTS.length
-            + REVIEW_LONE_ROUTES.length * CHARSETS.length
-            + FIX_FULL_ROUTES.length * CHARSETS.length * TEXTS.length
-            + FIX_CHARSET_ROUTES.length * CHARSETS.length
-            + FIX_ROUTES.length * SHAPE_CHARSETS.length * SHORT_TEXTS.length];
-        int next = 0;
-        for (String route : ROUTES) {
-            for (String c : CHARSETS) {
-                for (String t : TEXTS) {
-                    rows[next++] = route + "|" + c + "|" + t;
-                }
+    static String key(int index) {
+        int left = index;
+        for (String[][] block : blocks()) {
+            int size = block[0].length * block[1].length * block[2].length;
+            if (left < size) {
+                int perRoute = block[1].length * block[2].length;
+                String route = block[0][left / perRoute];
+                String c = block[1][(left % perRoute) / block[2].length];
+                String t = block[2][left % block[2].length];
+                return route + "|" + c + "|" + t;
             }
+            left -= size;
         }
-        for (String route : SHAPE_ROUTES) {
-            for (String c : SHAPE_CHARSETS) {
-                for (String t : SHORT_TEXTS) {
-                    rows[next++] = route + "|" + c + "|" + t;
-                }
-            }
-        }
-        for (String route : LONE_ROUTES) {
-            for (String c : CHARSETS) {
-                rows[next++] = route + "|" + c + "|lone";
-            }
-        }
-        for (String route : REVIEW_ROUTES) {
-            for (String c : SHAPE_CHARSETS) {
-                for (String t : SHORT_TEXTS) {
-                    rows[next++] = route + "|" + c + "|" + t;
-                }
-            }
-        }
-        for (String route : REVIEW_LONE_ROUTES) {
-            for (String c : CHARSETS) {
-                rows[next++] = route + "|" + c + "|lone";
-            }
-        }
-        for (String route : FIX_FULL_ROUTES) {
-            for (String c : CHARSETS) {
-                for (String t : TEXTS) {
-                    rows[next++] = route + "|" + c + "|" + t;
-                }
-            }
-        }
-        for (String route : FIX_CHARSET_ROUTES) {
-            for (String c : CHARSETS) {
-                rows[next++] = route + "|" + c + "|raw";
-            }
-        }
-        for (String route : FIX_ROUTES) {
-            for (String c : SHAPE_CHARSETS) {
-                for (String t : SHORT_TEXTS) {
-                    rows[next++] = route + "|" + c + "|" + t;
-                }
-            }
-        }
-        plan = rows;
-        return rows;
+        throw new IllegalArgumentException("row " + index);
     }
 
     public static String name(int index) {
-        return plan()[index];
+        return key(index);
     }
 
     public static String row(int index) {
-        String key = plan()[index];
+        String key = key(index);
         String[] part = key.split("\\|");
         String result;
         int firstFile = files;
@@ -417,6 +480,101 @@ public final class Probe {
             return readAll(reader);
         } catch (Exception error) {
             return exc(error);
+        }
+    }
+
+
+    interface Call {
+        Object call() throws Exception;
+    }
+
+    /** What a value a call returned looks like in a row. */
+    static String describe(Object value) {
+        if (value instanceof byte[]) {
+            return hex((byte[]) value);
+        }
+        if (value instanceof String) {
+            return units((String) value);
+        }
+        if (value instanceof List) {
+            return "list" + ((List<?>) value).size();
+        }
+        if (value instanceof Boolean || value instanceof Integer || value instanceof Long) {
+            return value.toString();
+        }
+        return "done";
+    }
+
+    /** The result of a call, or its exception: the class alone when the message is the system's. */
+    static String attempt(Call call) {
+        try {
+            return "ok " + describe(call.call());
+        } catch (java.nio.file.NoSuchFileException error) {
+            return exc(error);
+        } catch (java.io.FileNotFoundException | java.nio.file.FileSystemException error) {
+            return excClass(error);
+        } catch (Throwable error) {
+            // A plain `IOException`'s message is the operating system's, in its locale, unless
+            // the JDK wrote it.
+            String message = error.getMessage();
+            boolean jdkText = !error.getClass().equals(IOException.class) || message == null
+                || message.equals("Stream closed") || message.equals("Stream Closed")
+                || message.equals("Invalid file path");
+            return jdkText ? exc(error) : excClass(error);
+        }
+    }
+
+    static String readChars(Reader reader) throws IOException {
+        StringBuilder out = new StringBuilder();
+        int next;
+        int guard = 0;
+        while (guard++ < 200 && (next = reader.read()) >= 0) {
+            out.append((char) next);
+        }
+        return units(out.toString());
+    }
+
+    static String lineList(BufferedReader reader) throws IOException {
+        List<String> all = new java.util.ArrayList<>();
+        String line;
+        while (all.size() < 50 && (line = reader.readLine()) != null) {
+            all.add(line);
+        }
+        StringBuilder out = new StringBuilder(all.size() + ":");
+        for (String one : all) {
+            out.append(' ').append(units(one));
+            out.append(';');
+        }
+        return out.toString();
+    }
+
+    static byte[] malformed(String shape) {
+        switch (shape) {
+            case "a": return new byte[] {0x41, (byte) 0xe2, (byte) 0x82};
+            case "b": return new byte[] {(byte) 0xe2, (byte) 0x82, 0x41};
+            default: return new byte[] {(byte) 0xf4, (byte) 0x90, (byte) 0x80, (byte) 0x80};
+        }
+    }
+
+    static String truncShape(int[] values) throws Exception {
+        byte[] bytes = new byte[values.length];
+        for (int i = 0; i < values.length; i++) {
+            bytes[i] = (byte) values[i];
+        }
+        return readRaw(bytes, "UTF-8", true) + " / " + readRaw(bytes, "UTF-8", false);
+    }
+
+    static String exists(String name) {
+        return Files.exists(Path.of(name)) ? "exists" : "absent";
+    }
+
+    static void rm(String... names) {
+        for (String name : names) {
+            try {
+                Files.deleteIfExists(Path.of(name));
+            } catch (IOException error) {
+                // the row's cleanup says so
+            }
         }
     }
 
@@ -2262,7 +2420,906 @@ public final class Probe {
             case "tmp.deep.noparent":
                 return open("/tmp/u1-never-dir/x", () -> new FileWriter("/tmp/u1-never-dir/x"));
             default:
-                return "unknown route";
+                return route3(route, c, t);
         }
+    }
+
+    /** The routes of the third review (`R3_ROUTES`, `LINE_ROUTES`, `CS_ROUTES`). */
+    static String route3(String route, String c, String t) throws Exception {
+        switch (route) {
+            // Paths whose segments are not plain names.
+            case "np.fw.dotdot":
+                return open("u1-np.bin", () -> new FileWriter("u1-nodir-zz/../" + "u1-np.bin"));
+            case "np.fw.dotdot.file":
+                return open("u1-np.bin", () -> new FileWriter(new File("u1-nodir-zz/../" + "u1-np.bin")));
+            case "np.pw.dotdot":
+                return open("u1-np.bin", () -> new PrintWriter("u1-nodir-zz/../" + "u1-np.bin"));
+            case "np.fos.dotdot":
+                return open("u1-np.bin", () -> new FileOutputStream("u1-nodir-zz/../" + "u1-np.bin"));
+            case "np.fos.dotdot.file":
+                return open("u1-np.bin", () -> new FileOutputStream(new File("u1-nodir-zz/../" + "u1-np.bin")));
+            case "np.nio.write.dotdot":
+                return open("u1-np.bin", () -> Files.write(Path.of("u1-nodir-zz/../" + "u1-np.bin"), new byte[] {65}));
+            case "np.nio.wlines.dotdot":
+                return open("u1-np.bin", () -> Files.write(Path.of("u1-nodir-zz/../" + "u1-np.bin"), List.of(t)));
+            case "np.nio.ws.dotdot":
+                return open("u1-np.bin", () -> Files.writeString(Path.of("u1-nodir-zz/../" + "u1-np.bin"), t));
+            case "np.nio.bw.dotdot":
+                return open("u1-np.bin", () -> Files.newBufferedWriter(Path.of("u1-nodir-zz/../" + "u1-np.bin")));
+            case "np.nio.os.dotdot":
+                return open("u1-np.bin", () -> Files.newOutputStream(Path.of("u1-nodir-zz/../" + "u1-np.bin")));
+            case "np.fw.dot":
+                return open("u1-np.bin", () -> new FileWriter("./" + "u1-np.bin"));
+            case "np.fw.dotsegment": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                String probed = dir + "/./x";
+                String result = open(probed, () -> new FileWriter(probed));
+                rm(dir.toString());
+                return result;
+            }
+            case "np.fw.slashslash": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                String probed = dir + "//x";
+                String result = open(probed, () -> new FileWriter(probed));
+                rm(dir.toString() + "/x", dir.toString());
+                return result;
+            }
+            case "np.fw.nul":
+                return open("u1-np", () -> new FileWriter("u1-np\0x"));
+            case "np.fw.absdotdot":
+                return open("/tmp/u1-np", () -> new FileWriter("/tmp/u1-never-dir/../u1-np"));
+            case "np.fw.missing.then.parent":
+                return open("u1-np.bin", () -> new FileWriter("u1-np.bin" + "/../" + "u1-np.bin"));
+            case "np.fw.p.dot":
+                return open("u1-nodir-zz", () -> new FileWriter("u1-nodir-zz/."));
+            case "np.fw.sibling":
+                return open("u1-qq", () -> new FileWriter("u1-pp/../u1-qq"));
+            case "np.reader.dotdot": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                return attempt(() -> {
+                    try (Reader reader = new FileReader("u1-nodir-zz/../" + path)) {
+                        return readChars(reader);
+                    }
+                });
+            }
+            case "np.fis.dotdot": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                return attempt(() -> {
+                    try (InputStream in = new FileInputStream("u1-nodir-zz/../" + path)) {
+                        return in.read();
+                    }
+                });
+            }
+            case "np.nio.readstring.dotdot": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                return attempt(() -> Files.readString(Path.of("u1-nodir-zz/../" + path)));
+            }
+            case "np.nio.readbytes.dotdot": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                return attempt(() -> Files.readAllBytes(Path.of("u1-nodir-zz/../" + path)));
+            }
+            case "np.nio.newbr.dotdot": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                return attempt(() -> {
+                    try (BufferedReader reader = Files.newBufferedReader(Path.of("u1-nodir-zz/../" + path))) {
+                        return reader.readLine();
+                    }
+                });
+            }
+            case "np.cnf.dotdot":
+                return attempt(() -> new File("u1-nodir-zz/../" + "u1-np.bin").createNewFile()) + " " + exists("u1-np.bin")
+                    + deleted(Path.of("u1-np.bin"));
+            case "np.cnf.missing":
+                return attempt(() -> new File("u1-nodir-zz/x").createNewFile()) + " " + exists("u1-nodir-zz/x");
+            case "np.cnf.new": {
+                Path path = path();
+                File file = path.toFile();
+                return file.createNewFile() + " " + file.createNewFile() + " " + file.exists() + " " + file.length();
+            }
+            case "np.cnf.again": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                return path.toFile().createNewFile() + " " + state(path);
+            }
+            case "np.cnf.dir": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return dir.toFile().createNewFile() + " " + Files.isDirectory(dir);
+            }
+            case "np.mkdir.new": {
+                Path dir = path();
+                File file = dir.toFile();
+                return file.mkdir() + " " + file.mkdir() + " " + file.isDirectory();
+            }
+            case "np.mkdir.again": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return dir.toFile().mkdir() + " " + Files.isDirectory(dir);
+            }
+            case "np.mkdirs.again": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return dir.toFile().mkdirs() + " " + Files.isDirectory(dir);
+            }
+            case "np.mkdirs.nested": {
+                Path dir = path();
+                File nested = new File(dir.toFile(), "a/b");
+                String result = nested.mkdirs() + " " + nested.isDirectory();
+                rm(dir + "/a/b", dir + "/a", dir.toString());
+                return result;
+            }
+            case "np.mkdir.missingparent": {
+                boolean made = new File("u1-nodir-zz/a").mkdir();
+                return made + " " + exists("u1-nodir-zz/a");
+            }
+            case "np.mkdir.dot":
+                return Boolean.toString(new File(".").mkdir());
+            case "np.mkdirs.dot":
+                return Boolean.toString(new File(".").mkdirs());
+            case "np.mkdir.dotdot":
+                return new File("..").mkdir() + " " + new File("..").mkdirs();
+            case "np.mkdir.root":
+                return Boolean.toString(new File("/").mkdir());
+            case "np.mkdirs.root":
+                return Boolean.toString(new File("/").mkdirs());
+            case "np.mkdir.file": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return path.toFile().mkdir() + " " + Files.isRegularFile(path);
+            }
+            case "np.mkdirs.file": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return path.toFile().mkdirs() + " " + Files.isRegularFile(path);
+            }
+            case "np.mkdir.dotdotdir": {
+                String dir = "u1-md";
+                boolean made = new File("u1-nodir-zz/../" + dir).mkdir();
+                String result = made + " " + exists(dir);
+                rm(dir);
+                return result;
+            }
+            case "np.cnf.dotdot.exists": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return attempt(() -> new File("u1-nodir-zz/../" + path).createNewFile());
+            }
+            case "np.cnf.nul":
+                return attempt(() -> new File("u1-np\0x").createNewFile());
+
+            // A file a writer has open, touched by another call.
+            case "fo.fw.ws": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                String a = attempt(() -> Files.writeString(path, "zzzz"));
+                w.write(t);
+                w.flush();
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.wbytes": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                String a = attempt(() -> Files.write(path, new byte[] {1, 2, 3, 4, 5, 6, 7, 8}));
+                w.write(t);
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.wlines": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                String a = attempt(() -> Files.write(path, List.of("zz")));
+                w.write(t);
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.readbytes": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.readAllBytes(path));
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.readstring": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.readString(path));
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.reader": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> {
+                    try (Reader reader = new FileReader(path.toFile(), cs(c))) {
+                        return readChars(reader);
+                    }
+                });
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.copy": {
+                Path path = path();
+                Path copy = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.copy(path, copy));
+                w.write("b");
+                w.close();
+                return a + " " + state(path) + " " + state(copy);
+            }
+            case "fo.fw.exists": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                String a = Files.exists(path) + " " + path.toFile().exists() + " " + Files.isRegularFile(path);
+                w.write(t);
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fos.ws": {
+                Path path = path();
+                FileOutputStream o = new FileOutputStream(path.toFile());
+                o.write(65);
+                String a = attempt(() -> Files.writeString(path, "zzzz"));
+                o.write(66);
+                o.close();
+                return a + " " + state(path);
+            }
+            case "fo.fos.wbytes": {
+                Path path = path();
+                FileOutputStream o = new FileOutputStream(path.toFile());
+                o.write(65);
+                String a = attempt(() -> Files.write(path, new byte[] {1, 2, 3, 4}));
+                o.write(66);
+                o.close();
+                return a + " " + state(path);
+            }
+            case "fo.fos.reader": {
+                Path path = path();
+                FileOutputStream o = new FileOutputStream(path.toFile());
+                o.write(65);
+                String a = attempt(() -> {
+                    try (InputStream in = new FileInputStream(path.toFile())) {
+                        return in.read();
+                    }
+                });
+                o.close();
+                return a + " " + state(path);
+            }
+            case "fo.pw.ws": {
+                Path path = path();
+                PrintWriter pw = new PrintWriter(path.toFile(), cs(c));
+                pw.print(t);
+                pw.flush();
+                String a = attempt(() -> Files.writeString(path, "zzzz"));
+                pw.print("b");
+                pw.close();
+                return a + " " + state(path);
+            }
+            case "fo.bw.ws": {
+                Path path = path();
+                BufferedWriter bw = Files.newBufferedWriter(path, cs(c));
+                bw.write(t);
+                bw.flush();
+                String a = attempt(() -> Files.writeString(path, "zzzz"));
+                bw.write("b");
+                bw.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.fw": {
+                Path path = path();
+                FileWriter a = new FileWriter(path.toFile(), cs(c));
+                a.write(t);
+                a.flush();
+                FileWriter b = new FileWriter(path.toFile(), cs(c));
+                b.write("b");
+                b.close();
+                a.write("e");
+                a.close();
+                return state(path);
+            }
+            case "fo.fw.then.closed": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.close();
+                Files.writeString(path, "zzzz");
+                String a = state(path);
+                String b = hex(Files.readAllBytes(path));
+                return a + " " + b;
+            }
+            case "fo.fw.ws.read.after": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.writeString(path, "zz", StandardOpenOption.APPEND));
+                w.write("b");
+                w.close();
+                String b = attempt(() -> Files.readAllBytes(path));
+                return a + " " + b;
+            }
+            case "fo.fw.append.ws": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c), true);
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.writeString(path, "zz", StandardOpenOption.APPEND));
+                w.write("b");
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.nio.os.ws": {
+                Path path = path();
+                OutputStream o = Files.newOutputStream(path);
+                o.write(65);
+                String a = attempt(() -> Files.writeString(path, "zzzz"));
+                o.write(66);
+                o.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.truncate": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> {
+                    new FileOutputStream(path.toFile()).close();
+                    return 0;
+                });
+                w.write("b");
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.delete": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                boolean gone = path.toFile().delete();
+                w.write("b");
+                w.close();
+                return gone + " " + exists(path.toString());
+            }
+            case "fo.fw.move": {
+                Path path = path();
+                Path other = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.move(path, other));
+                w.write("b");
+                w.close();
+                return a + " " + exists(path.toString()) + " " + exists(other.toString());
+            }
+            case "fo.fw.size": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.size(path));
+                w.close();
+                return a;
+            }
+            case "fo.fw.length": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = Long.toString(path.toFile().length());
+                w.close();
+                return a;
+            }
+
+            // Reader constructors and reads after close.
+            case "rdc.isr.bais.nope":
+                return attempt(() -> new InputStreamReader(new ByteArrayInputStream(new byte[] {65}), "nope"));
+            case "rdc.isr.bais.nullcs":
+                return attempt(() -> new InputStreamReader(new ByteArrayInputStream(new byte[] {65}), (Charset) null));
+            case "rdc.isr.bais.nullname":
+                return attempt(() -> new InputStreamReader(new ByteArrayInputStream(new byte[] {65}), (String) null));
+            case "rdc.isr.fis.nope": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return attempt(() -> new InputStreamReader(new FileInputStream(path.toFile()), "nope"));
+            }
+            case "rdc.isr.fis.nullcs": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return attempt(() -> new InputStreamReader(new FileInputStream(path.toFile()), (Charset) null));
+            }
+            case "rdc.isr.fis.nullname": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return attempt(() -> new InputStreamReader(new FileInputStream(path.toFile()), (String) null));
+            }
+            case "rdc.fr.nullstring":
+                return attempt(() -> new FileReader((String) null));
+            case "rdc.fr.nullfile":
+                return attempt(() -> new FileReader((File) null));
+            case "rdc.fis.nullstring":
+                return attempt(() -> new FileInputStream((String) null));
+            case "rdc.fis.nullfile":
+                return attempt(() -> new FileInputStream((File) null));
+            case "rdc.fr.nope": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return attempt(() -> new FileReader(path.toFile(), Charset.forName("nope")));
+            }
+            case "rdc.fr.nullcs": {
+                Path path = path();
+                Files.write(path, new byte[] {65});
+                return attempt(() -> new FileReader(path.toFile(), (Charset) null));
+            }
+            case "rdc.br.afterclose": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                BufferedReader br = new BufferedReader(new FileReader(path.toFile()));
+                br.close();
+                return attempt(() -> br.readLine());
+            }
+            case "rdc.fr.afterclose": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                FileReader fr = new FileReader(path.toFile());
+                fr.close();
+                return attempt(() -> fr.read());
+            }
+            case "rdc.isr.afterclose": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                InputStreamReader isr = new InputStreamReader(new FileInputStream(path.toFile()), StandardCharsets.UTF_8);
+                isr.close();
+                return attempt(() -> isr.read());
+            }
+            case "rdc.br.doubleclose": {
+                Path path = path();
+                Files.write(path, t.getBytes(StandardCharsets.UTF_8));
+                BufferedReader br = new BufferedReader(new FileReader(path.toFile()));
+                br.close();
+                return attempt(() -> {
+                    br.close();
+                    return 1;
+                });
+            }
+            case "rdc.fis.dir": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return attempt(() -> new FileInputStream(dir.toFile()));
+            }
+            case "rdc.fr.dir": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return attempt(() -> new FileReader(dir.toFile()));
+            }
+            case "rdc.readstring.dir": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return attempt(() -> Files.readString(dir));
+            }
+            case "rdc.readbytes.dir": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return attempt(() -> Files.readAllBytes(dir));
+            }
+            case "rdc.newbr.dir": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return attempt(() -> {
+                    try (BufferedReader reader = Files.newBufferedReader(dir)) {
+                        return reader.readLine();
+                    }
+                });
+            }
+            case "rdc.fis.missing":
+                return attempt(() -> new FileInputStream("u1-nope-zz"));
+            case "rdc.fr.missing":
+                return attempt(() -> new FileReader("u1-nope-zz"));
+            case "rdc.readstring.missing":
+                return attempt(() -> Files.readString(Path.of("u1-nope-zz")));
+
+            // Raw reads of a stream a reader is built over, and a file that changed under a reader.
+            case "mix.isr.fis": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                FileInputStream in = new FileInputStream(path.toFile());
+                InputStreamReader r = new InputStreamReader(in, StandardCharsets.UTF_8);
+                int a = r.read();
+                int b = in.read();
+                r.close();
+                return a + " " + b;
+            }
+            case "mix.isr.avail": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                FileInputStream in = new FileInputStream(path.toFile());
+                InputStreamReader r = new InputStreamReader(in, StandardCharsets.UTF_8);
+                int a = r.read();
+                int b = in.available();
+                r.close();
+                return a + " " + b;
+            }
+            case "mix.bis": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                FileInputStream in = new FileInputStream(path.toFile());
+                BufferedInputStream b = new BufferedInputStream(in);
+                int x = b.read();
+                int y = in.read();
+                int z = b.available();
+                b.close();
+                return x + " " + y + " " + z;
+            }
+            case "mix.bis.avail": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                BufferedInputStream b = new BufferedInputStream(new FileInputStream(path.toFile()));
+                int x = b.read();
+                int z = b.available();
+                b.close();
+                return x + " " + z;
+            }
+            case "mix.fr.rewrite": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                FileReader in = new FileReader(path.toFile());
+                Files.writeString(path, "XYZ");
+                String a = readChars(in);
+                in.close();
+                return a;
+            }
+            case "mix.fis.rewrite": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                FileInputStream in = new FileInputStream(path.toFile());
+                Files.writeString(path, "XYZ");
+                int a = in.read();
+                in.close();
+                return Integer.toString(a);
+            }
+            case "mix.isr.only": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                InputStreamReader r = new InputStreamReader(new FileInputStream(path.toFile()), StandardCharsets.UTF_8);
+                String a = readChars(r);
+                r.close();
+                return a;
+            }
+            case "mix.bis.only": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                BufferedInputStream b = new BufferedInputStream(new FileInputStream(path.toFile()));
+                StringBuilder out2 = new StringBuilder();
+                int next;
+                while ((next = b.read()) >= 0) {
+                    out2.append(next).append(' ');
+                }
+                b.close();
+                return out2.toString().trim();
+            }
+            case "mix.fr.append": {
+                Path path = path();
+                Files.write(path, "abcdef".getBytes(StandardCharsets.US_ASCII));
+                FileReader in = new FileReader(path.toFile());
+                Files.writeString(path, "XYZ", StandardOpenOption.APPEND);
+                String a = readChars(in);
+                in.close();
+                return a;
+            }
+            case "mix.br.rewrite": {
+                Path path = path();
+                Files.write(path, "abc\ndef".getBytes(StandardCharsets.US_ASCII));
+                BufferedReader in = new BufferedReader(new FileReader(path.toFile()));
+                Files.writeString(path, "XYZ\nW");
+                String a = lineList(in);
+                in.close();
+                return a;
+            }
+
+            // A writer over a PrintStream.
+            case "pso.osw.file": {
+                Path path = path();
+                PrintStream p = new PrintStream(new FileOutputStream(path.toFile()), true, "UTF-8");
+                p.print("e");
+                Writer w = new OutputStreamWriter(p, cs(c));
+                w.write(t);
+                p.print("y");
+                w.close();
+                return state(path);
+            }
+            case "pso.osw.bos": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream p = new PrintStream(bytes, true, "UTF-8");
+                p.print("e");
+                Writer w = new OutputStreamWriter(p, cs(c));
+                w.write(t);
+                p.print("y");
+                w.close();
+                return hex(bytes.toByteArray());
+            }
+            case "pso.pw.file": {
+                Path path = path();
+                PrintStream p = new PrintStream(new FileOutputStream(path.toFile()), true, "UTF-8");
+                PrintWriter pw = new PrintWriter(p);
+                pw.print(t);
+                p.print("y");
+                pw.close();
+                return state(path);
+            }
+            case "pso.pw.bos": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream p = new PrintStream(bytes, true, "UTF-8");
+                PrintWriter pw = new PrintWriter(p);
+                pw.print(t);
+                p.print("y");
+                pw.close();
+                return hex(bytes.toByteArray());
+            }
+            case "pso.ps.file": {
+                Path path = path();
+                PrintStream p = new PrintStream(new FileOutputStream(path.toFile()), true, "UTF-8");
+                p.print("e");
+                PrintStream q = new PrintStream(p, true, "UTF-8");
+                q.print(t);
+                p.print("y");
+                q.close();
+                return state(path);
+            }
+            case "pso.osw.only": {
+                Path path = path();
+                PrintStream p = new PrintStream(new FileOutputStream(path.toFile()), true, "UTF-8");
+                Writer w = new OutputStreamWriter(p, cs(c));
+                w.write(t);
+                w.close();
+                return state(path);
+            }
+
+            // Truncated and malformed UTF-8.
+            case "sc.dotdot": {
+                Path path = path();
+                Files.write(path, "a b".getBytes(StandardCharsets.UTF_8));
+                return attempt(() -> new Scanner(new File("u1-nodir-zz/../" + path)).next());
+            }
+            case "sc.dir": {
+                Path dir = path();
+                Files.createDirectory(dir);
+                return attempt(() -> new Scanner(dir.toFile()));
+            }
+            case "sc.open": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write("a b");
+                w.flush();
+                String a = attempt(() -> new Scanner(path.toFile()).next());
+                w.close();
+                return a;
+            }
+            case "sc.rewrite": {
+                Path path = path();
+                Files.write(path, "abc def".getBytes(StandardCharsets.UTF_8));
+                Scanner scanner = new Scanner(path.toFile());
+                Files.writeString(path, "XYZ UVW");
+                String a = attempt(() -> scanner.next());
+                scanner.close();
+                return a;
+            }
+            case "sc.ok": {
+                Path path = path();
+                Files.write(path, "abc def".getBytes(StandardCharsets.UTF_8));
+                Scanner scanner = new Scanner(path.toFile());
+                String a = scanner.next() + " " + scanner.next() + " " + scanner.hasNext();
+                scanner.close();
+                return a;
+            }
+            case "sc.missing":
+                return attempt(() -> new Scanner(new File("u1-nope-zz")));
+            case "rdc.inner.closed": {
+                Path path = path();
+                Files.write(path, "ab\ncd".getBytes(StandardCharsets.UTF_8));
+                FileReader fr = new FileReader(path.toFile());
+                BufferedReader br = new BufferedReader(fr);
+                fr.close();
+                return attempt(() -> br.readLine());
+            }
+            case "rdc.isr.innerclose": {
+                Path path = path();
+                Files.write(path, "ab".getBytes(StandardCharsets.UTF_8));
+                FileInputStream in = new FileInputStream(path.toFile());
+                InputStreamReader isr = new InputStreamReader(in, StandardCharsets.UTF_8);
+                in.close();
+                return attempt(() -> isr.read());
+            }
+            case "rdc.outer.close.inner": {
+                Path path = path();
+                Files.write(path, "ab".getBytes(StandardCharsets.UTF_8));
+                FileReader fr = new FileReader(path.toFile());
+                BufferedReader br = new BufferedReader(fr);
+                br.close();
+                return attempt(() -> fr.read());
+            }
+            case "fo.fw.copy.over": {
+                Path path = path();
+                Path source = path();
+                Files.write(source, new byte[] {1, 2, 3});
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.copy(source, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING));
+                w.write("b");
+                w.close();
+                return a + " " + state(path);
+            }
+            case "fo.fw.copy.stream": {
+                Path path = path();
+                FileWriter w = new FileWriter(path.toFile(), cs(c));
+                w.write(t);
+                w.flush();
+                String a = attempt(() -> Files.copy(new ByteArrayInputStream(new byte[] {1, 2, 3}), path,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING));
+                w.write("b");
+                w.close();
+                return a + " " + state(path);
+            }
+            case "u8.trunc2":
+                return readRaw(new byte[] {(byte) 0xe2, (byte) 0x82}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {(byte) 0xe2, (byte) 0x82}, "UTF-8", false);
+            case "u8.trunc2.lead":
+                return readRaw(new byte[] {0x41, (byte) 0xe2, (byte) 0x82}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {0x41, (byte) 0xe2, (byte) 0x82}, "UTF-8", false);
+            case "u8.trunc2.tail":
+                return readRaw(new byte[] {(byte) 0xe2, (byte) 0x82, 0x41}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {(byte) 0xe2, (byte) 0x82, 0x41}, "UTF-8", false);
+            case "u8.trunc3":
+                return readRaw(new byte[] {(byte) 0xf0, (byte) 0x90, (byte) 0x80}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {(byte) 0xf0, (byte) 0x90, (byte) 0x80}, "UTF-8", false);
+            case "u8.f4bad":
+                return readRaw(new byte[] {(byte) 0xf4, (byte) 0x90, (byte) 0x80, (byte) 0x80}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {(byte) 0xf4, (byte) 0x90, (byte) 0x80, (byte) 0x80}, "UTF-8", false);
+            case "u8.trunc.e0":
+                return readRaw(new byte[] {(byte) 0xe0, (byte) 0xa0}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {(byte) 0xe0, (byte) 0xa0}, "UTF-8", false);
+            case "u8.trunc.single":
+                return readRaw(new byte[] {(byte) 0xe2}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {(byte) 0xe2}, "UTF-8", false);
+            case "u8.trunc.f0":
+                return readRaw(new byte[] {(byte) 0xf0, (byte) 0x90}, "UTF-8", true) + " / "
+                    + readRaw(new byte[] {(byte) 0xf0, (byte) 0x90}, "UTF-8", false);
+            case "u8.ok":
+                return readRaw(t.getBytes(StandardCharsets.UTF_8), "UTF-8", true) + " / "
+                    + readRaw(t.getBytes(StandardCharsets.UTF_8), "UTF-8", false);
+            case "u8.t.0": return truncShape(new int[] {0xc3});
+            case "u8.t.1": return truncShape(new int[] {0x41, 0xc3});
+            case "u8.t.2": return truncShape(new int[] {0xe1, 0x80});
+            case "u8.t.3": return truncShape(new int[] {0xe1, 0x80, 0x41});
+            case "u8.t.4": return truncShape(new int[] {0xed, 0x9f});
+            case "u8.t.5": return truncShape(new int[] {0xf0, 0x9f});
+            case "u8.t.6": return truncShape(new int[] {0xf0, 0x9f, 0x98});
+            case "u8.t.7": return truncShape(new int[] {0xf4, 0x8f, 0xbf});
+            case "u8.t.8": return truncShape(new int[] {0xf1, 0x80, 0x80});
+            case "u8.t.9": return truncShape(new int[] {0xe0, 0xa0, 0x80, 0xc3});
+            case "ps.mkdir.again":
+                return "unused";
+            case "prop.fileencoding":
+                return String.valueOf(System.getProperty("file.encoding"));
+            case "prop.nativeencoding":
+                return String.valueOf(System.getProperty("native.encoding"));
+            case "prop.stdoutencoding":
+                return String.valueOf(System.getProperty("stdout.encoding"));
+            default:
+                break;
+        }
+        if (route.startsWith("u8.mal.")) {
+            String[] part = route.split("\\.");
+            byte[] bytes = malformed(part[3]);
+            Path path = path();
+            Files.write(path, bytes);
+            switch (part[2]) {
+                case "readstring":
+                    return attempt(() -> Files.readString(path));
+                case "readalllines":
+                    return attempt(() -> Files.readAllLines(path));
+                case "lines":
+                    return attempt(() -> {
+                        try (java.util.stream.Stream<String> lines = Files.lines(path)) {
+                            return lines.collect(java.util.stream.Collectors.toList());
+                        }
+                    });
+                case "newbr":
+                    return attempt(() -> {
+                        try (BufferedReader reader = Files.newBufferedReader(path)) {
+                            return reader.readLine();
+                        }
+                    });
+                case "fr":
+                    return readRaw(bytes, "UTF-8", true);
+                default:
+                    return readRaw(bytes, "UTF-8", false);
+            }
+        }
+        if (route.startsWith("rl.")) {
+            Path path = path();
+            String text = t;
+            Files.write(path, text.getBytes(cs(c)));
+            switch (route) {
+                case "rl.fr":
+                    try (BufferedReader reader = new BufferedReader(new FileReader(path.toFile(), cs(c)))) {
+                        return lineList(reader);
+                    }
+                case "rl.nbr":
+                    try (BufferedReader reader = Files.newBufferedReader(path, cs(c))) {
+                        return lineList(reader);
+                    }
+                case "rl.isr":
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(new FileInputStream(path.toFile()), cs(c)))) {
+                        return lineList(reader);
+                    }
+                case "rl.lines":
+                    try (java.util.stream.Stream<String> lines = Files.lines(path, cs(c))) {
+                        List<String> all = lines.collect(java.util.stream.Collectors.toList());
+                        return all.size() + ": " + units(String.join("|", all));
+                    }
+                default:
+                    List<String> all = Files.readAllLines(path, cs(c));
+                    return all.size() + ": " + units(String.join("|", all));
+            }
+        }
+        if (route.startsWith("cs.")) {
+            String name = c;
+            switch (route) {
+                case "cs.forname":
+                    return attempt(() -> Charset.forName(name).name());
+                case "cs.issupported":
+                    return attempt(() -> Charset.isSupported(name));
+                case "cs.string.name":
+                    return attempt(() -> new String(new byte[] {104, 105, (byte) 0xe9}, name));
+                case "cs.getbytes.name":
+                    return attempt(() -> "hié".getBytes(name));
+                case "cs.osw.name": {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    return attempt(() -> {
+                        Writer w = new OutputStreamWriter(bytes, name);
+                        w.write("hié");
+                        w.close();
+                        return bytes.toByteArray();
+                    });
+                }
+                case "cs.isr.name":
+                    return attempt(() -> {
+                        Reader r = new InputStreamReader(new ByteArrayInputStream(new byte[] {104, 105}), name);
+                        return readChars(r);
+                    });
+                case "cs.fw.name": {
+                    Path path = path();
+                    return attempt(() -> {
+                        PrintStream ps = new PrintStream(new FileOutputStream(path.toFile()), true, name);
+                        ps.print("hié");
+                        ps.close();
+                        return Files.readAllBytes(path);
+                    });
+                }
+                default:
+                    return attempt(() -> {
+                        PrintStream ps = new PrintStream(new ByteArrayOutputStream(), true, name);
+                        ps.close();
+                        return 1;
+                    });
+            }
+        }
+        return "unknown route";
     }
 }
