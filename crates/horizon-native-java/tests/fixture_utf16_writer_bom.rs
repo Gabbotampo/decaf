@@ -16,6 +16,14 @@
 //! answered its text as UTF-8 whatever the writer's charset, a writer's unflushed text was read
 //! as written, `append(char)` wrote the number, `write(int)` of a surrogate half wrote U+FFFD.
 
+//! The second review of the writer family (the `FIX_*` blocks of the probe, 1078 rows from row 1643)
+//! found what the first version of this test did not reach: at `d14f2795f`, with this oracle, 703
+//! of those 1078 rows were answered silently wrong (an empty `Files.write(path, lines)`, raw bytes
+//! lost around a writer over a file stream, readers decoding every file as UTF-8, a deleted file
+//! come back, a missing parent directory created, a `null` stream accepted) and 48 more were
+//! counted that are answered now. The tests at the end hold each shape to the JDK's line or to
+//! being counted.
+
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
 
@@ -713,11 +721,19 @@ fn a_file_java_may_refuse_to_open_for_writing_is_counted_not_created() {
         "open.fw.fileparent|UTF-8|bmp",
         "open.fw.root|UTF-8|bmp",
     ]);
-    // A directory made first is a directory the file can be opened in.
+    // A directory made first is a directory the file can be opened in, and `/tmp` is a directory
+    // the host has: a file in it is opened (the fixtures of other readers write there), a file
+    // in a directory below it that nothing made is counted.
     runner.assert_exact(&[
         "open.fw.mkdirs.ok|UTF-8|bmp",
         "open.fw.mkdirs.ok|UTF-16|bmp",
+        "tmp.ws.ok|UTF-8|bmp",
+        "tmp.ws.ok|UTF-16|emoji",
+        "tmp.write.ok|UTF-8|bmp",
+        "tmp.fw.ok|UTF-16|bmp",
+        "tmp.fos.ok|UTF-8|bmp",
     ]);
+    runner.assert_counted(&["tmp.deep.noparent|UTF-8|bmp"]);
 }
 
 #[test]
