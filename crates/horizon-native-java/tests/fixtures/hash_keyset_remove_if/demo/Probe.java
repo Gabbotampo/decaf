@@ -32,6 +32,37 @@ public class Probe {
     @Override public String toString() { return "CK" + id; }
   }
 
+  /// Equal by identity, all in one bin; equals sets `kept`'s value once `kept` is set: a write the
+  /// removed key's re-walk makes, which the map keeps.
+  static Map.Entry<SK, String> kept;
+  static final class SK {
+    final int id;
+    SK(int id) { this.id = id; }
+    @Override public boolean equals(Object o) {
+      if (kept != null) kept.setValue("new");
+      return this == o;
+    }
+    @Override public int hashCode() { return 1; }
+    @Override public String toString() { return "SK" + id; }
+  }
+
+  /// `view` 0 = keySet, 1 = values, 2 = entrySet: remove b (the second key of the bin), whose
+  /// re-walk runs b.equals(a), which sets a's value through an entry taken before.
+  static String setValueInWalk(Map<SK, String> m, int view) {
+    SK a = new SK(0), b = new SK(1);
+    m.put(a, "old"); m.put(b, "drop");
+    kept = m.entrySet().iterator().next();
+    boolean r;
+    try {
+      r = switch (view) {
+        case 0 -> m.keySet().removeIf(k -> k == b);
+        case 1 -> m.values().removeIf(v -> v.equals("drop"));
+        default -> m.entrySet().removeIf(e -> e.getKey() == b);
+      };
+    } finally { kept = null; }
+    return r + "|" + m.get(a) + "|" + m.size() + "|" + mapText(m);
+  }
+
   static String it(Iterable<?> c) {
     StringBuilder sb = new StringBuilder("[");
     for (Object o : c) sb.append(o).append(',');
@@ -290,6 +321,11 @@ public class Probe {
       boolean r = s.removeIf(k -> k.id % 4 == 0);
       return r + it(s) + "|" + log;
     }));
+    // An equals in removeNode's bin re-walk writes a value (setValue): the write stays.
+    rows.add("hm_eq_sets_value_keys\t" + run(() -> setValueInWalk(new HashMap<>(), 0)));
+    rows.add("hm_eq_sets_value_values\t" + run(() -> setValueInWalk(new HashMap<>(), 1)));
+    rows.add("hm_eq_sets_value_entries\t" + run(() -> setValueInWalk(new HashMap<>(), 2)));
+    rows.add("lhm_eq_sets_value_keys\t" + run(() -> setValueInWalk(new LinkedHashMap<>(), 0)));
     StringBuilder out = new StringBuilder();
     for (String row : rows) {
       if (out.length() > 0) out.append('\n');

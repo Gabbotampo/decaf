@@ -29,3 +29,7 @@ hm_values_entries	[1, 3, 5, 7]|[k1=1, k3=3, k5=5, k7=7]|4,4
 hm_eq_throws	threw:java.lang.IllegalStateException:eq2|seen=CK4 CK0 CK2 |{CK0=a,CK2=b,CK5=c,}|log=c2
 hs_eq_throws	threw:java.lang.IllegalStateException:eq2|seen=CK4 CK0 CK2 |[CK0,CK2,CK5,]|log=c2
 hs_jar_keys	true[K3,K6,K1,K7,K2,K5,]|e4:1 
+hm_eq_sets_value_keys	true|new|1|{SK0=new,}
+hm_eq_sets_value_values	true|new|1|{SK0=new,}
+hm_eq_sets_value_entries	true|new|1|{SK0=new,}
+lhm_eq_sets_value_keys	true|new|1|{SK0=new,}

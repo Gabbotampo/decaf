@@ -297,6 +297,43 @@ public class Probe {
     s.removeIf(k -> { trace.append(k.id).append(' '); return k.id == 2; });
     return trace.toString();
   }
+  /// An equals in the bin re-walk that changes the map's structure: not modelled, so counted.
+  static Map<Object, String> grow;
+  static final class GK {
+    final int id;
+    GK(int id) { this.id = id; }
+    @Override public boolean equals(Object o) {
+      if (grow != null) { Map<Object, String> g = grow; grow = null; g.put("x", "y"); }
+      return this == o;
+    }
+    @Override public int hashCode() { return 1; }
+  }
+  public static String structuralEqualsMap() {
+    Map<Object, String> m = new HashMap<>();
+    GK a = new GK(0), b = new GK(1);
+    m.put(a, "a"); m.put(b, "b");
+    grow = m;
+    m.keySet().removeIf(k -> k == b);
+    return "ran";
+  }
+  static Set<Object> growSet;
+  static final class GS {
+    final int id;
+    GS(int id) { this.id = id; }
+    @Override public boolean equals(Object o) {
+      if (growSet != null) { Set<Object> g = growSet; growSet = null; g.add("x"); }
+      return this == o;
+    }
+    @Override public int hashCode() { return 1; }
+  }
+  public static String structuralEqualsSet() {
+    Set<Object> s = new HashSet<>();
+    GS a = new GS(0), b = new GS(1);
+    s.add(a); s.add(b);
+    growSet = s;
+    s.removeIf(k -> k == b);
+    return "ran";
+  }
   /// The map is unknown to the run after the counted `removeIf`: using it stops the run.
   public static String usesMap() {
     Map<String, Integer> m = new HashMap<>();
@@ -357,6 +394,27 @@ fn counted_equals_in_the_re_walk_counts_the_remove_if() {
             .any(|(call, n)| call.starts_with("java/lang/Thread#holdsLock") && *n == 1);
         assert!(
             holds && counted.iter().any(|(call, n)| call == owner && *n == 1),
+            "{method}: {counted:?}"
+        );
+    }
+}
+
+/// An `equals` in the bin re-walk that adds to the map or set: Java's `removeNode` then unlinks
+/// from the changed table and the iterator takes the new `modCount`, which the model does not
+/// follow, so the `removeIf` is counted.
+#[test]
+fn structural_change_in_the_re_walk_counts_the_remove_if() {
+    let fixture = Fixture::build(
+        "hash-keyset-remove-if-structural-equals",
+        &[("demo/Probe.java", COUNTED_TESTS)],
+    );
+    let owner = "java/util/Set#removeIf(Ljava/util/function/Predicate;)Z";
+    for method in ["structuralEqualsMap", "structuralEqualsSet"] {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let _ = fixture.text_on(&mut host, method);
+        let counted = host.unknown_host_calls();
+        assert!(
+            counted.iter().any(|(call, n)| call == owner && *n == 1),
             "{method}: {counted:?}"
         );
     }

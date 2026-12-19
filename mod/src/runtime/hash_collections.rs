@@ -1885,18 +1885,22 @@ impl<H: Host> Runtime<'_, H> {
                     return self.count_and_taint_collection(counted, receiver);
                 }
             }
-            let mut table = self.take_table(marker, kind);
-            let node = match self.remove_node_walk(&table, element) {
-                Ok(Some(node)) => node,
-                Ok(None) => {
-                    self.host.store_hash_table(marker, table);
-                    return self.count_and_taint_collection(counted, receiver);
-                }
-                Err(error) => {
-                    self.host.store_hash_table(marker, table);
-                    return Err(error);
-                }
+            // The walk runs on a copy, so an `equals` that reads the set sees its table.
+            let table = self.take_table(marker, kind);
+            let walk_table = table.clone();
+            self.host.store_hash_table(marker, table);
+            let node = match self.remove_node_walk(&walk_table, element)? {
+                Some(node) => node,
+                None => return self.count_and_taint_collection(counted, receiver),
             };
+            // `removeNode` unlinks from the table as the walk left it: a change an
+            // `equals` made during the walk is not modelled, so it is counted.
+            if self.hash_verdict(receiver, marker, kind, (expected, &signature))?
+                != ModVerdict::Same
+            {
+                return self.count_and_taint_collection(counted, receiver);
+            }
+            let mut table = self.take_table(marker, kind);
             table.remove(&node);
             self.host.store_hash_table(marker, table);
             let kept: Vec<Value> = self

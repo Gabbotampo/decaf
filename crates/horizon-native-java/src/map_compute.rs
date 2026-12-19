@@ -1047,17 +1047,15 @@ impl<H: Host> Runtime<'_, H> {
             } else if self.host.collection_generation(source_marker) != generation {
                 return self.count_and_taint_collection(r, &map);
             }
-            // Remove `key` from backing map and keep secondary structures in sync.
-            let mut live = self.collection_elements(&map)?;
-
             // For HashMap/LinkedHashMap, use bin-walking logic like HashMap.removeNode.
             // For other map types, use simple position-based removal.
             let node_marker = if is_hash {
                 match self.host.take_hash_table(source_marker) {
                     Some(table) => {
-                        let walked = self.remove_node_walk(&table, key);
+                        // The walk runs on a copy, so an `equals` that reads the map sees its table.
+                        let walk_table = table.clone();
                         self.host.store_hash_table(source_marker, table);
-                        match walked? {
+                        match self.remove_node_walk(&walk_table, key)? {
                             Some(node) => node,
                             None => return self.count_and_taint_collection(r, &map),
                         }
@@ -1067,6 +1065,19 @@ impl<H: Host> Runtime<'_, H> {
             } else {
                 item_marker.clone()
             };
+            // An `equals` in the walk may have written to the map: a structural change
+            // is counted, and the removal applies to the entries as they are now (a
+            // `setValue` made during the walk stays).
+            let changed = if fail_fast {
+                self.mod_stamp(source_marker).verdict(expected) != ModVerdict::Same
+            } else {
+                self.host.collection_generation(source_marker) != generation
+            };
+            if changed {
+                return self.count_and_taint_collection(r, &map);
+            }
+            // Remove `key` from backing map and keep secondary structures in sync.
+            let mut live = self.collection_elements(&map)?;
 
             if let Some(pos) = live
                 .chunks(2)

@@ -23,3 +23,7 @@ Not in the oracle: a `Predicate.test` the run cannot answer (its body reaches a 
 and the walk stops at that test (no later key is tested); removals made before it were exact and stay.
 The rows of `counted_predicate_tests_count_the_remove_if` in `tests/fixture_hash_keyset_remove_if.rs`
 are the run's state at that stop, not Java's, and assert the counted `removeIf`.
+
+An `equals` that runs during `removeNode`'s bin re-walk and writes a value (`Map.Entry.setValue`)
+is in the oracle (`*_eq_sets_value_*`): the write stays. One that changes the structure (adds a
+key) is not: `removeIf` is then counted (`structural_change_in_the_re_walk_counts_the_remove_if`).
