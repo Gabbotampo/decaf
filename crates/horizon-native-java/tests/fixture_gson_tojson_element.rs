@@ -42,6 +42,8 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 /// - `typed*`: a `Type` argument selects the adapter (`String.class` throws
 ///   `ClassCastException` for a tree, `JsonElement.class` writes it); the runtime does not choose
 ///   that adapter, so it counts the call.
+/// - `attack*` rows listed below: attack rows a reviewer added (NaN through the
+///   `Object`/`Appendable` paths, typed writes, a null tree).
 const COUNTED: &[&str] = &[
     "nanDefault",
     "infinityInArray",
@@ -70,6 +72,15 @@ const COUNTED: &[&str] = &[
     "typedStringNumberString",
     "typedStringConfigElement",
     "typedStringConfigString",
+    "attackObjectNaNStrict",
+    "attackAppendableNaNStrict",
+    "attackAppendableNaNLenient",
+    "attackTypedNullStringWriter",
+    "attackTypedNullElementAppendable",
+    "attackTypedJsonNullStringAppendable",
+    "attackTypedStringBadTypeAppendable",
+    "attackTypedStringBadTypeString",
+    "attackNullElementToJsonWriter",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -266,6 +277,9 @@ public class JsonWriter implements java.io.Closeable, java.io.Flushable {
     public JsonWriter(Writer out) {}
     public final void setStrictness(Strictness strictness) {}
     public final Strictness getStrictness() { return null; }
+    public final void setLenient(boolean lenient) {}
+    public final boolean isLenient() { return false; }
+    public final void setIndent(String indent) {}
     public final void setHtmlSafe(boolean htmlSafe) {}
     public final boolean isHtmlSafe() { return false; }
     public final void setSerializeNulls(boolean serializeNulls) {}
@@ -295,6 +309,7 @@ import com.google.gson.stream.JsonWriter;
 public final class Gson {
     public Gson() {}
     public String toJson(Object src) { return null; }
+    public void toJson(Object src, Appendable writer) {}
     public String toJson(JsonElement jsonElement) { return null; }
     public void toJson(JsonElement jsonElement, Appendable writer) {}
     public void toJson(JsonElement jsonElement, JsonWriter writer) {}
@@ -420,7 +435,7 @@ fn every_probe_row_is_java_25_text_or_counted() {
 /// The call a counted row must count: a typed write (a `Type` argument selects the adapter, which
 /// the runtime does not model), or the plain tree write.
 fn counted_call_prefix(label: &str) -> &'static str {
-    if label.starts_with("typed") {
+    if label.starts_with("typed") || label.contains("Typed") {
         "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
     } else {
         "com/google/gson/Gson#toJson("

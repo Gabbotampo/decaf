@@ -37178,13 +37178,12 @@ impl<H: Host> Runtime<'_, H> {
                     });
                 // A `Type` argument makes Gson pick the adapter for that type, not for the
                 // value's own class: a tree written as `String` throws `ClassCastException`
-                // where the tree adapter would have written it (the `typed*` rows of
-                // `fixture_gson_tojson_element`). The model does not choose that adapter, so a
-                // typed write of a tree, and every typed write to a `JsonWriter`, stays counted.
-                let typed_write = r.name == "toJson"
-                    && r.descriptor.contains("Ljava/lang/reflect/Type;")
-                    && (r.descriptor.contains("Lcom/google/gson/stream/JsonWriter;")
-                        || args.first().is_some_and(gson_tree::is_json_element));
+                // where the tree adapter would have written it, and `"abc"` written as
+                // `Integer.class` throws `ClassCastException` instead of writing `"abc"` (the
+                // `typed*` and `attackTyped*` rows of `fixture_gson_tojson_element`). The model
+                // does not choose that adapter, so every typed `toJson` overload stays counted.
+                let typed_write =
+                    r.name == "toJson" && r.descriptor.contains("Ljava/lang/reflect/Type;");
                 if typed_write {
                     return self
                         .host
@@ -37267,10 +37266,10 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         Ok(Some(writer))
                     }
-                    // Gson declares one `toJson` overload per element type
-                    // (`JsonElement`, `Object`, and the `Type` variants). They
-                    // all write the same value, so the descriptor only has to
-                    // promise a `String` answer.
+                    // Gson declares one untyped `toJson` overload per element type
+                    // (`JsonElement` and `Object`; the `Type` variants were counted
+                    // above). They all write the same value, so the descriptor only
+                    // has to promise a `String` answer.
                     (name, descriptor)
                         if name == "toJson" && descriptor.ends_with(")Ljava/lang/String;") =>
                     {
@@ -37382,8 +37381,8 @@ impl<H: Host> Runtime<'_, H> {
                                 .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
                                 .map(Some);
                         };
-                        // The writer is the last argument in every overload:
-                        // `toJson(src, writer)` and `toJson(src, typeOfSrc, writer)`.
+                        // The writer is the last argument: `toJson(src, writer)` (the
+                        // typed `toJson(src, typeOfSrc, writer)` was counted above).
                         let Some(target) = args
                             .last()
                             .and_then(|arg| self.gson_appendable_target_marker(arg))

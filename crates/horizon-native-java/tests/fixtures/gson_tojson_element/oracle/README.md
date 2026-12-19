@@ -91,3 +91,5 @@ and `nanTreeStrictPlain`, `nanTreeUnsetStrictAdapter`, `nanTreeLenientStrictAdap
 `objectToNumber`, `numberToNumber` and `everythingAtOnce` hand the builder a `ToNumberPolicy` constant the runtime
 does not model, so `setObjectToNumberStrategy`/`setNumberToNumberStrategy` is counted and the row stops there (their
 Java text above stays the oracle's; the runtime gives none).
+
+`attack*` (40 reviewer rows): all match Java 25 except the counted ones listed above (`attackObjectNaNStrict`, `attackAppendableNaNStrict`, `attackAppendableNaNLenient`, `attackTypedNullStringWriter`, `attackTypedNullElementAppendable`, `attackTypedJsonNullStringAppendable`, `attackTypedStringBadTypeAppendable`, `attackTypedStringBadTypeString`, `attackNullElementToJsonWriter`).

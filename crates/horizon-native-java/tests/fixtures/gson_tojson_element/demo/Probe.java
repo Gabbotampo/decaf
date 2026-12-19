@@ -1259,6 +1259,412 @@ public final class Probe {
     }
   }
 
+  /* ---------------- attack rows (adversarial review) ---------------- */
+
+  static String stateOf(JsonWriter jw) {
+    return jw.getStrictness().name() + "," + jw.isLenient() + "," + jw.isHtmlSafe() + "," + jw.getSerializeNulls();
+  }
+
+  static String attackTwoRootsWithState(GsonBuilder creating, GsonBuilder writing) throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = creating.create().newJsonWriter(w);
+    Gson g = writing.create();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = thrown(e);
+    }
+    jw.flush();
+    return w.toString() + "|" + second + "|" + stateOf(jw);
+  }
+
+  public static String attackFactoryStrictThenSetLenientFalse() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(w);
+    jw.setLenient(false);
+    String before = stateOf(jw);
+    Gson g = new Gson();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = thrown(e);
+    }
+    jw.flush();
+    return before + "|" + w.toString() + "|" + second + "|" + stateOf(jw);
+  }
+
+  public static String attackFactoryLenientThenSetLenientFalse() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.LENIENT).create().newJsonWriter(w);
+    jw.setLenient(false);
+    String before = stateOf(jw);
+    Gson g = new Gson();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = thrown(e);
+    }
+    jw.flush();
+    return before + "|" + w.toString() + "|" + second + "|" + stateOf(jw);
+  }
+
+  public static String attackFactoryStrictThenSetLenientTrue() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(w);
+    jw.setLenient(true);
+    String before = stateOf(jw);
+    new Gson().toJson(new JsonPrimitive(Double.NaN), jw);
+    jw.flush();
+    return before + "|" + w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackFactoryStrictThenSetStrictnessLenient() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(w);
+    jw.setStrictness(Strictness.LENIENT);
+    String before = stateOf(jw);
+    new Gson().toJson(new JsonPrimitive(Double.NaN), jw);
+    jw.flush();
+    return before + "|" + w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackFactoryLenientThenSetStrictnessStrict() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.LENIENT).create().newJsonWriter(w);
+    jw.setStrictness(Strictness.STRICT);
+    String before = stateOf(jw);
+    Gson g = new Gson();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = thrown(e);
+    }
+    jw.flush();
+    return before + "|" + w.toString() + "|" + second + "|" + stateOf(jw);
+  }
+
+  public static String attackFactoryGettersLegacyStrict() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT).create().newJsonWriter(w);
+    return stateOf(jw) + "|" + w.toString();
+  }
+
+  public static String attackFactoryGettersStrict() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.STRICT).disableHtmlEscaping().serializeNulls().create().newJsonWriter(w);
+    return stateOf(jw) + "|" + w.toString();
+  }
+
+  public static String attackFactoryGettersLenient() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setLenient().create().newJsonWriter(w);
+    return stateOf(jw) + "|" + w.toString();
+  }
+
+  public static String attackTwoRootsLegacyStrictWriter() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT), new GsonBuilder().setStrictness(Strictness.STRICT));
+  }
+
+  public static String attackTwoRootsLegacyLegacyWriter() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT), new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT));
+  }
+
+  public static String attackTwoRootsLegacyLenientWriter() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT), new GsonBuilder().setStrictness(Strictness.LENIENT));
+  }
+
+  public static String attackTwoRootsSetLenientStrictWriter() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder().setLenient(), new GsonBuilder().setStrictness(Strictness.STRICT));
+  }
+
+  public static String attackTwoRootsSetLenientLegacyWriter() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder().setLenient(), new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT));
+  }
+
+  public static String attackTwoRootsUnsetLegacyPlain() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder(), new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT));
+  }
+
+  public static String attackTwoRootsStrictLegacyPlain() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder().setStrictness(Strictness.STRICT), new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT));
+  }
+
+  public static String attackNanTreeLegacyLenientPlain() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT).create().newJsonWriter(w);
+    new GsonBuilder().setStrictness(Strictness.LENIENT).create().toJson(new JsonPrimitive(Double.NaN), jw);
+    jw.flush();
+    return w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackNanTreeStrictFloatLenient() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(w);
+    JsonArray a = new JsonArray();
+    a.add(1);
+    a.add(Float.NEGATIVE_INFINITY);
+    new GsonBuilder().setStrictness(Strictness.LENIENT).create().toJson(a, jw);
+    jw.flush();
+    return w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackNonExecCrlfFactoryTree() throws IOException {
+    FormattingStyle fs = FormattingStyle.PRETTY.withNewline("\r\n");
+    return factoryTree(new GsonBuilder().generateNonExecutableJson().setFormattingStyle(fs), new GsonBuilder(), "");
+  }
+
+  public static String attackNonExecFactoryNullElement() {
+    Gson g = new GsonBuilder().generateNonExecutableJson().create();
+    StringBuilder sb = new StringBuilder();
+    g.toJson((JsonElement) null, sb);
+    return g.toJson((JsonElement) null) + "|" + sb;
+  }
+
+  public static String attackNonExecFactoryJsonNull() {
+    Gson g = new GsonBuilder().generateNonExecutableJson().create();
+    StringBuilder sb = new StringBuilder();
+    g.toJson(JsonNull.INSTANCE, sb);
+    return g.toJson(JsonNull.INSTANCE) + "|" + sb;
+  }
+
+  public static String attackNonExecPlainJsonWriter() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    new GsonBuilder().generateNonExecutableJson().create().toJson(new JsonPrimitive(1), jw);
+    jw.flush();
+    return w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackNonExecNewBuilderFactory() throws IOException {
+    StringWriter w = new StringWriter();
+    Gson g = new GsonBuilder()
+        .generateNonExecutableJson()
+        .setStrictness(Strictness.STRICT)
+        .setPrettyPrinting()
+        .disableHtmlEscaping()
+        .serializeNulls()
+        .create()
+        .newBuilder()
+        .create();
+    JsonWriter jw = g.newJsonWriter(w);
+    jw.flush();
+    return stateOf(jw) + "|" + w.toString();
+  }
+
+  public static String attackNonExecFactoryEmptyClose() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().generateNonExecutableJson().create().newJsonWriter(w);
+    String err;
+    try {
+      jw.close();
+      err = "no error";
+    } catch (Exception e) {
+      err = thrown(e);
+    }
+    return err + "|" + w.toString();
+  }
+
+  public static String attackNonExecStrictFactoryTwoRoots() throws IOException {
+    return attackTwoRootsWithState(new GsonBuilder().generateNonExecutableJson().setStrictness(Strictness.STRICT), new GsonBuilder());
+  }
+
+  public static String attackFactoryPrettySwapOptions() throws IOException {
+    StringWriter w = new StringWriter();
+    FormattingStyle fs = FormattingStyle.PRETTY.withIndent("\t").withSpaceAfterSeparators(false);
+    JsonWriter jw = new GsonBuilder()
+        .setFormattingStyle(fs)
+        .disableHtmlEscaping()
+        .serializeNulls()
+        .setStrictness(Strictness.STRICT)
+        .create()
+        .newJsonWriter(w);
+    JsonObject o = new JsonObject();
+    o.addProperty("<a>", "<v>");
+    o.add("nul", JsonNull.INSTANCE);
+    JsonArray a = new JsonArray();
+    a.add(1);
+    a.add(JsonNull.INSTANCE);
+    o.add("arr", a);
+    new Gson().toJson(o, jw);
+    jw.flush();
+    return w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackFactoryCompactSpaced() throws IOException {
+    FormattingStyle fs = FormattingStyle.COMPACT.withSpaceAfterSeparators(true);
+    return factoryTree(new GsonBuilder().setFormattingStyle(fs), new GsonBuilder(), "");
+  }
+
+  public static String attackFactorySetIndentEmpty() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setPrettyPrinting().generateNonExecutableJson().create().newJsonWriter(w);
+    jw.setIndent("");
+    new Gson().toJson(config(), jw);
+    jw.flush();
+    return w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackJsonNullMemberDropKeepsHtmlRestore() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder()
+        .setStrictness(Strictness.STRICT)
+        .serializeNulls()
+        .create()
+        .newJsonWriter(w);
+    jw.beginObject();
+    jw.name("<a>");
+    withAdapter().disableHtmlEscaping().create().toJson(JsonNull.INSTANCE, jw);
+    jw.name("<c>");
+    jw.value("<d>");
+    jw.endObject();
+    jw.flush();
+    return w.toString() + "|" + stateOf(jw);
+  }
+
+  public static String attackReuseAfterTwoRootsException() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(w);
+    Gson g = new Gson();
+    g.toJson(new JsonPrimitive(1), jw);
+    String err;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      err = "no error";
+    } catch (IllegalStateException e) {
+      err = thrown(e);
+    }
+    String afterErr = stateOf(jw);
+    jw.setStrictness(Strictness.LENIENT);
+    g.toJson(new JsonPrimitive(3), jw);
+    jw.close();
+    return w.toString() + "|" + err + "|" + afterErr + "|" + stateOf(jw);
+  }
+
+  public static String attackReuseAfterClosedWriter() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder()
+        .setStrictness(Strictness.STRICT)
+        .disableHtmlEscaping()
+        .serializeNulls()
+        .create()
+        .newJsonWriter(w);
+    jw.beginObject();
+    jw.endObject();
+    jw.close();
+    String err;
+    try {
+      withAdapter().create().toJson(new JsonPrimitive(1), jw);
+      err = "no error";
+    } catch (Exception e) {
+      err = thrown(e);
+    }
+    return w.toString() + "|" + err + "|" + stateOf(jw);
+  }
+
+  public static String attackObjectNaNStrict() {
+    try {
+      return "wrote " + new GsonBuilder().setStrictness(Strictness.STRICT).create().toJson((Object) new JsonPrimitive(Double.NaN));
+    } catch (Exception e) {
+      return thrown(e);
+    }
+  }
+
+  public static String attackAppendableNaNStrict() {
+    StringBuilder sb = new StringBuilder();
+    try {
+      new GsonBuilder().setStrictness(Strictness.STRICT).create().toJson(new JsonPrimitive(Double.NaN), sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return thrown(e) + "|" + sb.toString();
+    }
+  }
+
+  public static String attackAppendableNaNLenient() {
+    StringBuilder sb = new StringBuilder();
+    try {
+      new GsonBuilder().setStrictness(Strictness.LENIENT).create().toJson(new JsonPrimitive(Double.NaN), sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return thrown(e) + "|" + sb.toString();
+    }
+  }
+
+  public static String attackObjectAppendableConfig() {
+    StringBuilder sb = new StringBuilder("<<");
+    new Gson().toJson((Object) config(), (Appendable) sb);
+    return sb.toString();
+  }
+
+  public static String attackTypedNullStringWriter() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson((JsonElement) null, String.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return thrown(e) + "|" + w.toString();
+    }
+  }
+
+  public static String attackTypedNullElementAppendable() {
+    StringBuilder sb = new StringBuilder("<<");
+    try {
+      new Gson().toJson((Object) null, JsonElement.class, sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return thrown(e) + "|" + sb.toString();
+    }
+  }
+
+  public static String attackTypedJsonNullStringAppendable() {
+    StringBuilder sb = new StringBuilder("<<");
+    try {
+      new Gson().toJson(JsonNull.INSTANCE, String.class, sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return thrown(e) + "|" + sb.toString();
+    }
+  }
+
+  public static String attackTypedStringBadTypeAppendable() {
+    StringBuilder sb = new StringBuilder("<<");
+    try {
+      new Gson().toJson((Object) "abc", Integer.class, sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + sb.toString();
+    }
+  }
+
+  public static String attackTypedStringBadTypeString() {
+    try {
+      return "wrote " + new Gson().toJson((Object) "abc", Integer.class);
+    } catch (Exception e) {
+      return e.getClass().getName();
+    }
+  }
+
+  public static String attackNullElementToJsonWriter() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(w);
+    new Gson().toJson((JsonElement) null, jw);
+    jw.flush();
+    return w.toString() + "|" + stateOf(jw);
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -1428,6 +1834,46 @@ public final class Probe {
     row(b, "typedStringNumberString", Probe::typedStringNumberString);
     row(b, "typedStringConfigElement", Probe::typedStringConfigElement);
     row(b, "typedStringConfigString", Probe::typedStringConfigString);
+    row(b, "attackFactoryStrictThenSetLenientFalse", Probe::attackFactoryStrictThenSetLenientFalse);
+    row(b, "attackFactoryLenientThenSetLenientFalse", Probe::attackFactoryLenientThenSetLenientFalse);
+    row(b, "attackFactoryStrictThenSetLenientTrue", Probe::attackFactoryStrictThenSetLenientTrue);
+    row(b, "attackFactoryStrictThenSetStrictnessLenient", Probe::attackFactoryStrictThenSetStrictnessLenient);
+    row(b, "attackFactoryLenientThenSetStrictnessStrict", Probe::attackFactoryLenientThenSetStrictnessStrict);
+    row(b, "attackFactoryGettersLegacyStrict", Probe::attackFactoryGettersLegacyStrict);
+    row(b, "attackFactoryGettersStrict", Probe::attackFactoryGettersStrict);
+    row(b, "attackFactoryGettersLenient", Probe::attackFactoryGettersLenient);
+    row(b, "attackTwoRootsLegacyStrictWriter", Probe::attackTwoRootsLegacyStrictWriter);
+    row(b, "attackTwoRootsLegacyLegacyWriter", Probe::attackTwoRootsLegacyLegacyWriter);
+    row(b, "attackTwoRootsLegacyLenientWriter", Probe::attackTwoRootsLegacyLenientWriter);
+    row(b, "attackTwoRootsSetLenientStrictWriter", Probe::attackTwoRootsSetLenientStrictWriter);
+    row(b, "attackTwoRootsSetLenientLegacyWriter", Probe::attackTwoRootsSetLenientLegacyWriter);
+    row(b, "attackTwoRootsUnsetLegacyPlain", Probe::attackTwoRootsUnsetLegacyPlain);
+    row(b, "attackTwoRootsStrictLegacyPlain", Probe::attackTwoRootsStrictLegacyPlain);
+    row(b, "attackNanTreeLegacyLenientPlain", Probe::attackNanTreeLegacyLenientPlain);
+    row(b, "attackNanTreeStrictFloatLenient", Probe::attackNanTreeStrictFloatLenient);
+    row(b, "attackNonExecCrlfFactoryTree", Probe::attackNonExecCrlfFactoryTree);
+    row(b, "attackNonExecFactoryNullElement", Probe::attackNonExecFactoryNullElement);
+    row(b, "attackNonExecFactoryJsonNull", Probe::attackNonExecFactoryJsonNull);
+    row(b, "attackNonExecPlainJsonWriter", Probe::attackNonExecPlainJsonWriter);
+    row(b, "attackNonExecNewBuilderFactory", Probe::attackNonExecNewBuilderFactory);
+    row(b, "attackNonExecFactoryEmptyClose", Probe::attackNonExecFactoryEmptyClose);
+    row(b, "attackNonExecStrictFactoryTwoRoots", Probe::attackNonExecStrictFactoryTwoRoots);
+    row(b, "attackFactoryPrettySwapOptions", Probe::attackFactoryPrettySwapOptions);
+    row(b, "attackFactoryCompactSpaced", Probe::attackFactoryCompactSpaced);
+    row(b, "attackFactorySetIndentEmpty", Probe::attackFactorySetIndentEmpty);
+    row(b, "attackJsonNullMemberDropKeepsHtmlRestore", Probe::attackJsonNullMemberDropKeepsHtmlRestore);
+    row(b, "attackReuseAfterTwoRootsException", Probe::attackReuseAfterTwoRootsException);
+    row(b, "attackReuseAfterClosedWriter", Probe::attackReuseAfterClosedWriter);
+    row(b, "attackObjectNaNStrict", Probe::attackObjectNaNStrict);
+    row(b, "attackAppendableNaNStrict", Probe::attackAppendableNaNStrict);
+    row(b, "attackAppendableNaNLenient", Probe::attackAppendableNaNLenient);
+    row(b, "attackObjectAppendableConfig", Probe::attackObjectAppendableConfig);
+    row(b, "attackTypedNullStringWriter", Probe::attackTypedNullStringWriter);
+    row(b, "attackTypedNullElementAppendable", Probe::attackTypedNullElementAppendable);
+    row(b, "attackTypedJsonNullStringAppendable", Probe::attackTypedJsonNullStringAppendable);
+    row(b, "attackTypedStringBadTypeAppendable", Probe::attackTypedStringBadTypeAppendable);
+    row(b, "attackTypedStringBadTypeString", Probe::attackTypedStringBadTypeString);
+    row(b, "attackNullElementToJsonWriter", Probe::attackNullElementToJsonWriter);
     return b.toString();
   }
 
