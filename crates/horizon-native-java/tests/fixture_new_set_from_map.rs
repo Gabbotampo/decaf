@@ -94,8 +94,6 @@ fn identity_map_view_answers_membership_and_writes_through() {
         "identityNullValue",
         "identityNonEmpty",
         "identityEquals",
-        "identitySyncMembership",
-        "identityEmptyHash",
         "identityNullHash",
         "identityNestedSingle",
     ] {
@@ -173,7 +171,10 @@ fn identity_map_view_order_and_bulk_calls_are_counted() {
         ("identityArgSetRemoveAll", "java/util/Set#removeAll"),
         ("identityArgSetRetainAll", "java/util/Set#retainAll"),
         ("identityArgDisjoint", "java/util/Collections#disjoint"),
-        ("identityArgSyncRemoveAll", "java/util/List#removeAll"),
+        (
+            "identityArgSyncRemoveAll",
+            "java/util/Collections#synchronizedSet",
+        ),
         // A live view made while the set held one key iterates in identity
         // hash order once it grew.
         ("identityViewGrown", "java/util/Collections#unmodifiableSet"),
@@ -182,7 +183,10 @@ fn identity_map_view_order_and_bulk_calls_are_counted() {
             "java/util/Collections#unmodifiableCollection",
         ),
         ("identitySyncGrown", "java/util/ArrayList#<init>"),
-        ("identitySyncIterator", "java/util/Set#iterator"),
+        (
+            "identitySyncIterator",
+            "java/util/Collections#synchronizedSet",
+        ),
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         let result = fixture.jar.invoke_method_with_args(
@@ -269,7 +273,10 @@ fn identity_set_hashed_by_host_paths_is_counted() {
         &fixture,
         &[
             ("identityHashKey", "java/util/Map#get"),
-            ("identityHashKeySync", "java/util/Map#get"),
+            (
+                "identityHashKeySync",
+                "java/util/Collections#synchronizedSet",
+            ),
             ("identityHashEqualsKeyOrder", "java/util/Map#containsKey"),
             ("identityHashMapOfKeys", "java/util/Map#get"),
             ("identityListHashCode", "java/util/List#hashCode"),
@@ -286,7 +293,7 @@ fn identity_set_hashed_by_host_paths_is_counted() {
             ("identityHashArrayList", "java/util/ArrayList#hashCode"),
             ("identityHashHashSet", "java/util/Set#hashCode"),
             ("identityHashHashMapValue", "java/util/Map#hashCode"),
-            ("identityHashSync", "java/util/Set#hashCode"),
+            ("identityHashSync", "java/util/Collections#synchronizedSet"),
         ],
     );
 }
@@ -378,6 +385,102 @@ fn identity_set_walked_by_a_bulk_call_on_a_value_collection_is_counted() {
             ("identityImmutableSetEquals", "java/util/Set#equals"),
             ("identityHashSetAddAll", "java/util/HashSet#addAll"),
             ("identityTreeSetAddAll", "java/util/TreeSet#addAll"),
+        ],
+    );
+}
+
+// `Set.of`/`Map.of` over an identity set (review of #738). A stored key keeps
+// the hash it had when the table was laid out: a lookup hashes its argument
+// once and never runs the stored key's `hashCode` again (Java `1|1`, the
+// guard once made it `1|2`).
+#[test]
+fn immutable_table_lookup_never_hashes_a_stored_key_again() {
+    let fixture = fixture();
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    assert_eq!(
+        fixture.text_on(&mut host, "immStoredKeyHashOnce"),
+        expected("immStoredKeyHashOnce")
+    );
+    assert_eq!(
+        host.unknown_host_calls(),
+        Vec::<(String, usize)>::new(),
+        "an exact answer, no unknown host call"
+    );
+}
+
+// An identity set equals a value set by `equals` and hashes by its keys'
+// identity hashes, so whether `Set.of`/`Map.of` throws a duplicate, or a
+// lookup hits it, depends on slots no run can name (Java throws once over
+// four `code`s, the model used to throw four times; its lookups hit every
+// time). Equal keys not proved to hash alike are counted, at construction and
+// at lookup.
+#[test]
+fn immutable_table_over_an_identity_set_counts_what_the_hash_cannot_place() {
+    let fixture = fixture();
+    assert_rows_counted(
+        &fixture,
+        &[
+            ("immDuplicateMapOf", "java/lang/Object#equals"),
+            ("immDuplicateMapOfReversed", "java/lang/Object#equals"),
+            ("immDuplicateSetOf", "java/lang/Object#equals"),
+            ("immLookupHitsUnknownHashes", "java/util/Map#get"),
+            ("immLookupContainsUnknownHashes", "java/util/Set#contains"),
+        ],
+    );
+}
+
+// A synchronized view of an identity set is counted when it is made: the model
+// stands a `LinkedHashSet` in for `Collections$SynchronizedSet`, so the
+// membership and hash rows (`identitySyncMembership`, `identityEmptyHash`, both
+// answered before, their oracle lines unchanged) and the sync rows that counted
+// a later call (`identityArgSyncRemoveAll`, `identitySyncIterator`,
+// `identityHashKeySync`, `identityHashSync`) stop at the wrapper.
+#[test]
+fn synchronized_view_of_an_identity_set_is_counted_when_made() {
+    let fixture = fixture();
+    let rows: Vec<(&str, &str)> = [
+        "identitySyncMembership",
+        "identityEmptyHash",
+        "identityArgSyncRemoveAll",
+        "identitySyncIterator",
+        "identityHashKeySync",
+        "identityHashSync",
+    ]
+    .iter()
+    .map(|row| (*row, "java/util/Collections#synchronizedSet"))
+    .collect();
+    assert_rows_counted(&fixture, &rows);
+}
+
+// A `Collections.synchronizedMap` wrapper is a stand-in for the map it wraps,
+// so a set over it (empty or not, whatever it wraps) is counted, and so is a
+// synchronized view of an identity set (its class is `SynchronizedSet`).
+#[test]
+fn synchronized_wrappers_around_identity_sets_are_counted() {
+    let fixture = fixture();
+    assert_rows_counted(
+        &fixture,
+        &[
+            (
+                "syncMapIdentitySet",
+                "java/util/Collections#newSetFromMap(Ljava/util/Map;)Ljava/util/Set;",
+            ),
+            (
+                "syncMapHashSet",
+                "java/util/Collections#newSetFromMap(Ljava/util/Map;)Ljava/util/Set;",
+            ),
+            (
+                "syncMapNonEmpty",
+                "java/util/Collections#newSetFromMap(Ljava/util/Map;)Ljava/util/Set;",
+            ),
+            (
+                "syncMapNonEmptyHash",
+                "java/util/Collections#newSetFromMap(Ljava/util/Map;)Ljava/util/Set;",
+            ),
+            (
+                "syncSetOverIdentitySet",
+                "java/util/Collections#synchronizedSet(Ljava/util/Set;)Ljava/util/Set;",
+            ),
         ],
     );
 }

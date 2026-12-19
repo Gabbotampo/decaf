@@ -53,10 +53,19 @@ const IDENTITY_SET: &str = "java/util/Collections$SetFromMap";
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ProbeTable {
     slots: Vec<Option<Value>>,
+    /// Each slot's key's `hashCode()` as it was when the table was laid out
+    /// (`None`: an identity hash no run can name). A stored key is never
+    /// hashed again: that would run the key's own `hashCode` a second time.
+    hashes: Vec<Option<i32>>,
     unknown: bool,
 }
 
 impl ProbeTable {
+    /// The hash `slot`'s key had when the table was laid out.
+    fn hash_at(&self, slot: usize) -> Option<i32> {
+        self.hashes.get(slot).copied().flatten()
+    }
+
     pub(crate) fn root_texts<'a>(&'a self, out: &mut Vec<&'a str>) {
         for value in self.slots.iter().flatten() {
             crate::heap::visit_value_texts(value, |t| out.push(t));
@@ -69,6 +78,28 @@ enum Probe {
     Found(usize),
     Empty(usize),
     Unknown,
+}
+
+/// Whether two keys equal by `equals` are proved to hash alike, so that
+/// Java's probe from one's slot meets the other: both hashes known and
+/// equal, or both unknown but one object. A known hash against an unknown
+/// one, or two unknown hashes of different objects, prove nothing: an
+/// identity set equals a value set by `equals` and hashes by its keys'
+/// identity hashes.
+fn proved_hash_alike(
+    key_hash: Option<i32>,
+    stored_hash: Option<i32>,
+    key: &Value,
+    stored: &Value,
+) -> bool {
+    match (key_hash, stored_hash) {
+        (Some(key_hash), Some(stored_hash)) => key_hash == stored_hash,
+        (None, None) => matches!(
+            (key, stored),
+            (Value::Host(key), Value::Host(stored)) if key.same_object(stored) == Some(true)
+        ),
+        _ => false,
+    }
 }
 
 /// Comparison of two values under Java reference identity (`==`).
@@ -1977,6 +2008,17 @@ impl<H: Host> Runtime<'_, H> {
     /// slot by slot until an empty slot.
     fn probe(&mut self, table: &ProbeTable, key: &Value) -> Result<Probe, NativeError> {
         let hash = self.java_hash(key)?;
+        self.probe_hashed(table, key, hash)
+    }
+
+    /// [`Self::probe`] for a key whose `hashCode()` (`hash`) the caller ran:
+    /// the key is hashed once per probe, a stored key never.
+    fn probe_hashed(
+        &mut self,
+        table: &ProbeTable,
+        key: &Value,
+        hash: Option<i32>,
+    ) -> Result<Probe, NativeError> {
         let buckets = table.slots.len();
         let Some(hash) = hash.filter(|_| !table.unknown) else {
             // Without a position, only an answer no probe order can change:
@@ -2005,11 +2047,15 @@ impl<H: Host> Runtime<'_, H> {
                             // or holds an identity set: a set equal to it by
                             // value hashes by value, the identity set by its
                             // keys' identity hashes, and the probe from the
-                            // key's slot may or may not meet it.
-                            if hash.is_some() != self.java_hash(stored)?.is_some() {
-                                return Ok(Probe::Unknown);
+                            // key's slot may or may not meet it. Only the
+                            // hashes known (the key's now, the stored key's
+                            // when the table was made) or the same object
+                            // prove it; otherwise the probe is unknown and
+                            // the caller counts it.
+                            if proved_hash_alike(hash, table.hash_at(slot), key, stored) {
+                                return Ok(Probe::Found(slot));
                             }
-                            return Ok(Probe::Found(slot));
+                            return Ok(Probe::Unknown);
                         }
                     }
                 }
@@ -2045,13 +2091,15 @@ impl<H: Host> Runtime<'_, H> {
     fn lay_out(&mut self, keys: &[Value], what: &str) -> Result<ProbeTable, NativeError> {
         let mut table = ProbeTable {
             slots: vec![None; keys.len() * 2],
+            hashes: vec![None; keys.len() * 2],
             unknown: false,
         };
         for key in keys {
             if *key == Value::Ref(None) {
                 return Err(thrown("java/lang/NullPointerException", None));
             }
-            match self.probe(&table, key)? {
+            let hash = self.java_hash(key)?;
+            match self.probe_hashed(&table, key, hash)? {
                 Probe::Found(_) => {
                     let text = self.value_of_text(key, "Ljava/lang/Object;", "", "of")?;
                     return Err(thrown(
@@ -2059,47 +2107,58 @@ impl<H: Host> Runtime<'_, H> {
                         Some(format!("duplicate {what}: {text}")),
                     ));
                 }
-                Probe::Empty(slot) => table.slots[slot] = Some(key.clone()),
+                Probe::Empty(slot) => {
+                    table.slots[slot] = Some(key.clone());
+                    table.hashes[slot] = hash;
+                }
                 Probe::Unknown => {
                     // An identity-hashed element: kept, at a slot no run can
                     // name. A handle is a duplicate of a stored handle its
-                    // row's `equals` matches (equal objects hash alike, so
-                    // Java's probe meets it): the proved same object for an
-                    // identity kind, equal contents for a value kind (a chat
-                    // component). An unknown answer is counted, never merged
+                    // row's `equals` matches when Java's probe is proved to
+                    // meet it: the key and the stored key hash alike (the
+                    // hashes known when each was stored, the same object, or
+                    // a chat component's equal contents). Equal but not
+                    // proved to hash alike (an identity set against a value
+                    // set), or an unknown `equals`, is counted: whether Java
+                    // throws depends on slots no run can name. Never merged
                     // by key.
                     if let Value::Host(handle) = key {
-                        let stored_handles: Vec<Value> =
-                            table.slots.iter().flatten().cloned().collect();
-                        for other in stored_handles {
+                        let stored_handles: Vec<(usize, Value)> = table
+                            .slots
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(slot, stored)| Some((slot, stored.clone()?)))
+                            .collect();
+                        for (slot, other) in stored_handles {
                             if !matches!(other, Value::Host(_)) {
                                 continue;
                             }
-                            match handle
-                                .equals(&other, &mut object_methods::RuntimeNested::new(self))?
+                            let equal = handle
+                                .equals(&other, &mut object_methods::RuntimeNested::new(self))?;
+                            if equal == Some(true)
+                                && (handle.kind() == crate::host_ref::HostKind::Component
+                                    || proved_hash_alike(hash, table.hash_at(slot), key, &other))
                             {
-                                Some(true) => {
-                                    let text =
-                                        self.value_of_text(key, "Ljava/lang/Object;", "", "of")?;
-                                    return Err(thrown(
-                                        "java/lang/IllegalArgumentException",
-                                        Some(format!("duplicate {what}: {text}")),
-                                    ));
-                                }
-                                Some(false) => {}
-                                None => {
-                                    self.host.unknown_operand_call(&MethodRef {
-                                        owner: "java/lang/Object".into(),
-                                        name: "equals".into(),
-                                        descriptor: "(Ljava/lang/Object;)Z".into(),
-                                    })?;
-                                }
+                                let text =
+                                    self.value_of_text(key, "Ljava/lang/Object;", "", "of")?;
+                                return Err(thrown(
+                                    "java/lang/IllegalArgumentException",
+                                    Some(format!("duplicate {what}: {text}")),
+                                ));
+                            }
+                            if equal != Some(false) {
+                                self.host.unknown_operand_call(&MethodRef {
+                                    owner: "java/lang/Object".into(),
+                                    name: "equals".into(),
+                                    descriptor: "(Ljava/lang/Object;)Z".into(),
+                                })?;
                             }
                         }
                     }
                     table.unknown = true;
                     if let Some(free) = table.slots.iter().position(Option::is_none) {
                         table.slots[free] = Some(key.clone());
+                        table.hashes[free] = hash;
                     }
                 }
             }

@@ -269,6 +269,77 @@ public final class Probe {
   public static String identityHashHashMapValue() { Map<String,Object> h = new HashMap<>(); h.put("k", identitySetOf(new Tag(1))); return "counted-" + h.hashCode(); }
   public static String identityHashSync() { return "counted-" + Collections.synchronizedSet(identitySetOf(new Tag(1))).hashCode(); }
   public static String identityHashEqualsKeyOrder() { Tag a = new Tag(1); Map<Object,String> m = new LinkedHashMap<>(); m.put(identitySetOf(a), "v"); return "counted-" + m.containsKey(Set.of(a)); }
+  // Set.of/Map.of tables over an identity set (JDK 25 `SetN`/`MapN`), the
+  // review of #738. `K` is equal by `code`, hashed by it, and counts its
+  // `hashCode` calls; `idK` is an identity set holding one. Java's answer for
+  // the rows below with a number of failures or hits is fixed by the table
+  // size (the four or six `code`s visit every starting slot), whatever the
+  // identity hash of `k` is; Horizon cannot know it and counts the table.
+  static final class K {
+    int code; int calls; K(int code) { this.code = code; }
+    @Override public boolean equals(Object o) { return o instanceof K k && k.code == code; }
+    @Override public int hashCode() { calls++; return code; }
+    @Override public String toString() { return "K" + code; }
+  }
+  static Set<K> idK(K k) { Set<K> s = Collections.newSetFromMap(new IdentityHashMap<>()); s.add(k); return s; }
+  // A stored key is hashed once, when the table is made; a lookup hashes the argument once.
+  public static String immStoredKeyHashOnce() {
+    K k = new K(7); Set<K> key = Set.of(k);
+    Map<Object,Integer> m = Map.of(key, 1, identitySetOf(new Tag(2)), 2);
+    k.calls = 0;
+    return m.get(key) + "|" + k.calls;
+  }
+  public static String immDuplicateMapOf() {
+    K k = new K(0); Set<K> s = idK(k); int failures = 0;
+    for (int i = 0; i < 4; i++) { k.code = i; try { Map.of(s, 1, Set.of(k), 2); } catch (IllegalArgumentException e) { failures++; } }
+    return "" + failures;
+  }
+  public static String immDuplicateMapOfReversed() {
+    K k = new K(0); Set<K> s = idK(k); int failures = 0;
+    for (int i = 0; i < 4; i++) { k.code = i; try { Map.of(Set.of(k), 2, s, 1); } catch (IllegalArgumentException e) { failures++; } }
+    return "" + failures;
+  }
+  public static String immDuplicateSetOf() {
+    K k = new K(0); Set<K> s = idK(k); int failures = 0;
+    for (int i = 0; i < 6; i++) { k.code = i; try { Set.of(s, Set.of(k), "z"); } catch (IllegalArgumentException e) { failures++; } }
+    return "" + failures;
+  }
+  // Java's hit count here depends on the identity hash of `k` (a neighbouring
+  // slot can lead the probe to the stored key), so it has no line in java25.txt.
+  public static String immLookupHitsUnknownHashes() {
+    K k = new K(0); Set<K> s = idK(k); Object o = new Object(); int hits = 0;
+    Map<Object,Object> m = Map.of(List.of(s, o), 1, "a", 2);
+    for (int i = 0; i < 4; i++) { k.code = i; if (m.get(List.of(Set.of(k), o)) != null) hits++; }
+    return "counted-" + hits;
+  }
+  public static String immLookupContainsUnknownHashes() {
+    K k = new K(0); Set<K> s = idK(k); Object o = new Object(); int hits = 0;
+    Set<Object> m = Set.of(List.of(s, o), "a", "b");
+    for (int i = 0; i < 4; i++) { k.code = i; if (m.contains(List.of(Set.of(k), o))) hits++; }
+    return "counted-" + hits;
+  }
+  // A synchronized map wrapper under `newSetFromMap`, and a synchronized view of an identity set.
+  public static String syncMapIdentitySet() {
+    K k = new K(5); Map<K,Boolean> raw = new IdentityHashMap<>();
+    Set<K> t = Collections.newSetFromMap(Collections.synchronizedMap(raw));
+    t.add(k); k.calls = 0; int h = t.hashCode();
+    return k.calls + "|" + raw.size() + "|" + raw.containsKey(k);
+  }
+  public static String syncMapHashSet() {
+    K k = new K(5); Map<K,Boolean> raw = new HashMap<>();
+    Set<K> t = Collections.newSetFromMap(Collections.synchronizedMap(raw));
+    t.add(k); k.calls = 0; int h = t.hashCode();
+    return k.calls + "|" + raw.size() + "|" + raw.containsKey(k) + "|" + t.getClass().getName();
+  }
+  public static String syncMapNonEmpty() {
+    Map<K,Boolean> raw = new IdentityHashMap<>(); raw.put(new K(1), true);
+    try { Collections.newSetFromMap(Collections.synchronizedMap(raw)); return "ok"; } catch (IllegalArgumentException e) { return "IAE|" + e.getMessage(); }
+  }
+  public static String syncMapNonEmptyHash() {
+    Map<K,Boolean> raw = new HashMap<>(); raw.put(new K(1), true);
+    try { Collections.newSetFromMap(Collections.synchronizedMap(raw)); return "ok"; } catch (IllegalArgumentException e) { return "IAE|" + e.getMessage(); }
+  }
+  public static String syncSetOverIdentitySet() { return Collections.synchronizedSet(idK(new K(1))).getClass().getName(); }
   public static void main(String[] args) {
     System.out.println("basic=" + basic());
     System.out.println("hashMapDifferential=" + hashMapDifferential());
@@ -297,5 +368,14 @@ public final class Probe {
     System.out.println("tree=" + tree());
     System.out.println("enumMap=" + enumMap());
     System.out.println("hashtable=" + hashtable());
+    System.out.println("immStoredKeyHashOnce=" + immStoredKeyHashOnce());
+    System.out.println("immDuplicateMapOf=" + immDuplicateMapOf());
+    System.out.println("immDuplicateMapOfReversed=" + immDuplicateMapOfReversed());
+    System.out.println("immDuplicateSetOf=" + immDuplicateSetOf());
+    System.out.println("syncMapIdentitySet=" + syncMapIdentitySet());
+    System.out.println("syncMapHashSet=" + syncMapHashSet());
+    System.out.println("syncMapNonEmpty=" + syncMapNonEmpty());
+    System.out.println("syncMapNonEmptyHash=" + syncMapNonEmptyHash());
+    System.out.println("syncSetOverIdentitySet=" + syncSetOverIdentitySet());
   }
 }

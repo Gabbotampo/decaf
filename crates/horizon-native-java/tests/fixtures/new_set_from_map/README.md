@@ -37,6 +37,17 @@ What Horizon answers exactly, over a map it models:
   grew (`identityViewGrown`, `identityViewCollection`). A `MethodHandle` call on the set reaches the host, which
   counts everything except the map's own `size`, `isEmpty` and `clear`.
 
+A `Collections.synchronizedSet` of an identity set and a `newSetFromMap` over a `Collections.synchronizedMap` (empty or
+not, over any map) are counted when made: the model stands a stand-in collection in for the wrapper, whose class
+(`Collections$SynchronizedSet`) and write-through to the wrapped map it does not model (`sync*` rows, and the `identity*Sync*`
+rows, which keep their oracle lines).
+
+`Set.of`/`Map.of` over an identity set (rows `imm*`): a stored key keeps the hash it had when the table was laid out, so a
+lookup hashes its argument once (`immStoredKeyHashOnce`, `1|1`). A duplicate or a hit between keys equal by `equals` but not
+proved to hash alike (an identity set against a value set, or two unknown hashes of different objects) is counted, at
+construction and at lookup: Java's answer then depends on slots no run can name. `immDuplicate*` rows have a fixed Java
+answer (the `code`s visit every starting slot); `immLookup*` rows depend on the identity hash and have no line.
+
 Every other backing map (`WeakHashMap`, `TreeMap`, `ConcurrentSkipListMap`, `EnumMap`, `Hashtable`, a jar subclass)
 keeps `newSetFromMap` counted.
 

@@ -29,6 +29,13 @@ impl StdHost {
                 frame: None,
             }));
         };
+        // A `Collections.synchronizedMap` wrapper is modelled as an empty
+        // stand-in map of the wrapper's kind, not as the map it wraps: a set
+        // over it would write to the stand-in and answer `containsKey`,
+        // `size` and the non-empty check from it. Counted, empty or not.
+        if self.synchronized_views.contains_key(map) {
+            return None;
+        }
         let values = self.mutable_collections.get(map)?;
         if !values.is_empty() {
             return Some(Err(NativeError::UncaughtException {
