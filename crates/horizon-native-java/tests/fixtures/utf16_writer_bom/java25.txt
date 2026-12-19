@@ -4590,3 +4590,125 @@ cs.ps.name|US_ASCII|ascii=EXC java.io.UnsupportedEncodingException: US_ASCII
 cs.ps.name|Big5|ascii=ok 1
 cs.ps.name|Shift_JIS|ascii=ok 1
 cs.ps.name|UTF-7|ascii=EXC java.io.UnsupportedEncodingException: UTF-7
+r4.f1.fis.read1.isr|UTF-8|ascii=97 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a
+r4.f1.fis.skip.br|UTF-8|ascii=3 0064 0065 0066
+r4.f1.nio.read2.isr|UTF-8|ascii=97 98 0063 0064 0065 0066 000a 0067 0068 0069 000a
+r4.f1.bis.read.isr|UTF-8|ascii=97 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a
+r4.f1.fis.then.bis.isr|UTF-8|ascii=97 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a
+r4.f1.fis.read1.br|UTF-8|ascii=97 0062 0063 0064 0065 0066
+r4.f1.two.isr|UTF-8|ascii=0061 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a | -
+r4.f1.avail.isr|UTF-8|ascii=11 0061 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a
+r4.f1.fresh.isr|UTF-8|ascii=0061 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a
+r4.f1.isr.noread.isr2|UTF-8|ascii=0061 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a | -
+r4.f1.fresh.br|UTF-8|ascii=2: 0061 0062 0063 0064 0065 0066; 0067 0068 0069;
+r4.f1.nio.fresh.isr|UTF-8|ascii=0061 0062 0063 0064 0065 0066 000a 0067 0068 0069 000a
+r4.cd.ef|UTF-8|ascii=EXC java.nio.file.FileAlreadyExistsException [ed/][ef=4546][nd/][nd/f=4e]
+r4.cd.under.ef|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.cd.missing|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/missing/x [ed/][ef=4546][nd/][nd/f=4e]
+r4.cf.ef|UTF-8|ascii=EXC java.nio.file.FileAlreadyExistsException [ed/][ef=4546][nd/][nd/f=4e]
+r4.cd.nd|UTF-8|ascii=EXC java.nio.file.FileAlreadyExistsException [ed/][ef=4546][nd/][nd/f=4e]
+r4.cf.nd.f|UTF-8|ascii=EXC java.nio.file.FileAlreadyExistsException [ed/][ef=4546][nd/][nd/f=4e]
+r4.cds.nd|UTF-8|ascii=ok [ed/][ef=4546][nd/][nd/f=4e]
+r4.cds.new|UTF-8|ascii=ok [a/][a/b/][a/b/c/][ed/][ef=4546][nd/][nd/f=4e]
+r4.cds.under.ef|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.cd.new|UTF-8|ascii=ok [ed/][ef=4546][fresh/][nd/][nd/f=4e]
+r4.cf.new|UTF-8|ascii=ok [ed/][ef=4546][fresh=-][nd/][nd/f=4e]
+r4.cf.under.ef|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.copy.ef.under|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.copy.ef.nd.replace|UTF-8|ascii=EXC java.nio.file.DirectoryNotEmptyException [ed/][ef=4546][nd/][nd/f=4e]
+r4.copy.ok|UTF-8|ascii=ok [cp=4546][ed/][ef=4546][nd/][nd/f=4e]
+r4.move.ok|UTF-8|ascii=ok [ed/][mv=4546][nd/][nd/f=4e]
+r4.move.replace|UTF-8|ascii=ok [ed/][nd/][nd/f=4546]
+r4.copy.exists|UTF-8|ascii=EXC java.nio.file.FileAlreadyExistsException: u1-r4/nd/f [ed/][ef=4546][nd/][nd/f=4e]
+r4.move.nd|UTF-8|ascii=ok [ed/][ef=4546][mv/][mv/f=4e]
+r4.copy.nd|UTF-8|ascii=ok [cp/][ed/][ef=4546][nd/][nd/f=4e]
+r4.move.missing|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/none [ed/][ef=4546][nd/][nd/f=4e]
+r4.copy.missing|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/none [ed/][ef=4546][nd/][nd/f=4e]
+r4.copy.to.missingparent|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/none/x [ed/][ef=4546][nd/][nd/f=4e]
+r4.move.to.missingparent|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/ef -> u1-r4/none/x [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.file.delete.dotdot|UTF-8|ascii=false [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.file.delete.dot|UTF-8|ascii=false [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.file.exists.dotdot|UTF-8|ascii=false,false,false [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.file.exists.dot|UTF-8|ascii=false,false,false,0 [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.nio.exists|UTF-8|ascii=false [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.nio.delete|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/ed/x/.. [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.nio.deleteifexists|UTF-8|ascii=false [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.nio.move|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.nio.copy|UTF-8|ascii=ok [cp/][ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.nio.isdir|UTF-8|ascii=false [ed/][ef=4546][nd/][nd/f=4e]
+r4.dot.nio.isfile|UTF-8|ascii=false [ed/][ef=4546][nd/][nd/f=4e]
+r4.nul.createfile|UTF-8|ascii=EXC java.nio.file.InvalidPathException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nul.createdir|UTF-8|ascii=EXC java.nio.file.InvalidPathException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nul.createdirs|UTF-8|ascii=EXC java.nio.file.InvalidPathException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nul.copyto|UTF-8|ascii=EXC java.nio.file.InvalidPathException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nul.moveto|UTF-8|ascii=EXC java.nio.file.InvalidPathException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nul.delete|UTF-8|ascii=EXC java.nio.file.InvalidPathException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nul.canonical|UTF-8|ascii=EXC java.io.IOException: Invalid file path [ed/][ef=4546][nd/][nd/f=4e]
+r4.long.createdir|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.long.createfile|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.long.delete|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.long.copyto|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.empty.createdir|UTF-8|ascii=EXC java.nio.file.FileAlreadyExistsException [ed/][ef=4546][nd/][nd/f=4e]
+r4.empty.createfile|UTF-8|ascii=EXC java.nio.file.FileAlreadyExistsException [ed/][ef=4546][nd/][nd/f=4e]
+r4.empty.move|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.empty.copy|UTF-8|ascii=ok [ed/][ef=4546][nd/][nd/f=4e][x/]
+r4.empty.exists|UTF-8|ascii=true [ed/][ef=4546][nd/][nd/f=4e]
+r4.empty.file.exists|UTF-8|ascii=true [ed/][ef=4546][nd/][nd/f=4e]
+r4.fnf.fis|UTF-8|ascii=EXC java.io.FileNotFoundException: u1-r4/missing (No such file or directory) [ed/][ef=4546][nd/][nd/f=4e]
+r4.fnf.fr|UTF-8|ascii=EXC java.io.FileNotFoundException: u1-r4/missing (No such file or directory) [ed/][ef=4546][nd/][nd/f=4e]
+r4.fnf.fis.file|UTF-8|ascii=EXC java.io.FileNotFoundException: u1-r4/missing (No such file or directory) [ed/][ef=4546][nd/][nd/f=4e]
+r4.fnf.under.fis|UTF-8|ascii=EXC java.io.FileNotFoundException: u1-r4/ef/x (Not a directory) [ed/][ef=4546][nd/][nd/f=4e]
+r4.fnf.under.fr|UTF-8|ascii=EXC java.io.FileNotFoundException: u1-r4/ef/x (Not a directory) [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.newbr.missing|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/missing [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.newis.missing|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/missing [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.readstring.under|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.newbr.under|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.ws.write.under|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.ws.append.under|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.ws.write.missing|UTF-8|ascii=EXC java.nio.file.NoSuchFileException: u1-r4/none [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.delete.under|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.deleteifexists.under|UTF-8|ascii=EXC java.nio.file.FileSystemException [ed/][ef=4546][nd/][nd/f=4e]
+r4.file.delete.under|UTF-8|ascii=false [ed/][ef=4546][nd/][nd/f=4e]
+r4.nio.exists.under|UTF-8|ascii=false,false [ed/][ef=4546][nd/][nd/f=4e]
+r4.os.int|UTF-8|ascii=EXC java.nio.channels.ClosedChannelException: null 01
+r4.os.arr|UTF-8|ascii=EXC java.nio.channels.ClosedChannelException: null 01
+r4.os.range|UTF-8|ascii=EXC java.nio.channels.ClosedChannelException: null 01
+r4.os.zero|UTF-8|ascii=ok 01
+r4.os.flush|UTF-8|ascii=ok 01
+r4.os.close2|UTF-8|ascii=ok 01
+r4.os.range.offset|UTF-8|ascii=ok 01
+r4.fos.int|UTF-8|ascii=EXC java.io.IOException: Stream Closed 01
+r4.fos.arr|UTF-8|ascii=EXC java.io.IOException: Stream Closed 01
+r4.fos.range|UTF-8|ascii=EXC java.io.IOException: Stream Closed 01
+r4.fos.zero|UTF-8|ascii=ok 01
+r4.fos.flush|UTF-8|ascii=ok 01
+r4.fos.close2|UTF-8|ascii=ok 01
+r4.skip.fr|UTF-8|ascii=3 0064
+r4.skip.br|UTF-8|ascii=3 0064
+r4.skip.reader|UTF-8|ascii=3 0064
+r4.skip.isr|UTF-8|ascii=3 0064
+r4.skip.past|UTF-8|ascii=11 -1
+r4.skip.neg.br|UTF-8|ascii=EXC java.lang.IllegalArgumentException: skip value is negative
+r4.skip.neg.fr|UTF-8|ascii=EXC java.lang.IllegalArgumentException: skip value is negative
+r4.skip.sr|UTF-8|ascii=2 0063
+r4.skip.then.read|UTF-8|ascii=0061 0062 0063 0064 0065 0066 2 0069
+r4.skip.zero|UTF-8|ascii=0 0061
+r4.prop.exact|UTF-8|ascii=path.separator=003a;java.io.tmpdir=002f 0074 006d 0070;java.specification.version=0032 0035;java.version=0032 0035 002e 0030 002e 0035 002e 0031;java.class.version=0036 0039 002e 0030;file.separator=002f;line.separator=000a;file.encoding=0055 0054 0046 002d 0038;os.name=004c 0069 006e 0075 0078;
+r4.prop.null|UTF-8|ascii=EXC java.lang.NullPointerException: key can't be null
+r4.prop.empty|UTF-8|ascii=EXC java.lang.IllegalArgumentException: key can't be empty
+r4.prop.null2|UTF-8|ascii=EXC java.lang.NullPointerException: key can't be null
+r4.prop.empty2|UTF-8|ascii=EXC java.lang.IllegalArgumentException: key can't be empty
+r4.prop.default|UTF-8|ascii=d : null
+r4.loop.fr.rewrite|UTF-8|ascii=0058 0059 005a
+r4.loop.isr.bais|UTF-8|ascii=0061 0062 0063
+r4.loop.br.rewrite|UTF-8|ascii=0058 0059 005a
+r4.prop.m.java.vendor|UTF-8|ascii=defined true
+r4.prop.m.java.home|UTF-8|ascii=defined true
+r4.prop.m.os.arch|UTF-8|ascii=defined true
+r4.prop.m.os.version|UTF-8|ascii=defined true
+r4.prop.m.user.name|UTF-8|ascii=defined true
+r4.prop.m.user.language|UTF-8|ascii=defined true
+r4.prop.m.java.vm.version|UTF-8|ascii=defined true
+r4.prop.m.java.runtime.version|UTF-8|ascii=defined true
+r4.prop.m.java.vm.vendor|UTF-8|ascii=defined true
+r4.prop.m.java.class.path|UTF-8|ascii=defined true

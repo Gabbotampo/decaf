@@ -163,3 +163,44 @@ Third review (round 3 of this slice): narrowed. Counted, not answered, and never
 - `File.mkdir` and `File.mkdirs` of an existing path return `false`; `System.getProperty("file.encoding")` is `UTF-8`;
   `native.encoding`, `stdout.encoding` and `stderr.encoding` stay unset and are counted.
 - `Files.copy` of an input stream the runtime does not model is counted (it was a silent `NullPointerException`).
+
+Fourth review (round 4 of this slice): narrowed again, never by modelling more. The rows are the fifth block of the oracle
+(from row 4592, the probe's `R4_ROUTES`, 122 rows, one charset, run in the fixed directory `u1-r4`); each is a finding of the
+review. A row that prints an operating system message (`(No such file or directory)`, `(Not a directory)`) was generated
+under `LC_ALL=en_US.UTF-8`, the locale of the other fixtures' oracles; under another locale Java prints another text and the
+runtime does not follow it.
+
+- A reader built over a stream that was read or skipped already, or that another reader or a `BufferedInputStream` was
+  built over, is counted (`r4.f1.*`): the model's reader starts at the first byte of the file, Java's at the stream's
+  position, and the second of two readers over one stream finds it at its end. A reader over a fresh stream
+  (`FileInputStream` or `Files.newInputStream`, also after `available()`), is answered.
+- `Files.create*`, `copy` and `move`, `Files.delete*`, `Files.exists`-family calls, `readAttributes` and the `File` calls
+  `exists`, `isFile`, `isDirectory`, `length` and `delete` are answered only for a path whose
+  segments are all plain names (`r4.dot.*`, `r4.nul.*`, `r4.long.*`, `r4.empty.*`: a `.` or `..` is resolved by the file
+  system through the directories it passes, so the model's lexical answer deleted the wrong entry; NUL, a name over 255
+  bytes and the empty path are Java's exceptions; `File.toPath` and `File.getCanonicalPath` of a path with a NUL are counted, the
+  canonical path of a `.` or `..` is the lexical one Java computes too). Beyond that: `createFile` and `createDirectory` answer a missing target
+  below a directory the model knows; `createDirectories` an existing directory or a missing target no ancestor of which is a
+  file; `delete` and `deleteIfExists` of a missing path only when no ancestor is a file; `copy` and `move` a regular file the
+  model holds, to a target that is not a directory, below a directory the model knows (a directory target, a directory
+  source that holds entries or that the model did not make, which Java copies empty or moves with its entries, and a path
+  below a file, are counted; an empty directory the model made is copied and moved as before; `r4.cd.*`, `r4.cf.*`,
+  `r4.copy.*`, `r4.move.*`). The kind queries `isDirectory`, `isRegularFile` and `readAttributes` of exactly `.` or the
+  empty path name the working directory, which always exists, and are answered; every other call on them is counted.
+  The root and `/tmp` are the host's: any call that names them is counted, as is `File.length` of a directory (the
+  file system's size, 4096 or 40). A read or a write-open below a regular file (`Not a directory`, not the model's missing
+  file) is counted, `Files.writeString(..., WRITE | APPEND)` included (`r4.nio.*`).
+- `FileInputStream`, `FileReader` and `Files.newBufferedReader`/`newInputStream` of a missing file throw the exception with the
+  path as the program wrote it (`FileNotFoundException` adds the C library's `(No such file or directory)`).
+- A write to a closed `Files.newOutputStream` stream throws `ClosedChannelException` with no message, and an empty range
+  throws nothing, for both it and a `FileOutputStream` (`r4.os.*`, `r4.fos.*`); an empty range at an offset other than 0
+  is counted.
+- `Reader.skip(long)` over `FileReader`, `BufferedReader`, `InputStreamReader`, `StringReader` and a `Reader` reference
+  answers the count (it failed on the `long` argument); a negative count is counted (`r4.skip.*`).
+- `System.getProperty(key)` and `(key, default)` throw the `NullPointerException` and `IllegalArgumentException` Java
+  throws for a null and an empty key; `path.separator`, `java.io.tmpdir`, `java.specification.version`, `java.version`
+  (`25.0.5.1`, the oracle JDK's) and `java.class.version` are answered; the properties the JVM always sets that depend on the
+  machine or the JDK build (`user.name`, `user.language`, `os.arch`, `java.home`, `java.vendor`...) are counted unless the
+  program set them (`r4.prop.*`; the `r4.prop.m.*` rows print only whether the property is set).
+- A counted `read` of a `java.io` reader or stream answers `-1`, the end of the input, instead of `0`: the loop
+  `while ((c = reader.read()) != -1)` ends on the counted call instead of spinning on it (`r4.loop.*`).

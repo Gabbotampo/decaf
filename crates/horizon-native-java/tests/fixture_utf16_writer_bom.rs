@@ -31,6 +31,14 @@
 //! this block) and 2807 are counted. The policy is in the README: a path with a dot segment or a
 //! missing parent, a path another writer has open, reader constructors without an oracle row, and
 //! mixed raw and reader reads are counted, not modelled.
+//!
+//! The fourth review (122 rows from row 4592, the probe's `R4_ROUTES`) found silent answers in what the
+//! third round had left to the file-system model: a reader built over a stream already read, `Files.create*`,
+//! `copy`, `move` and `delete` over files, directories, dot segments and paths below a file, the message of a
+//! missing file, a write to a closed `Files.newOutputStream` stream, `Reader.skip`, `System.getProperty`, and a
+//! counted read that made a `read() != -1` loop spin. It was closed by narrowing again. Measured on the 4714
+//! rows of this oracle: none is answered silently wrong, 1833 are answered (48 of them in the new block) and
+//! 2881 are counted. The same rows against the code of `8f767ec4c` (before this round) are in the README.
 
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
@@ -853,4 +861,227 @@ fn null_operands_and_buffer_sizes_throw_as_java_does() {
     // `PrintStream(out, flag, Charset)` does not throw for a `null` stream, and a `null` operand
     // of a shape the oracle does not show is counted.
     runner.assert_counted(&["null.ps.cs|UTF-8|bmp"]);
+}
+
+/// The fifth block of rows: one charset, one text.
+const R4: &str = "|UTF-8|ascii";
+
+impl Runner {
+    fn r4_exact(&mut self, routes: &[&str]) {
+        let keys = routes
+            .iter()
+            .map(|r| format!("{r}{R4}"))
+            .collect::<Vec<_>>();
+        self.assert_exact(&keys.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    fn r4_counted(&mut self, routes: &[&str]) {
+        let keys = routes
+            .iter()
+            .map(|r| format!("{r}{R4}"))
+            .collect::<Vec<_>>();
+        self.assert_counted(&keys.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_reader_over_a_stream_that_was_read_or_is_held_by_another_reader_is_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-readers");
+    // The model's reader starts at the first byte of the file, Java's at the stream's position, and
+    // the second reader over one stream finds it at its end.
+    runner.r4_counted(&[
+        "r4.f1.fis.read1.isr",
+        "r4.f1.fis.skip.br",
+        "r4.f1.nio.read2.isr",
+        "r4.f1.bis.read.isr",
+        "r4.f1.fis.then.bis.isr",
+        "r4.f1.fis.read1.br",
+        "r4.f1.two.isr",
+        "r4.f1.isr.noread.isr2",
+    ]);
+    runner.r4_exact(&[
+        "r4.f1.avail.isr",
+        "r4.f1.fresh.isr",
+        "r4.f1.fresh.br",
+        "r4.f1.nio.fresh.isr",
+    ]);
+}
+
+#[test]
+fn files_create_copy_move_and_delete_answer_only_what_the_model_can_tell() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-files");
+    // A file turned into a directory, a directory entry moved without its children, a path below a
+    // file, an existing target, a missing parent: Java's exceptions or its own moves, counted.
+    runner.r4_counted(&[
+        "r4.cd.ef",
+        "r4.cd.under.ef",
+        "r4.cd.missing",
+        "r4.cf.ef",
+        "r4.cd.nd",
+        "r4.cf.nd.f",
+        "r4.cds.under.ef",
+        "r4.cf.under.ef",
+        "r4.copy.ef.under",
+        "r4.copy.ef.nd.replace",
+        "r4.move.nd",
+        "r4.copy.nd",
+        "r4.copy.to.missingparent",
+        "r4.move.to.missingparent",
+    ]);
+    runner.r4_exact(&[
+        "r4.cds.nd",
+        "r4.cds.new",
+        "r4.cd.new",
+        "r4.cf.new",
+        "r4.copy.ok",
+        "r4.move.ok",
+        "r4.move.replace",
+        "r4.copy.exists",
+        "r4.move.missing",
+        "r4.copy.missing",
+    ]);
+}
+
+#[test]
+fn a_path_with_a_dot_segment_a_nul_a_long_name_or_no_name_is_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-paths");
+    // The file system resolves `..` through the directories it passes: the model's lexical answer
+    // deleted `ed` for `ed/x/..` and `ef` for `ef/.`.
+    runner.r4_counted(&[
+        "r4.dot.file.delete.dotdot",
+        "r4.dot.file.delete.dot",
+        "r4.dot.file.exists.dotdot",
+        "r4.dot.file.exists.dot",
+        "r4.dot.nio.exists",
+        "r4.dot.nio.delete",
+        "r4.dot.nio.deleteifexists",
+        "r4.dot.nio.move",
+        "r4.dot.nio.copy",
+        "r4.dot.nio.isdir",
+        "r4.dot.nio.isfile",
+        "r4.nul.createfile",
+        "r4.nul.createdir",
+        "r4.nul.createdirs",
+        "r4.nul.copyto",
+        "r4.nul.moveto",
+        "r4.nul.delete",
+        "r4.nul.canonical",
+        "r4.long.createdir",
+        "r4.long.createfile",
+        "r4.long.delete",
+        "r4.long.copyto",
+        "r4.empty.createdir",
+        "r4.empty.createfile",
+        "r4.empty.move",
+        "r4.empty.copy",
+        "r4.empty.exists",
+        "r4.empty.file.exists",
+    ]);
+}
+
+#[test]
+fn a_missing_file_has_the_message_java_gives_and_a_path_below_a_file_is_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-messages");
+    runner.r4_exact(&[
+        "r4.fnf.fis",
+        "r4.fnf.fr",
+        "r4.fnf.fis.file",
+        "r4.nio.newbr.missing",
+        "r4.nio.newis.missing",
+        "r4.nio.ws.write.missing",
+        "r4.file.delete.under",
+        "r4.nio.exists.under",
+    ]);
+    // `Not a directory`, which the model's missing file is not.
+    runner.r4_counted(&[
+        "r4.fnf.under.fis",
+        "r4.fnf.under.fr",
+        "r4.nio.readstring.under",
+        "r4.nio.newbr.under",
+        "r4.nio.ws.write.under",
+        "r4.nio.ws.append.under",
+        "r4.nio.delete.under",
+        "r4.nio.deleteifexists.under",
+    ]);
+}
+
+#[test]
+fn a_write_to_a_closed_nio_stream_throws_the_channel_exception() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-closed");
+    runner.r4_exact(&[
+        "r4.os.int",
+        "r4.os.arr",
+        "r4.os.range",
+        "r4.os.zero",
+        "r4.os.flush",
+        "r4.os.close2",
+        "r4.fos.int",
+        "r4.fos.arr",
+        "r4.fos.range",
+        "r4.fos.zero",
+        "r4.fos.flush",
+        "r4.fos.close2",
+    ]);
+    runner.r4_counted(&["r4.os.range.offset"]);
+}
+
+#[test]
+fn skip_over_every_reader_class_counts_characters() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-skip");
+    runner.r4_exact(&[
+        "r4.skip.fr",
+        "r4.skip.br",
+        "r4.skip.reader",
+        "r4.skip.isr",
+        "r4.skip.past",
+        "r4.skip.sr",
+        "r4.skip.then.read",
+        "r4.skip.zero",
+    ]);
+    runner.r4_counted(&["r4.skip.neg.br", "r4.skip.neg.fr"]);
+}
+
+#[test]
+fn system_properties_the_jvm_always_sets_are_answered_or_counted_never_null() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-properties");
+    runner.r4_exact(&[
+        "r4.prop.exact",
+        "r4.prop.null",
+        "r4.prop.empty",
+        "r4.prop.null2",
+        "r4.prop.empty2",
+        "r4.prop.default",
+    ]);
+    // The machine's and the JDK build's values are not the oracle's.
+    runner.r4_counted(&[
+        "r4.prop.m.java.vendor",
+        "r4.prop.m.java.home",
+        "r4.prop.m.os.arch",
+        "r4.prop.m.os.version",
+        "r4.prop.m.user.name",
+        "r4.prop.m.user.language",
+        "r4.prop.m.java.vm.version",
+        "r4.prop.m.java.runtime.version",
+        "r4.prop.m.java.vm.vendor",
+        "r4.prop.m.java.class.path",
+    ]);
+}
+
+#[test]
+fn a_counted_read_ends_the_loop_that_runs_until_minus_one() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-loops");
+    // A counted read answered 0, so the loop ran to the probe's guard of 50 calls (51 counted
+    // calls); it answers -1 now and the loop ends on the first.
+    for route in [
+        "r4.loop.fr.rewrite",
+        "r4.loop.isr.bais",
+        "r4.loop.br.rewrite",
+    ] {
+        let (line, counted) = runner.key_row(&format!("{route}{R4}"));
+        assert!(
+            counted > 0 && counted <= 3,
+            "{route}: {counted} counted calls"
+        );
+        assert_eq!(line, format!("{route}{R4}=-"), "{route}");
+    }
 }

@@ -217,6 +217,61 @@ public final class Probe {
         "cs.isr.name", "cs.fw.name", "cs.ps.name",
     };
 
+
+    /**
+     * Routes of the fourth review of the writer family: a reader built over a stream that was read
+     * already or that another reader holds, `Files.create*`/`copy`/`move` over files, directories
+     * and paths below a file, dot segments, NUL, an empty path and a name that is too long, the
+     * message of a missing file, a write to a closed `Files.newOutputStream` stream, `skip` on
+     * readers, system properties, and a counted read in a loop. One charset, one text: the rows
+     * run in the fixed directory `u1-r4`. A row that prints an operating system message runs under
+     * an English locale (`LC_ALL=en_US.UTF-8`): the text is the C library's.
+     */
+    static final String[] MACHINE_KEYS = {
+        "java.vendor", "java.home", "os.arch", "os.version", "user.name", "user.language",
+        "java.vm.version", "java.runtime.version", "java.vm.vendor", "java.class.path",
+    };
+    static final String[] R4_BASE = {
+        "r4.f1.fis.read1.isr", "r4.f1.fis.skip.br", "r4.f1.nio.read2.isr", "r4.f1.bis.read.isr",
+        "r4.f1.fis.then.bis.isr", "r4.f1.fis.read1.br", "r4.f1.two.isr", "r4.f1.avail.isr",
+        "r4.f1.fresh.isr", "r4.f1.isr.noread.isr2", "r4.f1.fresh.br", "r4.f1.nio.fresh.isr",
+        "r4.cd.ef", "r4.cd.under.ef", "r4.cd.missing", "r4.cf.ef", "r4.cd.nd", "r4.cf.nd.f",
+        "r4.cds.nd", "r4.cds.new", "r4.cds.under.ef", "r4.cd.new", "r4.cf.new", "r4.cf.under.ef",
+        "r4.copy.ef.under", "r4.copy.ef.nd.replace", "r4.copy.ok", "r4.move.ok",
+        "r4.move.replace", "r4.copy.exists", "r4.move.nd", "r4.copy.nd", "r4.move.missing",
+        "r4.copy.missing", "r4.copy.to.missingparent", "r4.move.to.missingparent",
+        "r4.dot.file.delete.dotdot", "r4.dot.file.delete.dot", "r4.dot.file.exists.dotdot",
+        "r4.dot.file.exists.dot", "r4.dot.nio.exists", "r4.dot.nio.delete", "r4.dot.nio.deleteifexists",
+        "r4.dot.nio.move", "r4.dot.nio.copy", "r4.dot.nio.isdir", "r4.dot.nio.isfile",
+        "r4.nul.createfile", "r4.nul.createdir", "r4.nul.createdirs", "r4.nul.copyto", "r4.nul.moveto",
+        "r4.nul.delete", "r4.nul.canonical", "r4.long.createdir", "r4.long.createfile",
+        "r4.long.delete", "r4.long.copyto", "r4.empty.createdir", "r4.empty.createfile",
+        "r4.empty.move", "r4.empty.copy", "r4.empty.exists", "r4.empty.file.exists",
+        "r4.fnf.fis", "r4.fnf.fr", "r4.fnf.fis.file", "r4.fnf.under.fis", "r4.fnf.under.fr",
+        "r4.nio.newbr.missing", "r4.nio.newis.missing", "r4.nio.readstring.under",
+        "r4.nio.newbr.under", "r4.nio.ws.write.under", "r4.nio.ws.append.under",
+        "r4.nio.ws.write.missing", "r4.nio.delete.under", "r4.nio.deleteifexists.under",
+        "r4.file.delete.under", "r4.nio.exists.under",
+        "r4.os.int", "r4.os.arr", "r4.os.range", "r4.os.zero", "r4.os.flush", "r4.os.close2",
+        "r4.os.range.offset", "r4.fos.int", "r4.fos.arr", "r4.fos.range", "r4.fos.zero",
+        "r4.fos.flush", "r4.fos.close2",
+        "r4.skip.fr", "r4.skip.br", "r4.skip.reader", "r4.skip.isr", "r4.skip.past",
+        "r4.skip.neg.br", "r4.skip.neg.fr", "r4.skip.sr", "r4.skip.then.read", "r4.skip.zero",
+        "r4.prop.exact", "r4.prop.null", "r4.prop.empty", "r4.prop.null2", "r4.prop.empty2",
+        "r4.prop.default",
+        "r4.loop.fr.rewrite", "r4.loop.isr.bais", "r4.loop.br.rewrite",
+    };
+    static final String[] R4_ROUTES = r4Routes();
+    static final String[] R4_CHARSETS = {"UTF-8"};
+
+    static String[] r4Routes() {
+        List<String> all = new java.util.ArrayList<>(Arrays.asList(R4_BASE));
+        for (String key : MACHINE_KEYS) {
+            all.add("r4.prop.m." + key);
+        }
+        return all.toArray(new String[0]);
+    }
+
     static int files;
 
     static String text(String key) {
@@ -330,6 +385,7 @@ public final class Probe {
             {R3_ROUTES, SHAPE_CHARSETS, SHORT_TEXTS},
             {LINE_ROUTES, LINE_CHARSETS, LINE_TEXTS},
             {CS_ROUTES, CS_NAMES, ascii},
+            {R4_ROUTES, R4_CHARSETS, ascii},
         };
         return blocks;
     }
@@ -512,6 +568,9 @@ public final class Probe {
         } catch (java.nio.file.NoSuchFileException error) {
             return exc(error);
         } catch (java.io.FileNotFoundException | java.nio.file.FileSystemException error) {
+            return excClass(error);
+        } catch (java.nio.file.InvalidPathException error) {
+            // The message holds the path, NUL included: the class says it.
             return excClass(error);
         } catch (Throwable error) {
             // A plain `IOException`'s message is the operating system's, in its locale, unless
@@ -3320,6 +3379,532 @@ public final class Probe {
                     });
             }
         }
-        return "unknown route";
+        return route4(route, c, t);
+    }
+
+    // ---- The fourth review (`R4_ROUTES`). ----
+
+    static final Path R4 = Path.of("u1-r4");
+
+    interface R4Row {
+        String run(Path dir) throws Exception;
+    }
+
+    static void rmtree(Path path) {
+        try {
+            if (Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                try (java.nio.file.DirectoryStream<Path> kids = Files.newDirectoryStream(path)) {
+                    for (Path kid : kids) {
+                        rmtree(kid);
+                    }
+                }
+            }
+            Files.deleteIfExists(path);
+        } catch (IOException error) {
+            // the row's tree says what is left
+        }
+    }
+
+    /**
+     * Every name a file system row can leave behind, parents before children. The state is read
+     * name by name (no directory listing: the runtime counts one), and so is the cleanup.
+     */
+    static final String[] R4_NAMES = {
+        "a", "a/b", "a/b/c", "cp", "cp/f", "ed", "ed/x", "ef", "ef/x", "ef/y", "ef/y/z", "fresh", "mv",
+        "mv/f", "nd", "nd/f", "nd/mv", "none", "none/x", "missing", "missing/x", "x", "x/f",
+    };
+
+    static String tree(Path dir) throws IOException {
+        if (!Files.exists(dir)) {
+            return "[gone]";
+        }
+        StringBuilder out = new StringBuilder();
+        for (String name : R4_NAMES) {
+            Path kid = dir.resolve(name);
+            if (Files.isDirectory(kid)) {
+                out.append("[").append(name).append("/]");
+            } else if (Files.exists(kid)) {
+                out.append("[").append(name).append("=").append(hex(Files.readAllBytes(kid))).append("]");
+            }
+        }
+        return out.toString();
+    }
+
+    /** Removes what a row left, children first, then the directory; a leftover is walked and removed. */
+    static void r4clean(Path dir) throws IOException {
+        for (int i = R4_NAMES.length - 1; i >= 0; i--) {
+            Path kid = dir.resolve(R4_NAMES[i]);
+            if (Files.exists(kid)) {
+                Files.deleteIfExists(kid);
+            }
+        }
+        if (Files.exists(dir)) {
+            try {
+                Files.delete(dir);
+            } catch (IOException error) {
+                rmtree(dir);
+            }
+        }
+    }
+
+    /** The directory every file system row starts from: file `ef`, empty directory `ed`, `nd/f`. */
+    static Path r4base() throws IOException {
+        if (Files.exists(R4)) {
+            r4clean(R4);
+        }
+        Files.createDirectory(R4);
+        Files.write(R4.resolve("ef"), new byte[] {0x45, 0x46});
+        Files.createDirectory(R4.resolve("ed"));
+        Files.createDirectory(R4.resolve("nd"));
+        Files.write(R4.resolve("nd").resolve("f"), new byte[] {0x4e});
+        return R4;
+    }
+
+    /** Rows that print the exception's message whatever the class: the system's own text, too. */
+    static final String R4_FULL =
+        ",r4.copy.exists,r4.move.missing,r4.copy.missing,r4.fnf.fis,r4.fnf.fr,r4.fnf.fis.file,"
+        + "r4.fnf.under.fis,r4.fnf.under.fr,r4.nio.newbr.missing,r4.nio.newis.missing,"
+        + "r4.nio.ws.write.missing,";
+
+    /** What `attempt` says of an exception: the message only where the JDK wrote it. */
+    static String caught(Throwable error) {
+        if (error instanceof java.nio.file.NoSuchFileException) {
+            return exc(error);
+        }
+        if (error instanceof java.io.FileNotFoundException || error instanceof java.nio.file.FileSystemException
+            || error instanceof java.nio.file.InvalidPathException) {
+            return excClass(error);
+        }
+        String message = error.getMessage();
+        boolean jdkText = !error.getClass().equals(IOException.class) || message == null
+            || message.equals("Stream closed") || message.equals("Stream Closed")
+            || message.equals("Invalid file path");
+        return jdkText ? exc(error) : excClass(error);
+    }
+
+    /**
+     * One row over the base directory: what the operation says (its exception, or `ok`), then the
+     * names it left. No lambda: the runtime walks every frame of a counted call, and a row nested
+     * ten deep is refused by its own stack bound.
+     */
+    static String r4fs(String route) throws Exception {
+        Path dir = r4base();
+        try {
+            String said;
+            try {
+                said = r4op(route, dir);
+            } catch (Throwable error) {
+                said = R4_FULL.contains("," + route + ",") ? exc(error) : caught(error);
+            }
+            return said + " " + tree(dir);
+        } finally {
+            r4clean(dir);
+        }
+    }
+
+    static String r4op(String route, Path dir) throws Exception {
+        switch (route) {
+            // Files.create*, copy and move over files, directories and paths below a file.
+            case "r4.cd.ef": Files.createDirectories(dir.resolve("ef")); return "ok";
+            case "r4.cd.under.ef": Files.createDirectory(dir.resolve("ef/x")); return "ok";
+            case "r4.cd.missing": Files.createDirectory(dir.resolve("missing/x")); return "ok";
+            case "r4.cf.ef": Files.createFile(dir.resolve("ef")); return "ok";
+            case "r4.cd.nd": Files.createDirectory(dir.resolve("nd")); return "ok";
+            case "r4.cf.nd.f": Files.createFile(dir.resolve("nd/f")); return "ok";
+            case "r4.cds.nd": Files.createDirectories(dir.resolve("nd")); return "ok";
+            case "r4.cds.new": Files.createDirectories(dir.resolve("a/b/c")); return "ok";
+            case "r4.cds.under.ef": Files.createDirectories(dir.resolve("ef/y/z")); return "ok";
+            case "r4.cd.new": Files.createDirectory(dir.resolve("fresh")); return "ok";
+            case "r4.cf.new": Files.createFile(dir.resolve("fresh")); return "ok";
+            case "r4.cf.under.ef": Files.createFile(dir.resolve("ef/x")); return "ok";
+            case "r4.copy.ef.under": Files.copy(dir.resolve("ef"), dir.resolve("ef/x")); return "ok";
+            case "r4.copy.ef.nd.replace":
+                Files.copy(dir.resolve("ef"), dir.resolve("nd"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return "ok";
+            case "r4.copy.ok": Files.copy(dir.resolve("ef"), dir.resolve("cp")); return "ok";
+            case "r4.move.ok": Files.move(dir.resolve("ef"), dir.resolve("mv")); return "ok";
+            case "r4.move.replace":
+                Files.move(dir.resolve("ef"), dir.resolve("nd/f"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return "ok";
+            case "r4.copy.exists": Files.copy(dir.resolve("ef"), dir.resolve("nd/f")); return "ok";
+            case "r4.move.nd": Files.move(dir.resolve("nd"), dir.resolve("mv")); return "ok";
+            case "r4.copy.nd": Files.copy(dir.resolve("nd"), dir.resolve("cp")); return "ok";
+            case "r4.move.missing": Files.move(dir.resolve("none"), dir.resolve("x")); return "ok";
+            case "r4.copy.missing": Files.copy(dir.resolve("none"), dir.resolve("x")); return "ok";
+            case "r4.copy.to.missingparent": Files.copy(dir.resolve("ef"), dir.resolve("none/x")); return "ok";
+            case "r4.move.to.missingparent": Files.move(dir.resolve("ef"), dir.resolve("none/x")); return "ok";
+
+            // Dot segments through a missing directory or a file.
+            case "r4.dot.file.delete.dotdot": return String.valueOf(new File(at(dir, "ed/x/..")).delete());
+            case "r4.dot.file.delete.dot": return String.valueOf(new File(at(dir, "ef/.")).delete());
+            case "r4.dot.file.exists.dotdot": {
+                File file = new File(at(dir, "ed/x/.."));
+                return file.exists() + "," + file.isDirectory() + "," + file.isFile();
+            }
+            case "r4.dot.file.exists.dot": {
+                File file = new File(at(dir, "ef/."));
+                return file.exists() + "," + file.isDirectory() + "," + file.isFile() + "," + file.length();
+            }
+            case "r4.dot.nio.exists": return String.valueOf(Files.exists(Path.of(at(dir, "ed/x/.."))));
+            case "r4.dot.nio.delete": Files.delete(Path.of(at(dir, "ed/x/.."))); return "ok";
+            case "r4.dot.nio.deleteifexists": return String.valueOf(Files.deleteIfExists(Path.of(at(dir, "ed/x/.."))));
+            case "r4.dot.nio.move": Files.move(Path.of(at(dir, "ed/..")), Path.of(at(dir, "mv"))); return "ok";
+            case "r4.dot.nio.copy": Files.copy(Path.of(at(dir, "ed/..")), Path.of(at(dir, "cp"))); return "ok";
+            case "r4.dot.nio.isdir": return String.valueOf(Files.isDirectory(Path.of(at(dir, "ed/x/.."))));
+            case "r4.dot.nio.isfile": return String.valueOf(Files.isRegularFile(Path.of(at(dir, "ef/."))));
+
+            // NUL, a name that is too long and the empty path.
+            case "r4.nul.createfile": Files.createFile(Path.of(at(dir, "a\0b"))); return "ok";
+            case "r4.nul.createdir": Files.createDirectory(Path.of(at(dir, "a\0b"))); return "ok";
+            case "r4.nul.createdirs": Files.createDirectories(Path.of(at(dir, "a\0b"))); return "ok";
+            case "r4.nul.copyto": Files.copy(dir.resolve("ef"), Path.of(at(dir, "a\0b"))); return "ok";
+            case "r4.nul.moveto": Files.move(dir.resolve("ef"), Path.of(at(dir, "a\0b"))); return "ok";
+            case "r4.nul.delete": Files.delete(Path.of(at(dir, "a\0b"))); return "ok";
+            case "r4.nul.canonical": return new File(at(dir, "a\0b")).getCanonicalPath();
+            case "r4.long.createdir": Files.createDirectory(dir.resolve("N".repeat(300))); return "ok";
+            case "r4.long.createfile": Files.createFile(dir.resolve("N".repeat(300))); return "ok";
+            case "r4.long.delete": Files.delete(dir.resolve("N".repeat(300))); return "ok";
+            case "r4.long.copyto": Files.copy(dir.resolve("ef"), dir.resolve("N".repeat(300))); return "ok";
+            case "r4.empty.createdir": Files.createDirectory(Path.of("")); return "ok";
+            case "r4.empty.createfile": Files.createFile(Path.of("")); return "ok";
+            case "r4.empty.move": Files.move(Path.of(""), dir.resolve("x")); return "ok";
+            case "r4.empty.copy": Files.copy(Path.of(""), dir.resolve("x")); return "ok";
+            case "r4.empty.exists": return String.valueOf(Files.exists(Path.of("")));
+            case "r4.empty.file.exists": return String.valueOf(new File("").exists());
+
+            // The message of a file that is not there, and a path below a file.
+            case "r4.fnf.fis": new FileInputStream(at(dir, "missing")); return "ok";
+            case "r4.fnf.fr": new FileReader(at(dir, "missing")); return "ok";
+            case "r4.fnf.fis.file": new FileInputStream(new File(at(dir, "missing"))); return "ok";
+            case "r4.fnf.under.fis": new FileInputStream(at(dir, "ef/x")); return "ok";
+            case "r4.fnf.under.fr": new FileReader(at(dir, "ef/x")); return "ok";
+            case "r4.nio.newbr.missing": Files.newBufferedReader(dir.resolve("missing")); return "ok";
+            case "r4.nio.newis.missing": Files.newInputStream(dir.resolve("missing")); return "ok";
+            case "r4.nio.readstring.under": Files.readString(dir.resolve("ef/x")); return "ok";
+            case "r4.nio.newbr.under": Files.newBufferedReader(dir.resolve("ef/x")); return "ok";
+            case "r4.nio.ws.write.under":
+                Files.writeString(dir.resolve("ef/x"), "a", StandardOpenOption.WRITE);
+                return "ok";
+            case "r4.nio.ws.append.under":
+                Files.writeString(dir.resolve("ef/x"), "a", StandardOpenOption.APPEND);
+                return "ok";
+            case "r4.nio.ws.write.missing":
+                Files.writeString(dir.resolve("none"), "a", StandardOpenOption.WRITE);
+                return "ok";
+            case "r4.nio.delete.under": Files.delete(dir.resolve("ef/x")); return "ok";
+            case "r4.nio.deleteifexists.under": return String.valueOf(Files.deleteIfExists(dir.resolve("ef/x")));
+            case "r4.file.delete.under": return String.valueOf(new File(at(dir, "ef/x")).delete());
+            case "r4.nio.exists.under":
+                return Files.exists(dir.resolve("ef/x")) + "," + Files.isRegularFile(dir.resolve("ef/x"));
+            default:
+                return "unknown op";
+        }
+    }
+
+    /** A call's result, or its exception with the message. */
+    static String full(Call call) {
+        try {
+            return "ok " + describe(call.call());
+        } catch (Throwable error) {
+            return exc(error);
+        }
+    }
+
+    static String at(Path dir, String relative) {
+        return dir + "/" + relative;
+    }
+
+    static byte[] abcdef() {
+        return "abcdef\nghi\n".getBytes(StandardCharsets.US_ASCII);
+    }
+
+    static Path r4file() throws IOException {
+        Path file = Path.of("u1-r4.bin");
+        Files.write(file, abcdef());
+        return file;
+    }
+
+    static String r4read(R4Row row) throws Exception {
+        Path file = r4file();
+        try {
+            return row.run(file);
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    static String route4(String route, String c, String t) throws Exception {
+        if (route.startsWith("r4.cd.") || route.startsWith("r4.cf.") || route.startsWith("r4.cds.")
+            || route.startsWith("r4.copy.") || route.startsWith("r4.move.") || route.startsWith("r4.dot.")
+            || route.startsWith("r4.nul.") || route.startsWith("r4.long.") || route.startsWith("r4.empty.")
+            || route.startsWith("r4.fnf.") || route.startsWith("r4.nio.") || route.startsWith("r4.file.")) {
+            return r4fs(route);
+        }
+        if (route.startsWith("r4.prop.m.")) {
+            String key = route.substring("r4.prop.m.".length());
+            return "defined " + (System.getProperty(key) != null);
+        }
+        switch (route) {
+            // A reader over a stream that was read already, or that another reader holds.
+            case "r4.f1.fis.read1.isr":
+                return r4read(file -> {
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    int first = in.read();
+                    Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    return first + " " + readChars(reader);
+                });
+            case "r4.f1.fis.skip.br":
+                return r4read(file -> {
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    long skipped = in.skip(3);
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(in));
+                    return skipped + " " + units(reader.readLine());
+                });
+            case "r4.f1.nio.read2.isr":
+                return r4read(file -> {
+                    InputStream in = Files.newInputStream(file);
+                    int a = in.read();
+                    int b = in.read();
+                    Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    return a + " " + b + " " + readChars(reader);
+                });
+            case "r4.f1.bis.read.isr":
+                return r4read(file -> {
+                    BufferedInputStream in = new BufferedInputStream(new FileInputStream(file.toFile()));
+                    int first = in.read();
+                    Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    return first + " " + readChars(reader);
+                });
+            case "r4.f1.fis.then.bis.isr":
+                return r4read(file -> {
+                    FileInputStream raw = new FileInputStream(file.toFile());
+                    int first = raw.read();
+                    BufferedInputStream in = new BufferedInputStream(raw);
+                    Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    return first + " " + readChars(reader);
+                });
+            case "r4.f1.fis.read1.br":
+                return r4read(file -> {
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    int first = in.read();
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(in));
+                    return first + " " + units(reader.readLine());
+                });
+            case "r4.f1.two.isr":
+                return r4read(file -> {
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    Reader one = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    String first = readChars(one);
+                    Reader two = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    return first + " | " + readChars(two);
+                });
+            case "r4.f1.avail.isr":
+                return r4read(file -> {
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    int available = in.available();
+                    Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    return available + " " + readChars(reader);
+                });
+            case "r4.f1.fresh.isr":
+                return r4read(file -> {
+                    Reader reader = new InputStreamReader(new FileInputStream(file.toFile()), StandardCharsets.UTF_8);
+                    return readChars(reader);
+                });
+            case "r4.f1.isr.noread.isr2":
+                return r4read(file -> {
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    Reader one = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    Reader two = new InputStreamReader(in, StandardCharsets.UTF_8);
+                    String second = readChars(two);
+                    return second + " | " + readChars(one);
+                });
+            case "r4.f1.fresh.br":
+                return r4read(file -> {
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(file.toFile())));
+                    return lineList(reader);
+                });
+            case "r4.f1.nio.fresh.isr":
+                return r4read(file -> {
+                    Reader reader = new InputStreamReader(Files.newInputStream(file), StandardCharsets.UTF_8);
+                    return readChars(reader);
+                });
+
+            // A write to a closed stream: `Files.newOutputStream`'s and a `FileOutputStream`.
+            case "r4.os.int":
+                return r4os(true, o -> o.write(2));
+            case "r4.os.arr":
+                return r4os(true, o -> o.write(new byte[] {1, 2}));
+            case "r4.os.range":
+                return r4os(true, o -> o.write(new byte[] {1, 2}, 0, 2));
+            case "r4.os.zero":
+                return r4os(true, o -> o.write(new byte[] {1, 2}, 0, 0));
+            case "r4.os.range.offset":
+                return r4os(true, o -> o.write(new byte[] {1, 2}, 1, 0));
+            case "r4.os.flush":
+                return r4os(true, o -> o.flush());
+            case "r4.os.close2":
+                return r4os(true, o -> o.close());
+            case "r4.fos.int":
+                return r4os(false, o -> o.write(2));
+            case "r4.fos.arr":
+                return r4os(false, o -> o.write(new byte[] {1, 2}));
+            case "r4.fos.range":
+                return r4os(false, o -> o.write(new byte[] {1, 2}, 0, 2));
+            case "r4.fos.zero":
+                return r4os(false, o -> o.write(new byte[] {1, 2}, 0, 0));
+            case "r4.fos.flush":
+                return r4os(false, o -> o.flush());
+            case "r4.fos.close2":
+                return r4os(false, o -> o.close());
+
+            // Reader.skip over every reader class.
+            case "r4.skip.fr":
+                return r4read(file -> {
+                    FileReader reader = new FileReader(file.toFile());
+                    long skipped = reader.skip(3);
+                    return skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+            case "r4.skip.br":
+                return r4read(file -> {
+                    BufferedReader reader = new BufferedReader(new FileReader(file.toFile()));
+                    long skipped = reader.skip(3);
+                    return skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+            case "r4.skip.reader":
+                return r4read(file -> {
+                    Reader reader = new FileReader(file.toFile());
+                    long skipped = reader.skip(3L);
+                    return skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+            case "r4.skip.isr":
+                return r4read(file -> {
+                    Reader reader = new InputStreamReader(new FileInputStream(file.toFile()), StandardCharsets.UTF_8);
+                    long skipped = reader.skip(3);
+                    return skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+            case "r4.skip.past":
+                return r4read(file -> {
+                    FileReader reader = new FileReader(file.toFile());
+                    long skipped = reader.skip(100);
+                    return skipped + " " + reader.read();
+                });
+            case "r4.skip.neg.br":
+                return r4read(file -> full(() -> new BufferedReader(new FileReader(file.toFile())).skip(-1)));
+            case "r4.skip.neg.fr":
+                return r4read(file -> full(() -> new FileReader(file.toFile()).skip(-1)));
+            case "r4.skip.sr":
+                return r4read(file -> {
+                    Reader reader = new StringReader("abcdef");
+                    long skipped = reader.skip(2);
+                    return skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+            case "r4.skip.then.read":
+                return r4read(file -> {
+                    BufferedReader reader = new BufferedReader(new FileReader(file.toFile()));
+                    String first = reader.readLine();
+                    long skipped = reader.skip(2);
+                    return units(first) + " " + skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+            case "r4.skip.zero":
+                return r4read(file -> {
+                    FileReader reader = new FileReader(file.toFile());
+                    long skipped = reader.skip(0);
+                    return skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+
+            // System.getProperty.
+            case "r4.prop.exact": {
+                StringBuilder out = new StringBuilder();
+                for (String key : new String[] {
+                    "path.separator", "java.io.tmpdir", "java.specification.version", "java.version",
+                    "java.class.version", "file.separator", "line.separator", "file.encoding", "os.name"}) {
+                    out.append(key).append('=').append(units(String.valueOf(System.getProperty(key)))).append(';');
+                }
+                return out.toString();
+            }
+            case "r4.prop.null":
+                return exc(captured(() -> System.getProperty(null)));
+            case "r4.prop.empty":
+                return exc(captured(() -> System.getProperty("")));
+            case "r4.prop.null2":
+                return exc(captured(() -> System.getProperty(null, "d")));
+            case "r4.prop.empty2":
+                return exc(captured(() -> System.getProperty("", "d")));
+            case "r4.prop.default":
+                return System.getProperty("u1.never.set.zz", "d") + " " + System.getProperty("path.separator", "d")
+                    + " " + System.getProperty("u1.never.set.zz");
+
+            // A read the runtime counts, in the loop that ends on -1.
+            case "r4.loop.fr.rewrite":
+                return r4read(file -> {
+                    Reader reader = new FileReader(file.toFile());
+                    Files.writeString(file, "XYZ");
+                    StringBuilder out = new StringBuilder();
+                    int next;
+                    int guard = 0;
+                    while ((next = reader.read()) != -1 && guard++ < 50) {
+                        out.append((char) next);
+                    }
+                    return units(out.toString());
+                });
+            case "r4.loop.isr.bais":
+                return r4read(file -> {
+                    Reader reader = new InputStreamReader(new ByteArrayInputStream("abc".getBytes(StandardCharsets.UTF_8)), "UTF-8");
+                    StringBuilder out = new StringBuilder();
+                    int next;
+                    int guard = 0;
+                    while ((next = reader.read()) != -1 && guard++ < 50) {
+                        out.append((char) next);
+                    }
+                    return units(out.toString());
+                });
+            case "r4.loop.br.rewrite":
+                return r4read(file -> {
+                    BufferedReader reader = new BufferedReader(new FileReader(file.toFile()));
+                    Files.writeString(file, "XYZ");
+                    StringBuilder out = new StringBuilder();
+                    int next;
+                    int guard = 0;
+                    while ((next = reader.read()) != -1 && guard++ < 50) {
+                        out.append((char) next);
+                    }
+                    return units(out.toString());
+                });
+            default:
+                return "unknown route";
+        }
+    }
+
+    static Throwable captured(Call call) {
+        try {
+            call.call();
+            return new IllegalStateException("no exception");
+        } catch (Throwable error) {
+            return error;
+        }
+    }
+
+    interface Use {
+        void use(OutputStream stream) throws Exception;
+    }
+
+    /** What `use` does to a stream already closed: the stream `Files.newOutputStream` or `new FileOutputStream` opens. */
+    static String r4os(boolean channel, Use use) throws Exception {
+        Path file = Path.of("u1-r4.bin");
+        try {
+            OutputStream stream = channel ? Files.newOutputStream(file) : new FileOutputStream(file.toFile());
+            stream.write(1);
+            stream.close();
+            String said;
+            try {
+                use.use(stream);
+                said = "ok";
+            } catch (Throwable error) {
+                said = exc(error);
+            }
+            return said + " " + hex(Files.readAllBytes(file));
+        } finally {
+            Files.deleteIfExists(file);
+        }
     }
 }
