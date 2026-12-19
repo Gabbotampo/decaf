@@ -389,6 +389,19 @@ impl GsonStyle {
         }
     }
 
+    /// The strictness `Gson.newJsonWriter(Writer)` gives the writer it opens: the builder's when it
+    /// set one, else `LEGACY_STRICT` (rows `newWriter*` of `fixture_gson_tojson_element`).
+    /// `None` when the builder was given a strictness this model does not know.
+    pub(super) fn factory_strictness(&self) -> Option<super::gson_writer::Strictness> {
+        use super::gson_writer::Strictness;
+        match self.set_strictness {
+            SetStrictness::Unset | SetStrictness::LegacyStrict => Some(Strictness::LegacyStrict),
+            SetStrictness::Lenient => Some(Strictness::Lenient),
+            SetStrictness::Strict => Some(Strictness::Strict),
+            SetStrictness::Unknown => None,
+        }
+    }
+
     /// Whether a `toJson`/`fromJson` on this `Gson` must be a counted unknown.
     pub(crate) fn is_counted(&self) -> bool {
         self.counted

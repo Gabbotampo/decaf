@@ -37176,6 +37176,21 @@ impl<H: Host> Runtime<'_, H> {
                     && args.first().is_some_and(|tree| {
                         *tree == Value::Ref(None) || gson_tree::is_json_element(tree)
                     });
+                // A `Type` argument makes Gson pick the adapter for that type, not for the
+                // value's own class: a tree written as `String` throws `ClassCastException`
+                // where the tree adapter would have written it (the `typed*` rows of
+                // `fixture_gson_tojson_element`). The model does not choose that adapter, so a
+                // typed write of a tree, and every typed write to a `JsonWriter`, stays counted.
+                let typed_write = r.name == "toJson"
+                    && r.descriptor.contains("Ljava/lang/reflect/Type;")
+                    && (r.descriptor.contains("Lcom/google/gson/stream/JsonWriter;")
+                        || args.first().is_some_and(gson_tree::is_json_element));
+                if typed_write {
+                    return self
+                        .host
+                        .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
+                        .map(Some);
+                }
                 if style.is_counted()
                     && !writes_tree
                     && matches!(r.name.as_str(), "toJson" | "toJsonTree" | "fromJson")
@@ -37227,11 +37242,27 @@ impl<H: Host> Runtime<'_, H> {
                                 .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
                                 .map(Some);
                         };
+                        // Gson 2.14.0 hands the writer it opens the `Gson`'s own formatting,
+                        // `htmlSafe`, `serializeNulls` and strictness (`LEGACY_STRICT` when the
+                        // builder set none), and first writes the `generateNonExecutableJson`
+                        // prefix to the `Writer`, before the writer exists (rows `newWriter*` and
+                        // `nonExecFactory*` of `fixture_gson_tojson_element`). A strictness the
+                        // model does not know stays counted.
+                        let gson_style = self.gson_style_of(receiver);
+                        let Some(strictness) = gson_style.factory_strictness() else {
+                            return self
+                                .host
+                                .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
+                                .map(Some);
+                        };
+                        if let Some(prefix) = gson_model::non_executable_prefix(&gson_style) {
+                            self.gson_write_target(&target, prefix)?;
+                        }
                         let writer = self.new_object("com/google/gson/stream/JsonWriter");
                         if let Some(marker) = expect_ref(&writer) {
                             let mut state = gson_writer::State::new(target.to_owned());
-                            let gson_style = self.gson_style_of(receiver).tree_style();
-                            state.apply_tree_style(&gson_style);
+                            state.apply_tree_style(&gson_style.tree_style());
+                            state.set_strictness_kind(strictness);
                             self.gson_writers.insert(marker.to_owned(), state);
                         }
                         Ok(Some(writer))
@@ -37256,11 +37287,11 @@ impl<H: Host> Runtime<'_, H> {
                                 .map(Some),
                         }
                     }
-                    (name, descriptor)
-                        if name == "toJson"
-                            && descriptor.ends_with(")V")
-                            && descriptor.contains("JsonWriter") =>
-                    {
+                    // Only the tree form: the typed forms were counted above.
+                    (
+                        "toJson",
+                        "(Lcom/google/gson/JsonElement;Lcom/google/gson/stream/JsonWriter;)V",
+                    ) => {
                         let Some(writer) = args.last().and_then(Self::gson_json_writer_marker)
                         else {
                             return self

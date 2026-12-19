@@ -37,6 +37,11 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 ///   runs STRICT or LEGACY_STRICT (the `Gson`'s, or the writer's own STRICT), and Java throws
 ///   `IllegalArgumentException` for the number. The runtime does not model the throw (Java also
 ///   leaves what it wrote before it in the writer), so it counts the call.
+/// - `nanTree*` rows whose call is not LENIENT, and `reviewStrictFactoryNaN`: the same, for a writer
+///   `Gson.newJsonWriter` opened.
+/// - `typed*`: a `Type` argument selects the adapter (`String.class` throws
+///   `ClassCastException` for a tree, `JsonElement.class` writes it); the runtime does not choose
+///   that adapter, so it counts the call.
 const COUNTED: &[&str] = &[
     "nanDefault",
     "infinityInArray",
@@ -44,6 +49,27 @@ const COUNTED: &[&str] = &[
     "jsonWriterStrictGsonNaN",
     "jsonWriterLegacyGsonNaN",
     "jsonWriterStrictWriterNaN",
+    "nanTreeStrictPlain",
+    "nanTreeUnsetStrictAdapter",
+    "nanTreeLenientStrictAdapter",
+    "nanTreeStrictStrictAdapter",
+    "reviewStrictFactoryNaN",
+    "typedNaNString",
+    "typedNaNElement",
+    "typedNaNPrimitive",
+    "typedNaNObject",
+    "typedNumberString",
+    "typedNumberElement",
+    "typedConfigElement",
+    "typedConfigObject",
+    "typedConfigString",
+    "typedFactoryWriter",
+    "typedAppendableNumberString",
+    "typedAppendableConfigElement",
+    "typedAppendableConfigString",
+    "typedStringNumberString",
+    "typedStringConfigElement",
+    "typedStringConfigString",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -272,6 +298,11 @@ public final class Gson {
     public String toJson(JsonElement jsonElement) { return null; }
     public void toJson(JsonElement jsonElement, Appendable writer) {}
     public void toJson(JsonElement jsonElement, JsonWriter writer) {}
+    public void toJson(Object src, java.lang.reflect.Type typeOfSrc, JsonWriter writer) {}
+    public void toJson(Object src, java.lang.reflect.Type typeOfSrc, Appendable writer) {}
+    public String toJson(Object src, java.lang.reflect.Type typeOfSrc) { return null; }
+    public JsonWriter newJsonWriter(java.io.Writer writer) throws java.io.IOException { return null; }
+    public GsonBuilder newBuilder() { return null; }
 }
 "#,
     ),
@@ -336,7 +367,7 @@ fn escaped(text: &str) -> String {
 fn every_probe_row_is_java_25_text_or_counted() {
     let fixture = fixture();
     let rows = oracle();
-    assert!(rows.len() >= 50, "the oracle lost rows: {}", rows.len());
+    assert!(rows.len() >= 151, "the oracle lost rows: {}", rows.len());
     let mut failures = Vec::new();
     for (label, expected) in &rows {
         let mut host = fixture.jar.seed_host(StdHost::new());
@@ -386,6 +417,16 @@ fn every_probe_row_is_java_25_text_or_counted() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The call a counted row must count: a typed write (a `Type` argument selects the adapter, which
+/// the runtime does not model), or the plain tree write.
+fn counted_call_prefix(label: &str) -> &'static str {
+    if label.starts_with("typed") {
+        "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
+    } else {
+        "com/google/gson/Gson#toJson("
+    }
+}
+
 /// The counted rows count exactly the call that Java answers, and the neutral
 /// answer is never one of the oracle's texts.
 #[test]
@@ -402,11 +443,10 @@ fn counted_rows_name_the_gson_call() {
             &mut host,
         );
         let unknown = host.unknown_host_calls();
+        let prefix = counted_call_prefix(label);
         assert!(
-            unknown
-                .iter()
-                .all(|(call, _)| call.starts_with("com/google/gson/Gson#toJson(")),
-            "{label}: {unknown:?}"
+            !unknown.is_empty() && unknown.iter().all(|(call, _)| call.starts_with(prefix)),
+            "{label}: expected only {prefix}, got {unknown:?}"
         );
     }
 }

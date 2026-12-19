@@ -707,6 +707,558 @@ public final class Probe {
     return new Gson().toJson(a);
   }
 
+
+  /* ---------------- JsonWriters Gson.newJsonWriter opens, and the typed overloads ---------------- */
+
+  static String thrown(Exception e) {
+    return e.getClass().getName() + ": " + e.getMessage();
+  }
+
+  static String describeFactory(Gson g) throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = g.newJsonWriter(w);
+    jw.flush();
+    return jw.getStrictness().name() + "," + jw.isHtmlSafe() + "," + jw.getSerializeNulls() + "|" + w.toString();
+  }
+
+  static String nanDirect(Gson g) throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = g.newJsonWriter(w);
+    try {
+      jw.value(Double.NaN);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (IllegalArgumentException e) {
+      return thrown(e);
+    }
+  }
+
+  static String directTwoRoots(Gson g) throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = g.newJsonWriter(w);
+    jw.value(1);
+    String second;
+    try {
+      jw.value(2);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = e.getMessage();
+    }
+    jw.flush();
+    return w.toString() + "|" + second + "|" + jw.getStrictness().name();
+  }
+
+  /** Two roots written by a second Gson into a writer the first one opened. */
+  static String twoRoots(GsonBuilder creating, GsonBuilder writing) throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = creating.create().newJsonWriter(w);
+    Gson g = writing.create();
+    g.toJson(new JsonPrimitive(1), jw);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), jw);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = e.getMessage();
+    }
+    jw.flush();
+    return w.toString() + "|" + second + "|" + jw.getStrictness().name();
+  }
+
+  /** A non-finite number written by a second Gson into a writer the first one opened. */
+  static String nanTree(GsonBuilder creating, GsonBuilder writing) throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = creating.create().newJsonWriter(w);
+    Gson g = writing.create();
+    try {
+      g.toJson(new JsonPrimitive(Double.NaN), jw);
+      jw.flush();
+      return "wrote " + w.toString() + "|" + jw.getStrictness().name();
+    } catch (IllegalArgumentException e) {
+      return thrown(e) + "|" + w.toString() + "|" + jw.getStrictness().name();
+    }
+  }
+
+  static String factoryTree(GsonBuilder creating, GsonBuilder writing, String before) throws IOException {
+    StringWriter w = new StringWriter();
+    w.write(before);
+    JsonWriter jw = creating.create().newJsonWriter(w);
+    writing.create().toJson(config(), jw);
+    jw.flush();
+    return w.toString();
+  }
+
+  public static String newWriterNone() throws IOException {
+    return describeFactory(new GsonBuilder().create());
+  }
+
+  public static String newWriterNewGson() throws IOException {
+    return describeFactory(new Gson());
+  }
+
+  public static String newWriterLenient() throws IOException {
+    return describeFactory(new GsonBuilder().setStrictness(Strictness.LENIENT).create());
+  }
+
+  public static String newWriterStrict() throws IOException {
+    return describeFactory(new GsonBuilder().setStrictness(Strictness.STRICT).create());
+  }
+
+  public static String newWriterLegacyStrict() throws IOException {
+    return describeFactory(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT).create());
+  }
+
+  public static String newWriterSetLenient() throws IOException {
+    return describeFactory(new GsonBuilder().setLenient().create());
+  }
+
+  public static String newWriterStrictThenLenient() throws IOException {
+    return describeFactory(new GsonBuilder().setStrictness(Strictness.STRICT).setLenient().create());
+  }
+
+  public static String newWriterLenientThenStrict() throws IOException {
+    return describeFactory(new GsonBuilder().setLenient().setStrictness(Strictness.STRICT).create());
+  }
+
+  public static String newWriterNewBuilderStrict() throws IOException {
+    return describeFactory(new GsonBuilder().setStrictness(Strictness.STRICT).create().newBuilder().create());
+  }
+
+  public static String newWriterHtmlOff() throws IOException {
+    return describeFactory(new GsonBuilder().disableHtmlEscaping().create());
+  }
+
+  public static String newWriterNullsOn() throws IOException {
+    return describeFactory(new GsonBuilder().serializeNulls().create());
+  }
+
+  public static String newWriterLenientHtmlOffNulls() throws IOException {
+    return describeFactory(new GsonBuilder().setStrictness(Strictness.LENIENT).disableHtmlEscaping().serializeNulls().create());
+  }
+
+  public static String newWriterNonExec() throws IOException {
+    return describeFactory(new GsonBuilder().generateNonExecutableJson().create());
+  }
+
+  public static String newWriterNonExecStrict() throws IOException {
+    return describeFactory(new GsonBuilder().generateNonExecutableJson().setStrictness(Strictness.STRICT).create());
+  }
+
+  public static String newWriterNanLenient() throws IOException {
+    return nanDirect(new GsonBuilder().setStrictness(Strictness.LENIENT).create());
+  }
+
+  public static String newWriterNanDefault() throws IOException {
+    return nanDirect(new GsonBuilder().create());
+  }
+
+  public static String newWriterNanStrict() throws IOException {
+    return nanDirect(new GsonBuilder().setStrictness(Strictness.STRICT).create());
+  }
+
+  public static String newWriterNanLegacy() throws IOException {
+    return nanDirect(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT).create());
+  }
+
+  public static String newWriterNanSetLenient() throws IOException {
+    return nanDirect(new GsonBuilder().setLenient().create());
+  }
+
+  public static String newWriterDirectTwoRootsLenient() throws IOException {
+    return directTwoRoots(new GsonBuilder().setStrictness(Strictness.LENIENT).create());
+  }
+
+  public static String newWriterDirectTwoRootsStrict() throws IOException {
+    return directTwoRoots(new GsonBuilder().setStrictness(Strictness.STRICT).create());
+  }
+
+  public static String newWriterDirectTwoRootsDefault() throws IOException {
+    return directTwoRoots(new GsonBuilder().create());
+  }
+
+  public static String twoRootsUnsetPlain() throws IOException {
+    return twoRoots(new GsonBuilder(), new GsonBuilder());
+  }
+
+  public static String twoRootsUnsetAdapter() throws IOException {
+    return twoRoots(new GsonBuilder(), withAdapter());
+  }
+
+  public static String twoRootsLenientPlain() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.LENIENT), new GsonBuilder());
+  }
+
+  public static String twoRootsLenientAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.LENIENT), withAdapter());
+  }
+
+  public static String twoRootsStrictPlain() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.STRICT), new GsonBuilder());
+  }
+
+  public static String twoRootsStrictAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.STRICT), withAdapter());
+  }
+
+  public static String twoRootsLegacyPlain() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT), new GsonBuilder());
+  }
+
+  public static String twoRootsLegacyAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT), withAdapter());
+  }
+
+  public static String twoRootsSetLenientPlain() throws IOException {
+    return twoRoots(new GsonBuilder().setLenient(), new GsonBuilder());
+  }
+
+  public static String twoRootsSetLenientAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setLenient(), withAdapter());
+  }
+
+  public static String twoRootsUnsetStrictAdapter() throws IOException {
+    return twoRoots(new GsonBuilder(), withAdapter().setStrictness(Strictness.STRICT));
+  }
+
+  public static String twoRootsUnsetLenientAdapter() throws IOException {
+    return twoRoots(new GsonBuilder(), withAdapter().setStrictness(Strictness.LENIENT));
+  }
+
+  public static String twoRootsLenientStrictAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.LENIENT), withAdapter().setStrictness(Strictness.STRICT));
+  }
+
+  public static String twoRootsLenientLenientAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.LENIENT), withAdapter().setStrictness(Strictness.LENIENT));
+  }
+
+  public static String twoRootsStrictStrictAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.STRICT), withAdapter().setStrictness(Strictness.STRICT));
+  }
+
+  public static String twoRootsStrictLenientAdapter() throws IOException {
+    return twoRoots(new GsonBuilder().setStrictness(Strictness.STRICT), withAdapter().setStrictness(Strictness.LENIENT));
+  }
+
+  public static String nanTreeUnsetPlain() throws IOException {
+    return nanTree(new GsonBuilder(), new GsonBuilder());
+  }
+
+  public static String nanTreeLenientPlain() throws IOException {
+    return nanTree(new GsonBuilder().setStrictness(Strictness.LENIENT), new GsonBuilder());
+  }
+
+  public static String nanTreeStrictPlain() throws IOException {
+    return nanTree(new GsonBuilder().setStrictness(Strictness.STRICT), new GsonBuilder());
+  }
+
+  public static String nanTreeLegacyPlain() throws IOException {
+    return nanTree(new GsonBuilder().setStrictness(Strictness.LEGACY_STRICT), new GsonBuilder());
+  }
+
+  public static String nanTreeSetLenientPlain() throws IOException {
+    return nanTree(new GsonBuilder().setLenient(), new GsonBuilder());
+  }
+
+  public static String nanTreeUnsetStrictAdapter() throws IOException {
+    return nanTree(new GsonBuilder(), withAdapter().setStrictness(Strictness.STRICT));
+  }
+
+  public static String nanTreeUnsetLenientAdapter() throws IOException {
+    return nanTree(new GsonBuilder(), withAdapter().setStrictness(Strictness.LENIENT));
+  }
+
+  public static String nanTreeLenientStrictAdapter() throws IOException {
+    return nanTree(new GsonBuilder().setStrictness(Strictness.LENIENT), withAdapter().setStrictness(Strictness.STRICT));
+  }
+
+  public static String nanTreeLenientLenientAdapter() throws IOException {
+    return nanTree(new GsonBuilder().setStrictness(Strictness.LENIENT), withAdapter().setStrictness(Strictness.LENIENT));
+  }
+
+  public static String nanTreeStrictStrictAdapter() throws IOException {
+    return nanTree(new GsonBuilder().setStrictness(Strictness.STRICT), withAdapter().setStrictness(Strictness.STRICT));
+  }
+
+  public static String nanTreeStrictLenientAdapter() throws IOException {
+    return nanTree(new GsonBuilder().setStrictness(Strictness.STRICT), withAdapter().setStrictness(Strictness.LENIENT));
+  }
+
+  public static String reviewStrictFactoryTwoRoots() throws IOException {
+    StringWriter sw = new StringWriter();
+    JsonWriter j = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(sw);
+    Gson g = withAdapter().create();
+    g.toJson(new JsonPrimitive(1), j);
+    String second;
+    try {
+      g.toJson(new JsonPrimitive(2), j);
+      second = "no error";
+    } catch (IllegalStateException e) {
+      second = e.getMessage();
+    }
+    return sw.toString() + "|" + second + "|" + j.getStrictness().name();
+  }
+
+  public static String reviewStrictFactoryNaN() throws IOException {
+    StringWriter sw = new StringWriter();
+    JsonWriter j = new GsonBuilder().setStrictness(Strictness.STRICT).create().newJsonWriter(sw);
+    Gson g = withAdapter().create();
+    try {
+      g.toJson(new JsonPrimitive(Double.NaN), j);
+      return "wrote " + sw.toString();
+    } catch (IllegalArgumentException e) {
+      return thrown(e) + "|" + sw.toString() + "|" + j.getStrictness().name();
+    }
+  }
+
+  public static String nonExecFactoryTree() throws IOException {
+    return factoryTree(new GsonBuilder().generateNonExecutableJson(), new GsonBuilder(), "");
+  }
+
+  public static String nonExecFactoryTreePretty() throws IOException {
+    return factoryTree(new GsonBuilder().generateNonExecutableJson().setPrettyPrinting(), new GsonBuilder(), "");
+  }
+
+  public static String nonExecFactoryTreeAdapter() throws IOException {
+    return factoryTree(new GsonBuilder().generateNonExecutableJson(), withAdapter(), "");
+  }
+
+  public static String nonExecFactoryTreePrettyAdapter() throws IOException {
+    return factoryTree(new GsonBuilder().generateNonExecutableJson().setPrettyPrinting(), withAdapter(), "");
+  }
+
+  public static String nonExecFactoryTreePrefilled() throws IOException {
+    return factoryTree(new GsonBuilder().generateNonExecutableJson(), new GsonBuilder(), "x");
+  }
+
+  public static String nonExecFactoryTreeWrittenByNonExec() throws IOException {
+    return factoryTree(new GsonBuilder().generateNonExecutableJson(), new GsonBuilder().generateNonExecutableJson(), "");
+  }
+
+  public static String nonExecFactoryTreeWriterOnly() throws IOException {
+    return factoryTree(new GsonBuilder(), new GsonBuilder().generateNonExecutableJson(), "");
+  }
+
+  public static String nonExecFactoryEmpty() throws IOException {
+    StringWriter w = new StringWriter();
+    new GsonBuilder().generateNonExecutableJson().create().newJsonWriter(w);
+    return w.toString();
+  }
+
+  public static String nonExecFactoryManual() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().generateNonExecutableJson().setPrettyPrinting().create().newJsonWriter(w);
+    jw.beginObject();
+    jw.name("<a>");
+    jw.value(1);
+    jw.name("b");
+    jw.beginArray();
+    jw.value("x");
+    jw.nullValue();
+    jw.endArray();
+    jw.endObject();
+    jw.flush();
+    return w.toString();
+  }
+
+  public static String nonExecFactoryTwice() throws IOException {
+    StringWriter w = new StringWriter();
+    Gson g = new GsonBuilder().generateNonExecutableJson().create();
+    g.newJsonWriter(w);
+    g.newJsonWriter(w);
+    return w.toString();
+  }
+
+  public static String prettyFactoryTree() throws IOException {
+    return factoryTree(new GsonBuilder().setPrettyPrinting().serializeNulls().disableHtmlEscaping(), new GsonBuilder(), "");
+  }
+
+  public static String prettyFactoryTreeAdapter() throws IOException {
+    return factoryTree(new GsonBuilder().setPrettyPrinting(), withAdapter(), "");
+  }
+
+  public static String nullStrictnessFactory() throws IOException {
+    try {
+      new GsonBuilder().setStrictness(null).create().newJsonWriter(new StringWriter());
+      return "no error";
+    } catch (NullPointerException e) {
+      return "NullPointerException";
+    }
+  }
+
+  public static String typedNaNString() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(new JsonPrimitive(Double.NaN), String.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedNaNElement() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(new JsonPrimitive(Double.NaN), JsonElement.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedNaNPrimitive() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(new JsonPrimitive(Double.NaN), JsonPrimitive.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedNaNObject() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(new JsonPrimitive(Double.NaN), Object.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedNumberString() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(new JsonPrimitive(1), String.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedNumberElement() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(new JsonPrimitive(1), JsonElement.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedConfigElement() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(config(), JsonElement.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedConfigObject() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(config(), JsonObject.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedConfigString() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    try {
+      new Gson().toJson(config(), String.class, jw);
+      jw.flush();
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedFactoryWriter() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new GsonBuilder().setStrictness(Strictness.LENIENT).create().newJsonWriter(w);
+    try {
+      new Gson().toJson(new JsonPrimitive(Double.NaN), String.class, jw);
+      return "wrote " + w.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + w.toString();
+    }
+  }
+
+  public static String typedAppendableNumberString() throws IOException {
+    StringBuilder sb = new StringBuilder("<<");
+    try {
+      new Gson().toJson(new JsonPrimitive(1), String.class, sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + sb.toString();
+    }
+  }
+
+  public static String typedAppendableConfigElement() throws IOException {
+    StringBuilder sb = new StringBuilder("<<");
+    try {
+      new Gson().toJson(config(), JsonElement.class, sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + sb.toString();
+    }
+  }
+
+  public static String typedAppendableConfigString() throws IOException {
+    StringBuilder sb = new StringBuilder("<<");
+    try {
+      new Gson().toJson(config(), String.class, sb);
+      return "wrote " + sb.toString();
+    } catch (Exception e) {
+      return e.getClass().getName() + "|" + sb.toString();
+    }
+  }
+
+  public static String typedStringNumberString() throws IOException {
+    try {
+      return "wrote " + new Gson().toJson(new JsonPrimitive(1), String.class);
+    } catch (Exception e) {
+      return e.getClass().getName();
+    }
+  }
+
+  public static String typedStringConfigElement() throws IOException {
+    try {
+      return "wrote " + new Gson().toJson(config(), JsonElement.class);
+    } catch (Exception e) {
+      return e.getClass().getName();
+    }
+  }
+
+  public static String typedStringConfigString() throws IOException {
+    try {
+      return "wrote " + new Gson().toJson(config(), String.class);
+    } catch (Exception e) {
+      return e.getClass().getName();
+    }
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -796,6 +1348,86 @@ public final class Probe {
     row(b, "roundTrip", Probe::roundTrip);
     row(b, "nanDefault", Probe::nanDefault);
     row(b, "infinityInArray", Probe::infinityInArray);
+    row(b, "newWriterNone", Probe::newWriterNone);
+    row(b, "newWriterNewGson", Probe::newWriterNewGson);
+    row(b, "newWriterLenient", Probe::newWriterLenient);
+    row(b, "newWriterStrict", Probe::newWriterStrict);
+    row(b, "newWriterLegacyStrict", Probe::newWriterLegacyStrict);
+    row(b, "newWriterSetLenient", Probe::newWriterSetLenient);
+    row(b, "newWriterStrictThenLenient", Probe::newWriterStrictThenLenient);
+    row(b, "newWriterLenientThenStrict", Probe::newWriterLenientThenStrict);
+    row(b, "newWriterNewBuilderStrict", Probe::newWriterNewBuilderStrict);
+    row(b, "newWriterHtmlOff", Probe::newWriterHtmlOff);
+    row(b, "newWriterNullsOn", Probe::newWriterNullsOn);
+    row(b, "newWriterLenientHtmlOffNulls", Probe::newWriterLenientHtmlOffNulls);
+    row(b, "newWriterNonExec", Probe::newWriterNonExec);
+    row(b, "newWriterNonExecStrict", Probe::newWriterNonExecStrict);
+    row(b, "newWriterNanLenient", Probe::newWriterNanLenient);
+    row(b, "newWriterNanDefault", Probe::newWriterNanDefault);
+    row(b, "newWriterNanStrict", Probe::newWriterNanStrict);
+    row(b, "newWriterNanLegacy", Probe::newWriterNanLegacy);
+    row(b, "newWriterNanSetLenient", Probe::newWriterNanSetLenient);
+    row(b, "newWriterDirectTwoRootsLenient", Probe::newWriterDirectTwoRootsLenient);
+    row(b, "newWriterDirectTwoRootsStrict", Probe::newWriterDirectTwoRootsStrict);
+    row(b, "newWriterDirectTwoRootsDefault", Probe::newWriterDirectTwoRootsDefault);
+    row(b, "twoRootsUnsetPlain", Probe::twoRootsUnsetPlain);
+    row(b, "twoRootsUnsetAdapter", Probe::twoRootsUnsetAdapter);
+    row(b, "twoRootsLenientPlain", Probe::twoRootsLenientPlain);
+    row(b, "twoRootsLenientAdapter", Probe::twoRootsLenientAdapter);
+    row(b, "twoRootsStrictPlain", Probe::twoRootsStrictPlain);
+    row(b, "twoRootsStrictAdapter", Probe::twoRootsStrictAdapter);
+    row(b, "twoRootsLegacyPlain", Probe::twoRootsLegacyPlain);
+    row(b, "twoRootsLegacyAdapter", Probe::twoRootsLegacyAdapter);
+    row(b, "twoRootsSetLenientPlain", Probe::twoRootsSetLenientPlain);
+    row(b, "twoRootsSetLenientAdapter", Probe::twoRootsSetLenientAdapter);
+    row(b, "twoRootsUnsetStrictAdapter", Probe::twoRootsUnsetStrictAdapter);
+    row(b, "twoRootsUnsetLenientAdapter", Probe::twoRootsUnsetLenientAdapter);
+    row(b, "twoRootsLenientStrictAdapter", Probe::twoRootsLenientStrictAdapter);
+    row(b, "twoRootsLenientLenientAdapter", Probe::twoRootsLenientLenientAdapter);
+    row(b, "twoRootsStrictStrictAdapter", Probe::twoRootsStrictStrictAdapter);
+    row(b, "twoRootsStrictLenientAdapter", Probe::twoRootsStrictLenientAdapter);
+    row(b, "nanTreeUnsetPlain", Probe::nanTreeUnsetPlain);
+    row(b, "nanTreeLenientPlain", Probe::nanTreeLenientPlain);
+    row(b, "nanTreeStrictPlain", Probe::nanTreeStrictPlain);
+    row(b, "nanTreeLegacyPlain", Probe::nanTreeLegacyPlain);
+    row(b, "nanTreeSetLenientPlain", Probe::nanTreeSetLenientPlain);
+    row(b, "nanTreeUnsetStrictAdapter", Probe::nanTreeUnsetStrictAdapter);
+    row(b, "nanTreeUnsetLenientAdapter", Probe::nanTreeUnsetLenientAdapter);
+    row(b, "nanTreeLenientStrictAdapter", Probe::nanTreeLenientStrictAdapter);
+    row(b, "nanTreeLenientLenientAdapter", Probe::nanTreeLenientLenientAdapter);
+    row(b, "nanTreeStrictStrictAdapter", Probe::nanTreeStrictStrictAdapter);
+    row(b, "nanTreeStrictLenientAdapter", Probe::nanTreeStrictLenientAdapter);
+    row(b, "reviewStrictFactoryTwoRoots", Probe::reviewStrictFactoryTwoRoots);
+    row(b, "reviewStrictFactoryNaN", Probe::reviewStrictFactoryNaN);
+    row(b, "nonExecFactoryTree", Probe::nonExecFactoryTree);
+    row(b, "nonExecFactoryTreePretty", Probe::nonExecFactoryTreePretty);
+    row(b, "nonExecFactoryTreeAdapter", Probe::nonExecFactoryTreeAdapter);
+    row(b, "nonExecFactoryTreePrettyAdapter", Probe::nonExecFactoryTreePrettyAdapter);
+    row(b, "nonExecFactoryTreePrefilled", Probe::nonExecFactoryTreePrefilled);
+    row(b, "nonExecFactoryTreeWrittenByNonExec", Probe::nonExecFactoryTreeWrittenByNonExec);
+    row(b, "nonExecFactoryTreeWriterOnly", Probe::nonExecFactoryTreeWriterOnly);
+    row(b, "nonExecFactoryEmpty", Probe::nonExecFactoryEmpty);
+    row(b, "nonExecFactoryManual", Probe::nonExecFactoryManual);
+    row(b, "nonExecFactoryTwice", Probe::nonExecFactoryTwice);
+    row(b, "prettyFactoryTree", Probe::prettyFactoryTree);
+    row(b, "prettyFactoryTreeAdapter", Probe::prettyFactoryTreeAdapter);
+    row(b, "nullStrictnessFactory", Probe::nullStrictnessFactory);
+    row(b, "typedNaNString", Probe::typedNaNString);
+    row(b, "typedNaNElement", Probe::typedNaNElement);
+    row(b, "typedNaNPrimitive", Probe::typedNaNPrimitive);
+    row(b, "typedNaNObject", Probe::typedNaNObject);
+    row(b, "typedNumberString", Probe::typedNumberString);
+    row(b, "typedNumberElement", Probe::typedNumberElement);
+    row(b, "typedConfigElement", Probe::typedConfigElement);
+    row(b, "typedConfigObject", Probe::typedConfigObject);
+    row(b, "typedConfigString", Probe::typedConfigString);
+    row(b, "typedFactoryWriter", Probe::typedFactoryWriter);
+    row(b, "typedAppendableNumberString", Probe::typedAppendableNumberString);
+    row(b, "typedAppendableConfigElement", Probe::typedAppendableConfigElement);
+    row(b, "typedAppendableConfigString", Probe::typedAppendableConfigString);
+    row(b, "typedStringNumberString", Probe::typedStringNumberString);
+    row(b, "typedStringConfigElement", Probe::typedStringConfigElement);
+    row(b, "typedStringConfigString", Probe::typedStringConfigString);
     return b.toString();
   }
 

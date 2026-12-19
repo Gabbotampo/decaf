@@ -24,7 +24,7 @@ $J/java -cp "out:$G" demo.Probe > crates/horizon-native-java/tests/fixtures/gson
 The Rust fixture compiles the same `Probe.java` with `javac --release 21` against signature-only copies of the Gson
 API it calls and ships only `demo/`, so each Gson call reaches the runtime's model. Compiled against the real jar and
 against the copies, `javap -c -p` of `demo.Probe` and its nested classes gives the same `invoke*`, `getstatic`, `new`,
-`ldc` and `checkcast` instructions (1307 lines, identical apart from constant-pool indices).
+`ldc` and `checkcast` instructions (2354 lines, identical apart from constant-pool indices).
 
 ## What the rows show
 
@@ -59,11 +59,35 @@ call is `STRICT` or `LEGACY_STRICT` (`jsonWriterStrictWriterTwo`, `jsonWriterStr
 non-finite number is written only when the call is `LENIENT` (`jsonWriterLenientGsonNaN`,
 `jsonWriterLenientStrictnessInfinity`, `jsonWriterDefaultNaN`).
 
+`Gson.newJsonWriter(Writer)` opens a writer with the Gson's own options, not the options of a fresh `JsonWriter`
+(rows `newWriter*`, the matrix of upstream #746): its strictness is the one the builder set (`setStrictness`,
+`setLenient`; the last call wins: `newWriterStrictThenLenient`, `newWriterLenientThenStrict`; `newBuilder()` keeps it:
+`newWriterNewBuilderStrict`) and `LEGACY_STRICT` when it set none (`newWriterNone`, `newWriterNewGson`), so a
+non-finite number or a second top-level value written straight into it follows that strictness (`newWriterNan*`,
+`newWriterDirectTwoRoots*`). With `generateNonExecutableJson()` the `)]}'` line is written to the `Writer` when the
+writer is opened, before anything else and once per call (`newWriterNonExec`, `nonExecFactoryEmpty`,
+`nonExecFactoryTwice`, `nonExecFactoryTreePrefilled`), and `toJson(JsonElement, JsonWriter)` does not write it again, whatever
+the Gson writing the tree is (`nonExecFactoryTree`, `nonExecFactoryTreeWrittenByNonExec`, `nonExecFactoryTreeWriterOnly`),
+with or without pretty printing (`nonExecFactoryTreePretty`, `nonExecFactoryTreePrettyAdapter`, `nonExecFactoryManual`).
+A tree a second Gson writes into such a writer then runs with that Gson's strictness, or the writer's own when the Gson
+has none and the writer is not `LEGACY_STRICT`: `twoRoots*` (opening strictness unset, `LENIENT`, `STRICT`, `LEGACY_STRICT`,
+`setLenient()`; written by a Gson with and without an adapter, and by a `STRICT` or `LENIENT` one), `nanTree*`,
+`reviewStrictFactoryTwoRoots` (`1`, then `IllegalStateException`, still `STRICT`).
+
+The typed overloads (`toJson(Object, Type, JsonWriter)`, `toJson(Object, Type, Appendable)`, `toJson(Object, Type)`) pick
+the adapter of the declared type, not the tree adapter: `String.class` throws `ClassCastException` for any tree
+(`typedNaNString`, `typedNumberString`, `typedConfigString`, `typedAppendable*String`, `typedStringNumberString`), whereas
+`JsonElement.class`, `JsonPrimitive.class`, `JsonObject.class` and `Object.class` write it (`typedNaNElement`,
+`typedConfigObject`, `typedNaNObject`, ...). The runtime does not choose that adapter, so it counts every typed write of a
+tree and every typed write to a `JsonWriter` (`typed*`).
+
 Rows the runtime keeps counting: `nanDefault` (`NaN`) and `infinityInArray` (`[1,Infinity]`) (a default `Gson` writes
 them, a strict one throws; the runtime does not record the writer's strictness), and `objectWithAdapter`
 (`toJson(Object)` of a tree with an adapter registered: same text as the default, but a different overload), and
 `jsonWriterStrictGsonNaN`, `jsonWriterLegacyGsonNaN`, `jsonWriterStrictWriterNaN` (a non-finite number written with a call that
-is not `LENIENT`: Java throws `IllegalArgumentException`, leaving whatever it had already written in the writer; the runtime counts it).
+is not `LENIENT`: Java throws `IllegalArgumentException`, leaving whatever it had already written in the writer; the runtime counts it),
+and `nanTreeStrictPlain`, `nanTreeUnsetStrictAdapter`, `nanTreeLenientStrictAdapter`, `nanTreeStrictStrictAdapter` and
+`reviewStrictFactoryNaN` (the same, for a writer `newJsonWriter` opened), and every `typed*` row.
 `objectToNumber`, `numberToNumber` and `everythingAtOnce` hand the builder a `ToNumberPolicy` constant the runtime
 does not model, so `setObjectToNumberStrategy`/`setNumberToNumberStrategy` is counted and the row stops there (their
 Java text above stays the oracle's; the runtime gives none).

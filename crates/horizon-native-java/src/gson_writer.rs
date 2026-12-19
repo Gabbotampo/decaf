@@ -91,6 +91,14 @@ impl State {
         }
         previous
     }
+    /// The strictness a writer is opened with (`Gson.newJsonWriter` gives it the `Gson`'s).
+    pub(crate) fn set_strictness_kind(&mut self, strictness: Strictness) {
+        self.set_strictness_name(match strictness {
+            Strictness::LegacyStrict => "LEGACY_STRICT",
+            Strictness::Strict => "STRICT",
+            Strictness::Lenient => "LENIENT",
+        });
+    }
     pub(crate) fn base_depth(&self) -> usize {
         self.stack.len().saturating_sub(1)
     }
