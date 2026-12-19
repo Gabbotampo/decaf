@@ -35795,9 +35795,19 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 };
                 // The writer encodes through the encoder it is given, in the encoder's charset
-                // and state; the model writes the charsets a `Charset` names: counted.
+                // and state; the model writes the charsets a `Charset` names: counted here, at
+                // the constructor, so a `BufferedWriter` or `PrintWriter` over this writer (which
+                // opens a sink of its own over a writer that has none) stays counted. A `null`
+                // stream is `Writer(lock)`'s NPE, before the encoder is looked at.
                 if args.get(1).is_some_and(charset_coder::is_encoder) {
-                    return Ok(None);
+                    if matches!(args.first(), Some(Value::Ref(None))) {
+                        return Err(NativeError::UncaughtException {
+                            class: "java/lang/NullPointerException".into(),
+                            message: None,
+                            frame: None,
+                        });
+                    }
+                    return self.host.unknown_operand_call(r).map(Some);
                 }
                 if !args
                     .first()
@@ -35917,12 +35927,16 @@ impl<H: Host> Runtime<'_, H> {
                 // The reader decodes UTF-8 only, over a decoder that is new: a decoder of another
                 // charset, one whose state cannot be read or is not `RESET`, or one another reader
                 // already took, is left to the host, which counts it (`charset_coder.rs`).
-                // Named departure: the reader ignores the decoder's actions and replacement. It
-                // decodes invalid UTF-8 with replacement characters, where the JDK's read throws
+                // The reader does not follow the decoder's actions and replacement: over text that
+                // holds a U+FFFD (invalid UTF-8 became one) it is counted, as the JDK's read throws
                 // `MalformedInputException` for a `REPORT` decoder (the default), drops the bytes
-                // for `IGNORE` and puts `replaceWith`'s text in their place. The files the model
-                // writes, and the jar resources a config ships, are valid UTF-8, where all of
-                // them agree.
+                // for `IGNORE` and puts `replaceWith`'s text in their place.
+                // A `null` stream is `Reader(lock)`'s NPE, before the decoder is looked at.
+                if args.get(1).is_some_and(charset_coder::is_decoder)
+                    && matches!(args.first(), Some(Value::Ref(None)))
+                {
+                    return null_reader_operand(args);
+                }
                 if args
                     .get(1)
                     .is_some_and(|decoder| charset_coder::reader_refuses_decoder(self, decoder))
@@ -35945,7 +35959,15 @@ impl<H: Host> Runtime<'_, H> {
                     // stream (#257's review); any other operand is not ours.
                     None => return null_reader_operand(args),
                 };
-                if let Some(decoder) = args.get(1) {
+                if let Some(decoder) = args.get(1).filter(|value| charset_coder::is_decoder(value))
+                {
+                    // The text was made from bytes with replacement characters for the ones that
+                    // are not UTF-8, so a U+FFFD may stand for bytes the decoder would report,
+                    // drop or replace by its own text, or for a real U+FFFD. Text without one is
+                    // valid UTF-8, where every action agrees.
+                    if text.contains('\u{fffd}') {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                     charset_coder::claim_decoder_for_reader(self, decoder);
                 }
                 self.string_readers.insert(marker, text);
@@ -35967,6 +35989,9 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 if let Some(length) = self.io_reader_errors.remove(reader) {
                     self.io_reader_errors.insert(marker.clone(), length);
+                }
+                if self.reader_positions_unknown.remove(reader) {
+                    self.reader_positions_unknown.insert(marker.clone());
                 }
                 self.string_readers.insert(marker, text);
                 Ok(Some(Value::Void))
@@ -36623,6 +36648,11 @@ impl<H: Host> Runtime<'_, H> {
                             let mut remaining = text.encode_utf16().collect::<Vec<_>>();
                             remaining.drain(..consumed.min(remaining.len()));
                             *text = String::from_utf16_lossy(&remaining);
+                            // The JDK's next unit is the pair's low surrogate, which a `String`
+                            // cannot hold: the reader's position is unknown from here, counted.
+                            if consumed == 2 {
+                                self.reader_positions_unknown.insert(marker.clone());
+                            }
                             Value::Int(first as i32)
                         }
                         _ => Value::Int(-1),

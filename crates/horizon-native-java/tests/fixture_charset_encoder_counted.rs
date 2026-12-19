@@ -118,6 +118,61 @@ public class Probe {
     Reader r = new InputStreamReader(Probe.class.getResourceAsStream("/settings.toml"), d);
     return d.reset().maxCharsPerByte();
   }
+  // The writer over an encoder the model cannot stand for is counted where it is built, so a
+  // wrapper that opens a sink of its own over it stays counted. JDK 25 writes byte 33 for US-ASCII
+  // "\u00E9" with REPLACE and replaceWith({33}) (size 1) through a BufferedWriter and a PrintWriter.
+  private static CharsetEncoder replacing() {
+    return StandardCharsets.US_ASCII.newEncoder().onUnmappableCharacter(CodingErrorAction.REPLACE).replaceWith(new byte[] {33});
+  }
+  public static Object writer_encoder_in_buffered_writer() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try (Writer w = new BufferedWriter(new OutputStreamWriter(out, replacing()))) { w.write("\u00E9"); }
+    return out.size();
+  }
+  public static Object writer_encoder_in_print_writer() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    PrintWriter w = new PrintWriter(new OutputStreamWriter(out, replacing()));
+    w.print("\u00E9");
+    w.flush();
+    return out.size();
+  }
+  // A reader over bytes that are not UTF-8 is counted, whatever the decoder's actions. JDK 25 reads
+  // [-1, 65] as 33 then 65 for REPLACE with replaceWith("!"), as 65 then -1 for IGNORE, as 65533
+  // then 65 for REPLACE, and throws MalformedInputException("Input length = 1") for REPORT.
+  private static CharsetDecoder decoderOf(int kind) {
+    CharsetDecoder d = StandardCharsets.UTF_8.newDecoder();
+    if (kind == 0) return d.onMalformedInput(CodingErrorAction.REPLACE).replaceWith("!");
+    if (kind == 1) return d.onMalformedInput(CodingErrorAction.IGNORE);
+    return d;
+  }
+  private static int firstOfFile(CharsetDecoder d, byte[] bytes) throws Exception {
+    Path p = Paths.get("test.bin");
+    Files.write(p, bytes);
+    return new InputStreamReader(new FileInputStream(p.toFile()), d).read();
+  }
+  public static Object reader_malformed_replace() throws Exception { return firstOfFile(decoderOf(0), new byte[] {-1, 65}); }
+  public static Object reader_malformed_ignore() throws Exception { return firstOfFile(decoderOf(1), new byte[] {-1, 65}); }
+  public static Object reader_malformed_report() throws Exception { return firstOfFile(decoderOf(2), new byte[] {-1, 65}); }
+  public static Object reader_malformed_resource() throws Exception {
+    return first(Probe.class.getResourceAsStream("/binary.dat"), decoderOf(0));
+  }
+  // JDK 25 reads U+1F600 then "A" as 55357, 56832 (the low surrogate), 65: the second unit is a
+  // lone surrogate, which a String cannot hold, so the reader's position is unknown from there.
+  private static final byte[] SUPPLEMENTARY = {(byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80, 65};
+  public static Object reader_supplementary_second_unit() throws Exception {
+    Path p = Paths.get("test.bin");
+    Files.write(p, SUPPLEMENTARY);
+    Reader r = new InputStreamReader(new FileInputStream(p.toFile()), StandardCharsets.UTF_8.newDecoder());
+    r.read();
+    return r.read();
+  }
+  public static Object reader_supplementary_second_unit_buffered() throws Exception {
+    Path p = Paths.get("test.bin");
+    Files.write(p, SUPPLEMENTARY);
+    Reader r = new InputStreamReader(new FileInputStream(p.toFile()), StandardCharsets.UTF_8.newDecoder());
+    r.read();
+    return new BufferedReader(r).read();
+  }
   public static Object unrelated_charset_decoder_in_reader() throws Exception {
     return new InputStreamReader(Probe.class.getResourceAsStream("/settings.toml"), StandardCharsets.UTF_16.newDecoder()).read();
   }
@@ -129,7 +184,10 @@ fn run(name: &str) -> (Result<Value, String>, Vec<String>) {
     let fixture = javac_fixture::Fixture::build_with_lib(
         "charset_encoder_counted",
         &[("demo/Probe.java", PROBE)],
-        &[("settings.toml", b"answer = 42\n")],
+        &[
+            ("settings.toml", &b"answer = 42\n"[..]),
+            ("binary.dat", &[0xffu8, 65][..]),
+        ],
     );
     let mut host = fixture.jar.seed_host(StdHost::new());
     let answer = fixture
@@ -265,6 +323,35 @@ fn what_the_models_do_not_cover_is_counted() {
         (
             "reader_decoder_reset_after_reader",
             "java/nio/charset/CharsetDecoder#reset()Ljava/nio/charset/CharsetDecoder;",
+        ),
+        (
+            "writer_encoder_in_buffered_writer",
+            "java/io/OutputStreamWriter#<init>(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V",
+        ),
+        (
+            "writer_encoder_in_print_writer",
+            "java/io/OutputStreamWriter#<init>(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V",
+        ),
+        (
+            "reader_malformed_replace",
+            "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V",
+        ),
+        (
+            "reader_malformed_ignore",
+            "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V",
+        ),
+        (
+            "reader_malformed_report",
+            "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V",
+        ),
+        (
+            "reader_malformed_resource",
+            "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V",
+        ),
+        ("reader_supplementary_second_unit", "java/io/Reader#read()I"),
+        (
+            "reader_supplementary_second_unit_buffered",
+            "java/io/BufferedReader#read()I",
         ),
         (
             // The reader decodes UTF-8 only: a UTF-16 decoder is not read as UTF-8.

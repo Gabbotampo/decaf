@@ -992,6 +992,11 @@ pub(super) fn is_encoder(value: &Value) -> bool {
     matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharsetEncoder)
 }
 
+/// Whether `value` is a `CharsetDecoder`.
+pub(super) fn is_decoder(value: &Value) -> bool {
+    matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharsetDecoder)
+}
+
 /// The types a `newEncoder()` object surely is, whatever its exact class.
 pub(crate) fn encoder_types(_: &str) -> &'static [&'static str] {
     &[ENCODER, "java/lang/Object"]

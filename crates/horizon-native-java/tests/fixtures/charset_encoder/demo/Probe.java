@@ -673,6 +673,41 @@ public final class Probe {
         return readerOver(decoder);
     }
 
+    /** `new InputStreamReader(null, decoder)`: the exception, whatever the decoder. */
+    private static String nullReader(CharsetDecoder decoder) {
+        try {
+            new java.io.InputStreamReader((java.io.InputStream) null, decoder);
+            return "built";
+        } catch (Throwable t) {
+            return "EXC " + t.getClass().getName() + ": " + t.getMessage();
+        }
+    }
+
+    /** `new OutputStreamWriter(null, encoder)`: the exception, whatever the encoder. */
+    private static String nullWriter(CharsetEncoder encoder) {
+        try {
+            new java.io.OutputStreamWriter((java.io.OutputStream) null, encoder);
+            return "built";
+        } catch (Throwable t) {
+            return "EXC " + t.getClass().getName() + ": " + t.getMessage();
+        }
+    }
+
+    /** The first unit a decoder reader reads from U+1F600 then "A": the high surrogate. */
+    private static String firstUnitOfSupplementary() {
+        try {
+            java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-supplementary.bin");
+            java.nio.file.Files.write(path, new byte[] {(byte) 0xF0, (byte) 0x9F, (byte) 0x98, (byte) 0x80, 65});
+            java.io.InputStreamReader reader = new java.io.InputStreamReader(new java.io.FileInputStream(path.toFile()), StandardCharsets.UTF_8.newDecoder());
+            int first = reader.read();
+            reader.close();
+            java.nio.file.Files.delete(path);
+            return Integer.toHexString(first);
+        } catch (Throwable t) {
+            return "EXC " + t.getClass().getName() + ": " + t.getMessage();
+        }
+    }
+
     /** A writer over a Charset, onto a file: the bytes the file holds, or the exception. */
     private static String writerOver(Charset charset, String text) {
         try {
@@ -895,6 +930,11 @@ public final class Probe {
             case 29: return "x.writer.charset.UTF-16=" + writerOver(StandardCharsets.UTF_16, "A");
             case 30: return "x.writer.charset.UTF-16LE=" + writerOver(StandardCharsets.UTF_16LE, "A");
             case 31: return "x.writer.charset.ISO-8859-1=" + writerOver(StandardCharsets.ISO_8859_1, "\u00E9");
+            case 32: return "x.reader.null.stream.utf8.decoder=" + nullReader(StandardCharsets.UTF_8.newDecoder());
+            case 33: return "x.reader.null.stream.utf16.decoder=" + nullReader(StandardCharsets.UTF_16.newDecoder());
+            case 34: return "x.writer.null.stream.utf8.encoder=" + nullWriter(StandardCharsets.UTF_8.newEncoder());
+            case 35: return "x.writer.null.stream.ascii.encoder=" + nullWriter(StandardCharsets.US_ASCII.newEncoder());
+            case 36: return "x.reader.supplementary.first.unit=" + firstUnitOfSupplementary();
             default: return "NOROW";
         }
     }
@@ -902,7 +942,7 @@ public final class Probe {
     /** Every row, one per line, as Java 25 prints it (java25.txt). */
     public static String rows() {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 532; i++) sb.append(line(i)).append('\n');
+        for (int i = 0; i < 537; i++) sb.append(line(i)).append('\n');
         return sb.toString();
     }
 
