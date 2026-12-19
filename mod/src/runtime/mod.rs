@@ -37124,6 +37124,66 @@ impl<H: Host> Runtime<'_, H> {
         Ok(Some(Value::Void))
     }
 
+    /// Whether a typed `Gson.toJson` call (`toJson(Object, Type)`,
+    /// `toJson(Object, Type, Appendable)`, `toJson(Object, Type, JsonWriter)`)
+    /// can be answered by the untyped overload using the value's runtime class.
+    ///
+    /// Counts (returns `false`) when the target is a `JsonWriter`, when `src`
+    /// is a JSON tree or null, when `typeOfSrc` is not a named `Class`, or when
+    /// that class is none of `Object`, `src`'s own runtime class, or one of
+    /// `List`, `Collection`, `Set`, `Map` that `src` is known to implement.
+    fn gson_typed_write_matches_runtime(&self, r: &MethodRef, args: &[Value]) -> bool {
+        if r.descriptor.contains("Lcom/google/gson/stream/JsonWriter;") {
+            return false;
+        }
+        let Some(src) = args.first() else {
+            return false;
+        };
+        if *src == Value::Ref(None) || *src == Value::Void || gson_tree::is_json_element(src) {
+            return false;
+        }
+        let Some(declared) = args.get(1).and_then(host_class::class_name) else {
+            return false;
+        };
+        if declared == "java/lang/Object" {
+            return true;
+        }
+        // A `subList` view's class is the host's record of it; an unknown one counts.
+        let sub_list_class = self.host.sub_list_class(src);
+        let runtime_class = if let Some(class) = &sub_list_class {
+            let Some(class) = class else {
+                return false;
+            };
+            Some(class.clone())
+        } else {
+            class_of_value(src).or_else(|| {
+                expect_ref(src)
+                    .filter(|text| value_class::is_plain_string(text))
+                    .map(|_| "java/lang/String".to_owned())
+            })
+        };
+        let Some(runtime_class) = runtime_class else {
+            return false;
+        };
+        if declared == runtime_class.as_str() {
+            return true;
+        }
+        if !matches!(
+            declared,
+            "java/util/List" | "java/util/Collection" | "java/util/Set" | "java/util/Map"
+        ) {
+            return false;
+        }
+        match src {
+            Value::Host(handle) if sub_list_class.is_none() => {
+                handle.instance_of(declared, self) == Some(true)
+            }
+            _ => {
+                host_ref::ClassHierarchy::is_instance(self, &runtime_class, declared) == Some(true)
+            }
+        }
+    }
+
     fn invoke_gson(
         &mut self,
         r: &MethodRef,
@@ -37181,13 +37241,18 @@ impl<H: Host> Runtime<'_, H> {
                     });
                 // A `Type` argument makes Gson pick the adapter for that type, not for the
                 // value's own class: a tree written as `String` throws `ClassCastException`
-                // where the tree adapter would have written it, and `"abc"` written as
+                // where the tree adapter would have written it, `"abc"` written as
                 // `Integer.class` throws `ClassCastException` instead of writing `"abc"` (the
-                // `typed*` and `attackTyped*` rows of `fixture_gson_tojson_element`). The model
-                // does not choose that adapter, so every typed `toJson` overload stays counted.
+                // `typed*` and `attackTyped*` rows of `fixture_gson_tojson_element`), and a
+                // declared supertype makes Gson write only that type's fields.
+                //
+                // `toJson(List.of(1, 2), List.class, writer)` (how emotecraft saves its
+                // config) must still write `[1,2]`, so typed writes that match the runtime
+                // rule in `gson_typed_write_matches_runtime` pass through to the untyped
+                // arms below; all others stay counted.
                 let typed_write =
                     r.name == "toJson" && r.descriptor.contains("Ljava/lang/reflect/Type;");
-                if typed_write {
+                if typed_write && !self.gson_typed_write_matches_runtime(r, args) {
                     return self
                         .host
                         .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
@@ -37269,10 +37334,10 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         Ok(Some(writer))
                     }
-                    // Gson declares one untyped `toJson` overload per element type
-                    // (`JsonElement` and `Object`; the `Type` variants were counted
-                    // above). They all write the same value, so the descriptor only
-                    // has to promise a `String` answer.
+                    // Gson declares `toJson` overloads returning `String` for
+                    // `JsonElement`, `Object`, and `(Object, Type)` (the typed
+                    // calls that passed the guard above). The value is always
+                    // `args.first()`.
                     (name, descriptor)
                         if name == "toJson" && descriptor.ends_with(")Ljava/lang/String;") =>
                     {
@@ -37384,8 +37449,9 @@ impl<H: Host> Runtime<'_, H> {
                                 .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
                                 .map(Some);
                         };
-                        // The writer is the last argument: `toJson(src, writer)` (the
-                        // typed `toJson(src, typeOfSrc, writer)` was counted above).
+                        // The writer is the last argument for both
+                        // `toJson(src, writer)` and `toJson(src, typeOfSrc, writer)`
+                        // (for typed calls that passed the guard above).
                         let Some(target) = args
                             .last()
                             .and_then(|arg| self.gson_appendable_target_marker(arg))

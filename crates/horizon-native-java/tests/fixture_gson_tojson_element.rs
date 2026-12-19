@@ -42,6 +42,9 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 /// - `typed*`: a `Type` argument selects the adapter (`String.class` throws
 ///   `ClassCastException` for a tree, `JsonElement.class` writes it); the runtime does not choose
 ///   that adapter, so it counts the call.
+/// - `typedCount*`: typed writes of non-trees whose declared type is not `Object`, the value's own
+///   runtime class, or a known `List`/`Collection`/`Set`/`Map` superinterface (plus `config()`,
+///   which is a `JsonObject` tree). `typedOk*` rows are answered and must match `java25.txt`.
 /// - `attack*` rows listed below: attack rows a reviewer added (NaN through the
 ///   `Object`/`Appendable` paths, typed writes, a null tree).
 const COUNTED: &[&str] = &[
@@ -81,6 +84,11 @@ const COUNTED: &[&str] = &[
     "attackTypedStringBadTypeAppendable",
     "attackTypedStringBadTypeString",
     "attackNullElementToJsonWriter",
+    "typedCountSubAsBase",
+    "typedCountStringAsList",
+    "typedCountListOfAsMap",
+    "typedCountConfigJsonObject",
+    "typedCountConfigObject",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -433,9 +441,10 @@ fn every_probe_row_is_java_25_text_or_counted() {
 }
 
 /// The call a counted row must count: a typed write (a `Type` argument selects the adapter, which
-/// the runtime does not model), or the plain tree write.
+/// the runtime does not model; covers `typed*`, `typedCount*` and `attackTyped*`), or the plain
+/// tree write.
 fn counted_call_prefix(label: &str) -> &'static str {
-    if label.starts_with("typed") || label.contains("Typed") {
+    if label.starts_with("typedCount") || label.starts_with("typed") || label.contains("Typed") {
         "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
     } else {
         "com/google/gson/Gson#toJson("

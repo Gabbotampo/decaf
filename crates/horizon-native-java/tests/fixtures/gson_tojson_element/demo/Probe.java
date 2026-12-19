@@ -27,6 +27,12 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.Type;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Gson.toJson(JsonElement) and its Appendable / JsonWriter forms. Every row
@@ -1665,6 +1671,118 @@ public final class Probe {
     return w.toString() + "|" + stateOf(jw);
   }
 
+  /* ---------------- typed writes of non-tree values ---------------- */
+
+  /** Tiny POJO for typedOk rows (`config()` above returns a `JsonObject` tree, not a POJO). */
+  static final class SamplePojo {
+    String name = "alpha";
+    int count = 2;
+  }
+
+  /** Superclass / subclass pair: Gson writes only the declared superclass's fields. */
+  static class Base {
+    String base = "b";
+  }
+
+  static final class Sub extends Base {
+    String sub = "s";
+  }
+
+  /** toJson(Object, Type), then toJson(Object, Type, Appendable). */
+  static String bothTyped(Object src, Type type) {
+    Gson g = new Gson();
+    StringBuilder sb = new StringBuilder();
+    String appendable;
+    try {
+      g.toJson(src, type, sb);
+      appendable = sb.toString();
+    } catch (Exception e) {
+      appendable = e.getClass().getName();
+    }
+    String text;
+    try {
+      text = g.toJson(src, type);
+    } catch (Exception e) {
+      text = e.getClass().getName();
+    }
+    return text + "|" + appendable;
+  }
+
+  public static String typedOkListOfAsList() {
+    return bothTyped(List.of(1, 2), List.class);
+  }
+
+  public static String typedOkListOfAsCollection() {
+    return bothTyped(List.of(1, 2), Collection.class);
+  }
+
+  public static String typedOkArrayListAsList() {
+    return bothTyped(new ArrayList<>(List.of(1, 2)), List.class);
+  }
+
+  public static String typedOkArrayListAsArrayList() {
+    return bothTyped(new ArrayList<>(List.of(1, 2)), ArrayList.class);
+  }
+
+  public static String typedOkMapOfAsMap() {
+    return bothTyped(Map.of("a", 1), Map.class);
+  }
+
+  public static String typedOkLinkedHashMapAsMap() {
+    LinkedHashMap<String, Integer> map = new LinkedHashMap<>();
+    map.put("a", 1);
+    map.put("b", 2);
+    return bothTyped(map, Map.class);
+  }
+
+  public static String typedOkSetOfAsSet() {
+    return bothTyped(Set.of(1), Set.class);
+  }
+
+  public static String typedOkStringAsObject() {
+    return bothTyped("abc", Object.class);
+  }
+
+  public static String typedOkStringAsString() {
+    return bothTyped("abc", String.class);
+  }
+
+  public static String typedOkIntegerAsObject() {
+    return bothTyped(42, Object.class);
+  }
+
+  public static String typedOkIntegerAsInteger() {
+    return bothTyped(42, Integer.class);
+  }
+
+  public static String typedOkPojoAsSelf() {
+    return bothTyped(new SamplePojo(), SamplePojo.class);
+  }
+
+  public static String typedOkPojoAsObject() {
+    return bothTyped(new SamplePojo(), Object.class);
+  }
+
+  public static String typedCountSubAsBase() {
+    return bothTyped(new Sub(), Base.class);
+  }
+
+  public static String typedCountStringAsList() {
+    return bothTyped("abc", List.class);
+  }
+
+  public static String typedCountListOfAsMap() {
+    return bothTyped(List.of(1, 2), Map.class);
+  }
+
+  public static String typedCountConfigJsonObject() {
+    return bothTyped(config(), JsonObject.class);
+  }
+
+  public static String typedCountConfigObject() {
+    return bothTyped(config(), Object.class);
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -1874,6 +1992,24 @@ public final class Probe {
     row(b, "attackTypedStringBadTypeAppendable", Probe::attackTypedStringBadTypeAppendable);
     row(b, "attackTypedStringBadTypeString", Probe::attackTypedStringBadTypeString);
     row(b, "attackNullElementToJsonWriter", Probe::attackNullElementToJsonWriter);
+    row(b, "typedOkListOfAsList", Probe::typedOkListOfAsList);
+    row(b, "typedOkListOfAsCollection", Probe::typedOkListOfAsCollection);
+    row(b, "typedOkArrayListAsList", Probe::typedOkArrayListAsList);
+    row(b, "typedOkArrayListAsArrayList", Probe::typedOkArrayListAsArrayList);
+    row(b, "typedOkMapOfAsMap", Probe::typedOkMapOfAsMap);
+    row(b, "typedOkLinkedHashMapAsMap", Probe::typedOkLinkedHashMapAsMap);
+    row(b, "typedOkSetOfAsSet", Probe::typedOkSetOfAsSet);
+    row(b, "typedOkStringAsObject", Probe::typedOkStringAsObject);
+    row(b, "typedOkStringAsString", Probe::typedOkStringAsString);
+    row(b, "typedOkIntegerAsObject", Probe::typedOkIntegerAsObject);
+    row(b, "typedOkIntegerAsInteger", Probe::typedOkIntegerAsInteger);
+    row(b, "typedOkPojoAsSelf", Probe::typedOkPojoAsSelf);
+    row(b, "typedOkPojoAsObject", Probe::typedOkPojoAsObject);
+    row(b, "typedCountSubAsBase", Probe::typedCountSubAsBase);
+    row(b, "typedCountStringAsList", Probe::typedCountStringAsList);
+    row(b, "typedCountListOfAsMap", Probe::typedCountListOfAsMap);
+    row(b, "typedCountConfigJsonObject", Probe::typedCountConfigJsonObject);
+    row(b, "typedCountConfigObject", Probe::typedCountConfigObject);
     return b.toString();
   }
 
