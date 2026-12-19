@@ -273,11 +273,13 @@ enum Terminal {
         best: Option<Value>,
     },
     /// `collect(supplier, accumulator, combiner)` before the push begins: the
-    /// accumulator and the supplier.
-    Supply(Value, Value),
-    /// The same once begun: the accumulator and the container the supplier
-    /// made.
-    Container(Value, Value),
+    /// accumulator, the supplier and the accumulator's interface
+    /// (`BiConsumer`, or a primitive stream's `ObjIntConsumer` and kin: a
+    /// class may have `accept` overloads for several).
+    Supply(Value, Value, String),
+    /// The same once begun: the accumulator, the container the supplier
+    /// made and the accumulator's interface.
+    Container(Value, Value, String),
     /// `collect(Collectors.toMap(...))`.
     ToMap(Box<crate::runtime::jdk_model::ToMap>),
     /// The downstream of a `flatMap` or `concat`: the outer push and the
@@ -476,6 +478,9 @@ fn sam(interface: &str) -> Option<(&'static str, &'static str)> {
         "Predicate" => ("test", "(Ljava/lang/Object;)Z"),
         "Consumer" => ("accept", "(Ljava/lang/Object;)V"),
         "BiConsumer" => ("accept", "(Ljava/lang/Object;Ljava/lang/Object;)V"),
+        "ObjIntConsumer" => ("accept", "(Ljava/lang/Object;I)V"),
+        "ObjLongConsumer" => ("accept", "(Ljava/lang/Object;J)V"),
+        "ObjDoubleConsumer" => ("accept", "(Ljava/lang/Object;D)V"),
         "Supplier" => ("get", "()Ljava/lang/Object;"),
         "ToIntFunction" => ("applyAsInt", "(Ljava/lang/Object;)I"),
         "ToLongFunction" => ("applyAsLong", "(Ljava/lang/Object;)J"),
@@ -1489,7 +1494,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 max: r.name == "max",
                 best: None,
             },
-            ("collect", _) if args.len() == 3 => Terminal::Supply(arg(1), arg(0)),
+            ("collect", _) if args.len() == 3 => Terminal::Supply(arg(1), arg(0), interface(1)),
             // A `Collector.of` collector: `supplier` in `begin`, the
             // accumulator per element, the finisher after the push; a
             // `Collectors.toMap` collector: its key and value functions per
@@ -1501,8 +1506,15 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 {
                     self.consume(stream)?;
                     self.count_parallel(stream)?;
-                    let Terminal::Container(_, container) =
-                        self.drive(stream, Terminal::Supply(accumulator, supplier), None)?
+                    let Terminal::Container(_, container, _) = self.drive(
+                        stream,
+                        Terminal::Supply(
+                            accumulator,
+                            supplier,
+                            "java/util/function/BiConsumer".into(),
+                        ),
+                        None,
+                    )?
                     else {
                         return Ok(Some(Value::Ref(None)));
                     };
@@ -1575,7 +1587,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 Some(value) => crate::runtime::optional_wrap(value),
                 None => crate::runtime::empty_optional(),
             },
-            Terminal::Fold(_, _, value) | Terminal::Container(_, value) => value,
+            Terminal::Fold(_, _, value) | Terminal::Container(_, value, _) => value,
             Terminal::ToMap(state) => self.finish_to_map(*state)?,
             Terminal::Array(array, _) => array,
             Terminal::Collect(_)
@@ -1872,15 +1884,15 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             self.exact_size_if_known(spliterator)?;
         }
         let supply = match self.pipelines.drives.get(&id).map(|drive| &drive.terminal) {
-            Some(Terminal::Supply(accumulator, supplier)) => {
-                Some((accumulator.clone(), supplier.clone()))
+            Some(Terminal::Supply(accumulator, supplier, interface)) => {
+                Some((accumulator.clone(), supplier.clone(), interface.clone()))
             }
             _ => None,
         };
-        if let Some((accumulator, supplier)) = supply {
+        if let Some((accumulator, supplier, interface)) = supply {
             let container = self.call_sam("java/util/function/Supplier", &supplier, &[])?;
             if let Some(drive) = self.pipelines.drives.get_mut(&id) {
-                drive.terminal = Terminal::Container(accumulator, container);
+                drive.terminal = Terminal::Container(accumulator, container, interface);
             }
         }
         Ok(())
@@ -2518,13 +2530,10 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 *best = Some(next);
             }
             Terminal::Supply(..) => {}
-            Terminal::Container(accumulator, container) => {
-                let (accumulator, container) = (accumulator.clone(), container.clone());
-                self.call_sam(
-                    "java/util/function/BiConsumer",
-                    &accumulator,
-                    &[container, value],
-                )?;
+            Terminal::Container(accumulator, container, interface) => {
+                let (accumulator, container, interface) =
+                    (accumulator.clone(), container.clone(), interface.clone());
+                self.call_sam(&interface, &accumulator, &[container, value])?;
             }
             Terminal::ToMap(state) => self.accept_to_map(state, &value)?,
             Terminal::Forward(outer, next) => {

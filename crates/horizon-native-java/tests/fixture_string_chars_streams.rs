@@ -208,6 +208,67 @@ fn the_shapes_not_modelled_stay_counted() {
             "countedToArrayRawNonArraySized",
             "java/util/stream/Stream#toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;",
         ),
+        // `Arrays.stream(array, from, to)`: the primitive overloads are not
+        // modelled, and a slice outside the array is an
+        // `ArrayIndexOutOfBoundsException` this model does not word.
+        (
+            "countedArraySlicePrimitive",
+            "java/util/Arrays#stream([III)Ljava/util/stream/IntStream;",
+        ),
+        (
+            "countedArraySlicePrimitiveLong",
+            "java/util/Arrays#stream([JII)Ljava/util/stream/LongStream;",
+        ),
+        (
+            "countedArraySliceTooLong",
+            "java/util/Arrays#stream([Ljava/lang/Object;II)Ljava/util/stream/Stream;",
+        ),
+        (
+            "countedArraySliceNegative",
+            "java/util/Arrays#stream([Ljava/lang/Object;II)Ljava/util/stream/Stream;",
+        ),
+        (
+            "countedArraySliceInverted",
+            "java/util/Arrays#stream([Ljava/lang/Object;II)Ljava/util/stream/Stream;",
+        ),
+        (
+            "countedArraySliceNull",
+            "java/util/Arrays#stream([Ljava/lang/Object;II)Ljava/util/stream/Stream;",
+        ),
+        // `Stream.of((T[]) null)` is `Arrays.stream(null)`.
+        (
+            "countedOfNullVarargs",
+            "java/util/stream/Stream#of([Ljava/lang/Object;)Ljava/util/stream/Stream;",
+        ),
+        // The spliterator's `modCount` check threw after the push buffered an
+        // element (a `peek`, `map`, `filter` or `flatMap` that changed the list,
+        // or a `filter` that dropped the element of a longer list): the next
+        // pull drops or skips that buffer.
+        ("countedIterCmeAfterPush", "java/util/Iterator#hasNext()Z"),
+        (
+            "countedIterCmeAfterPushTwo",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedIterCmeAfterPushMap",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedIterCmeAfterPushFilter",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedIterCmeAfterPushFlatmap",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedIterCmeAfterPushRemove",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedIterCmeAfterPushFilterOutTwo",
+            "java/util/Iterator#hasNext()Z",
+        ),
         // `DoubleStream.sum()` adds with compensation (ten `0.1`s are `1.0`).
         (
             "countedDoubleSumCompensated",

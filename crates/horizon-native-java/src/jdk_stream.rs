@@ -766,13 +766,12 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
             ) => {
                 let start = args.first().and_then(integral).unwrap_or_default();
                 let end = args.get(1).and_then(integral).unwrap_or_default();
-                let end = if r.name == "rangeClosed" {
-                    end.saturating_add(1)
-                } else {
-                    end
-                };
-                let count = end.saturating_sub(start).max(0);
-                if count > MAX_SPLITERATOR_ELEMENTS as i64 {
+                // `rangeClosed(MAX, MAX)` holds MAX: the exclusive end one
+                // past it does not fit a `long`, so count in 128 bits.
+                let end = i128::from(end) + i128::from(r.name == "rangeClosed");
+                let start = i128::from(start);
+                let count = (end - start).max(0);
+                if count > MAX_SPLITERATOR_ELEMENTS as i128 {
                     return Err(NativeError::Metadata(format!(
                         "{}.{} spans {count} elements; the bounded stream holds at most {MAX_SPLITERATOR_ELEMENTS}",
                         r.owner, r.name
@@ -781,7 +780,7 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 (start..end)
                     .map(|value| {
                         if long {
-                            Value::Long(value)
+                            Value::Long(value as i64)
                         } else {
                             Value::Int(value as i32)
                         }

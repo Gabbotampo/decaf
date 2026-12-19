@@ -72,8 +72,15 @@ shapes the runtime does not answer (`Stream.concat(...).iterator()`, `IntStream.
 parallel pipeline's iterator, `summaryStatistics()`, `DoubleStream.max()`, `StringBuilder.chars()`,
 a list that changed between two pulls, `forEachRemaining` of an iterator that has not pulled yet or
 has no stage or whose action changes the list or calls the iterator, a `hasNext` after a `sorted` threw
-or after a stage threw with elements already buffered,
+or after a stage (or the list's `modCount` check) threw with elements already buffered,
+`Arrays.stream(array, from, to)` outside the array or on a primitive array, `Stream.of((T[]) null)`,
 `toArray(generator)` with a `sorted` stage and a wrong-sized or `null` array, `toArray(generator)`
 with a raw generator that returns a primitive array or a non-array, and a compensated
 `DoubleStream.sum()`); the test checks each stays counted. A handle left in a static field by one run
 is not an iterator of the next (`keepIterator`/`useKeptIterator`: the test runs both on one host).
+
+Review round 2 (`slice-*`, `of-*`, `*-rangeClosed-*`, `collect-*-accumulator`, `iter-cme-after-push-filter-out`):
+`Arrays.stream(array, from, to)` takes the slice, `Stream.of((Object) array)` keeps the array as one
+element (only `of(T...)` unpacks), `rangeClosed(MAX, MAX)` holds `MAX`, and a primitive stream's
+`collect(supplier, accumulator, combiner)` calls the accumulator as `ObjIntConsumer`/`ObjLongConsumer`/
+`ObjDoubleConsumer` (class `Acc` has all four `accept` overloads, the row shows which one ran).

@@ -363,8 +363,18 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                     }
                     return Err(error);
                 }
-                if !self.stream_iter_unchanged(iterator)? {
-                    return Ok(None);
+                match self.stream_iter_unchanged(iterator) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(None),
+                    Err(error) => {
+                        // The spliterator's `modCount` check threw after
+                        // `accept` pushed into the buffer: the same partial
+                        // push as a stage's throw, whose next pull drops it.
+                        if self.stream_iter_buffered(iterator.drive) {
+                            iterator.poisoned = true;
+                        }
+                        return Err(error);
+                    }
                 }
             }
             if let Some(Terminal::Collect(buffer)) = self

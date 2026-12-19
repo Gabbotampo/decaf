@@ -5,7 +5,9 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.DoubleStream;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 public final class Probe {
@@ -400,10 +402,78 @@ public final class Probe {
         add("array-raw-filtered-reference", () -> Stream.of("a", "b").filter(x -> true).toArray(RAW_STRINGS));
     }
 
+    /** Accumulator of both shapes: the interface method the JDK calls decides which overload runs. */
+    static final class Acc implements java.util.function.ObjIntConsumer<Object>,
+            java.util.function.ObjLongConsumer<Object>, java.util.function.ObjDoubleConsumer<Object>,
+            java.util.function.BiConsumer<Object, Object> {
+        int which;
+        public void accept(Object a, int v) { which = 1; }
+        public void accept(Object a, long v) { which = 2; }
+        public void accept(Object a, double v) { which = 4; }
+        public void accept(Object a, Object b) { which = 3; }
+    }
+
+    /** Review of #737, round 2: array slices, an array as one element, an inclusive long end, collect's accumulator. */
+    static void review2() {
+        String[] a = {"a", "b", "c"};
+        long m = Long.MAX_VALUE;
+        int im = Integer.MAX_VALUE;
+        add("slice-iterator", () -> Arrays.stream(a, 1, 2).map(x -> x).iterator().next());
+        add("slice-filter-toArray", () -> Arrays.stream(a, 1, 2).filter(x -> true).toArray(String[]::new).length);
+        add("slice-filter-toArray-show", () -> Arrays.stream(a, 1, 3).filter(x -> true).toArray(String[]::new));
+        add("slice-drain", () -> drain(Arrays.stream(a, 1, 3).peek(x -> log("p" + x)).iterator()));
+        add("slice-count-sized", () -> Arrays.stream(a, 1, 3).peek(x -> log("p" + x)).count());
+        add("slice-empty", () -> Arrays.stream(a, 2, 2).toArray(String[]::new).length);
+        add("slice-whole", () -> Arrays.stream(a, 0, 3).toArray(String[]::new));
+        add("slice-reduce", () -> Arrays.stream(a, 1, 3).reduce("", String::concat));
+        add("of-object-array-as-one", () -> Stream.of((Object) new String[] {"a", "b"}).filter(x -> true).toArray(Object[]::new).length);
+        add("of-object-array-as-one-count", () -> Stream.of((Object) new String[] {"a", "b"}).count());
+        add("of-object-array-as-one-iterator", () -> Stream.of((Object) new String[] {"a", "b"}).map(x -> x).iterator().next().getClass().getSimpleName());
+        add("of-varargs-array", () -> Stream.of(new String[] {"a", "b"}).filter(x -> true).toArray(Object[]::new).length);
+        add("of-varargs-two", () -> Stream.of("a", "b").filter(x -> true).toArray(Object[]::new).length);
+        add("of-int-array-as-one", () -> Stream.of(new int[] {1, 2}).filter(x -> true).toArray(Object[]::new).length);
+        add("of-int-array-as-one-count", () -> Stream.of(new int[] {1, 2}).count());
+        add("of-single-string", () -> Stream.of("a").filter(x -> true).toArray(Object[]::new).length);
+        add("of-single-null", () -> Stream.of((Object) null).filter(x -> true).toArray(Object[]::new).length);
+        add("of-empty-varargs", () -> Stream.of().filter(x -> true).toArray(Object[]::new).length);
+        add("of-varargs-2d", () -> Stream.of(new String[][] {{"a"}, {"b"}}).filter(x -> true).toArray(Object[]::new).length);
+        add("long-rangeClosed-max", () -> LongStream.rangeClosed(m, m).toArray().length);
+        add("long-rangeClosed-max-show", () -> Arrays.toString(LongStream.rangeClosed(m - 1, m).toArray()));
+        add("long-rangeClosed-max-count", () -> LongStream.rangeClosed(m - 2, m).count());
+        add("long-rangeClosed-max-filter-count", () -> LongStream.rangeClosed(m - 1, m).filter(x -> true).count());
+        add("long-rangeClosed-max-boxed-iterator", () -> drain(LongStream.rangeClosed(m - 1, m).boxed().iterator()));
+        add("long-rangeClosed-max-mapToObj", () -> LongStream.rangeClosed(m, m).mapToObj(Long::toString).toArray(String[]::new)[0]);
+        add("long-rangeClosed-past-max", () -> LongStream.rangeClosed(m, m - 1).count());
+        add("long-range-max", () -> LongStream.range(m - 1, m).toArray().length);
+        add("long-range-max-empty", () -> LongStream.range(m, m).count());
+        add("long-rangeClosed-min", () -> Arrays.toString(LongStream.rangeClosed(Long.MIN_VALUE, Long.MIN_VALUE + 1).toArray()));
+        add("int-rangeClosed-max", () -> IntStream.rangeClosed(im, im).toArray().length);
+        add("int-rangeClosed-max-show", () -> Arrays.toString(IntStream.rangeClosed(im - 1, im).toArray()));
+        add("int-rangeClosed-max-iterator", () -> drain(IntStream.rangeClosed(im - 1, im).boxed().iterator()));
+        add("int-range-max", () -> Arrays.toString(IntStream.range(im - 1, im).toArray()));
+        add("collect-int-accumulator", () -> { Acc d = new Acc(); IntStream.of(1).collect((java.util.function.Supplier<Object>) StringBuilder::new, d, (x, y) -> {}); return d.which; });
+        add("collect-int-accumulator-stages", () -> { Acc d = new Acc(); IntStream.of(1, 2).map(x -> x).collect((java.util.function.Supplier<Object>) StringBuilder::new, d, (x, y) -> {}); return d.which; });
+        add("collect-int-accumulator-chars", () -> { Acc d = new Acc(); "ab".chars().collect((java.util.function.Supplier<Object>) StringBuilder::new, d, (x, y) -> {}); return d.which; });
+        add("collect-long-accumulator", () -> { Acc d = new Acc(); LongStream.of(1L).collect((java.util.function.Supplier<Object>) StringBuilder::new, d, (x, y) -> {}); return d.which; });
+        add("collect-double-accumulator", () -> { Acc d = new Acc(); IntStream.of(1).mapToDouble(x -> 1.5).collect((java.util.function.Supplier<Object>) StringBuilder::new, d, (x, y) -> {}); return d.which; });
+        add("collect-reference-accumulator", () -> { Acc d = new Acc(); Stream.of("a").collect((java.util.function.Supplier<Object>) StringBuilder::new, d, (x, y) -> {}); return d.which; });
+        add("collect-int-lambda", () -> IntStream.of(1, 2, 3).collect(StringBuilder::new, (sb, v) -> sb.append(v), (x, y) -> {}).toString());
+        add("collect-int-method-ref", () -> "abc".chars().collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString());
+        add("collect-long-lambda", () -> LongStream.of(1L, 2L).collect(StringBuilder::new, (sb, v) -> sb.append(v), (x, y) -> {}).toString());
+        add("collect-double-lambda", () -> IntStream.of(1, 2).mapToDouble(x -> x + 0.5).collect(StringBuilder::new, (sb, v) -> sb.append(v), (x, y) -> {}).toString());
+        // The question: a peek that appends to the one-element list, the first hasNext catches the
+        // ConcurrentModificationException and the pull goes on.
+        add("iter-cme-after-push-filter-out", () -> {
+            List<Integer> l = new ArrayList<>(List.of(1));
+            return pull(l.stream().filter(x -> { l.add(9); return false; }).iterator());
+        });
+    }
+
     static {
         chars();
         iterator();
         toArray();
+        review2();
     }
 
     /** How many rows there are. */
@@ -562,6 +632,62 @@ public final class Probe {
     }
     public static String countedToArrayRawNonArraySized() {
         return rawGenerator(true, n -> "s");
+    }
+    /** The primitive {@code Arrays.stream(array, from, to)} overloads are not modelled. */
+    public static String countedArraySlicePrimitive() {
+        return String.valueOf(Arrays.stream(new int[] {1, 2, 4, 8}, 1, 3).sum());
+    }
+    public static String countedArraySlicePrimitiveLong() {
+        return String.valueOf(Arrays.stream(new long[] {1, 2, 4, 8}, 1, 3).count());
+    }
+    /** A slice outside the array throws an ArrayIndexOutOfBoundsException this model does not word. */
+    public static String countedArraySliceTooLong() {
+        return String.valueOf(Arrays.stream(new String[] {"a", "b"}, 1, 3).count());
+    }
+    public static String countedArraySliceNegative() {
+        return String.valueOf(Arrays.stream(new String[] {"a", "b"}, -1, 1).count());
+    }
+    public static String countedArraySliceInverted() {
+        return String.valueOf(Arrays.stream(new String[] {"a", "b"}, 2, 1).count());
+    }
+    public static String countedArraySliceNull() {
+        return String.valueOf(Arrays.stream((String[]) null, 0, 0).count());
+    }
+    /** {@code Stream.of((T[]) null)} is {@code Arrays.stream(null)}: a NullPointerException. */
+    public static String countedOfNullVarargs() {
+        return String.valueOf(Stream.of((Object[]) null).count());
+    }
+    /**
+     * A spliterator's modCount check threw after the push buffered an element: the JDK's next pull
+     * drops (or skips) that buffer, which this model does not reproduce, so the next pull is counted.
+     */
+    public static String countedIterCmeAfterPush() {
+        List<Integer> l = new ArrayList<>(List.of(1));
+        return pull(l.stream().peek(x -> l.add(9)).iterator());
+    }
+    public static String countedIterCmeAfterPushTwo() {
+        List<Integer> l = new ArrayList<>(List.of(1, 2));
+        return pull(l.stream().peek(x -> { if (x == 1) l.add(9); }).iterator());
+    }
+    public static String countedIterCmeAfterPushMap() {
+        List<Integer> l = new ArrayList<>(List.of(1));
+        return pull(l.stream().map(x -> { l.add(9); return x; }).iterator());
+    }
+    public static String countedIterCmeAfterPushFilter() {
+        List<Integer> l = new ArrayList<>(List.of(1));
+        return pull(l.stream().filter(x -> { l.add(9); return true; }).iterator());
+    }
+    public static String countedIterCmeAfterPushFlatmap() {
+        List<Integer> l = new ArrayList<>(List.of(1));
+        return pull(l.stream().flatMap(x -> { l.add(9); return Stream.of(x, x * 10); }).iterator());
+    }
+    public static String countedIterCmeAfterPushRemove() {
+        List<Integer> l = new ArrayList<>(List.of(1, 2));
+        return pull(l.stream().peek(x -> l.remove(0)).iterator());
+    }
+    public static String countedIterCmeAfterPushFilterOutTwo() {
+        List<Integer> l = new ArrayList<>(List.of(1, 2));
+        return pull(l.stream().filter(x -> { if (x == 1) l.add(9); return false; }).iterator());
     }
     static Iterator<Integer> kept;
 
