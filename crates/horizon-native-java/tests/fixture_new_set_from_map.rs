@@ -392,19 +392,27 @@ fn identity_set_walked_by_a_bulk_call_on_a_value_collection_is_counted() {
 // `Set.of`/`Map.of` over an identity set (review of #738). A stored key keeps
 // the hash it had when the table was laid out: a lookup hashes its argument
 // once and never runs the stored key's `hashCode` again (Java `1|1`, the
-// guard once made it `1|2`).
+// guard once made it `1|2`). The lookup is counted, though: the identity set
+// sits at a slot no run can name, and Java's probe runs the argument's
+// `equals` against it only if it is on the way. So the row has an oracle line
+// but no exact answer; the `k.calls` half of its text is still Java's.
 #[test]
 fn immutable_table_lookup_never_hashes_a_stored_key_again() {
     let fixture = fixture();
     let mut host = fixture.jar.seed_host(StdHost::new());
-    assert_eq!(
-        fixture.text_on(&mut host, "immStoredKeyHashOnce"),
-        expected("immStoredKeyHashOnce")
+    let text = fixture.text_on(&mut host, "immStoredKeyHashOnce");
+    let oracle = expected("immStoredKeyHashOnce");
+    assert_eq!(oracle, "1|1");
+    assert!(
+        text.ends_with("|1"),
+        "the stored key was hashed again: {text} (Java {oracle})"
     );
-    assert_eq!(
-        host.unknown_host_calls(),
-        Vec::<(String, usize)>::new(),
-        "an exact answer, no unknown host call"
+    assert!(
+        host.unknown_host_calls()
+            .iter()
+            .any(|(name, count)| name.starts_with("java/lang/Object#equals") && *count > 0),
+        "the lookup is counted: {:?}",
+        host.unknown_host_calls()
     );
 }
 
@@ -427,6 +435,36 @@ fn immutable_table_over_an_identity_set_counts_what_the_hash_cannot_place() {
             ("immLookupContainsUnknownHashes", "java/util/Set#contains"),
         ],
     );
+}
+
+// Java compares at the slots its probe visits and `List.hashCode` hashes every
+// element (`immConstructExtraEquals` and `immLookupExtraEquals` print `1/0|1/0`
+// and `0/0|1/0`, `immListHashSkippedMapOf`/`SetOf` print `1`, on every identity
+// hash). Horizon cannot place an identity hash, so a hash it cannot know is
+// counted where it is met, before any further user `equals` or `hashCode`
+// runs: it used to scan every stored key (extra `equals` calls, run again by
+// `lay_out`) and to stop hashing a list at its identity set (a missed
+// `hashCode`). The two `equals` rows still print Java's counters, with no extra
+// call; the two `hashCode` rows are counted, not answered (the call that never
+// ran is the one counted, so their own counter reads `0`).
+#[test]
+fn immutable_table_counts_an_unknown_hash_before_running_more_user_code() {
+    let fixture = fixture();
+    let rows = [
+        ("immConstructExtraEquals", "java/lang/Object#equals"),
+        ("immLookupExtraEquals", "java/lang/Object#equals"),
+        ("immListHashSkippedMapOf", "java/lang/Object#hashCode"),
+        ("immListHashSkippedSetOf", "java/lang/Object#hashCode"),
+    ];
+    assert_rows_counted(&fixture, &rows);
+    for (row, _) in &rows[..2] {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        assert_eq!(
+            fixture.text_on(&mut host, row),
+            expected(row),
+            "{row}: user code ran where Java's probe does not"
+        );
+    }
 }
 
 // A synchronized view of an identity set is counted when it is made: the model

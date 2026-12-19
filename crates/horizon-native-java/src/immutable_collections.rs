@@ -2004,6 +2004,48 @@ impl<H: Host> Runtime<'_, H> {
 }
 
 impl<H: Host> Runtime<'_, H> {
+    /// Count a `java.lang.Object` call whose slot or hash no run can name,
+    /// before any further user `equals`/`hashCode` runs.
+    fn count_unplaced_probe(&mut self, name: &str, descriptor: &str) -> Result<(), NativeError> {
+        self.host.unknown_operand_call(&MethodRef {
+            owner: "java/lang/Object".into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        })?;
+        Ok(())
+    }
+
+    /// Whether `handle`'s `equals` may run user code: a jar object, a
+    /// collection, or a handle holding a value whose `equals` is not pure. A
+    /// handle that compares by its key (a `MethodHandle`, a `Path`) runs none.
+    fn handle_equals_may_run_user_code(&self, handle: &crate::host_ref::HostRef) -> bool {
+        crate::jar_object::is_object_handle(handle)
+            || handle
+                .values()
+                .is_some_and(|held| held.iter().any(|value| !self.pure_equality(value)))
+    }
+
+    /// Whether `key`'s unknown hash may have stopped before user code a Java
+    /// `hashCode` would have run: a list, set, map or handle hashed element
+    /// by element. A pure value, an object keeping `Object.hashCode`, a
+    /// stream and an identity collection (the keys' identity hashes) run none.
+    fn hash_may_skip_user_code(&mut self, key: &Value) -> Result<bool, NativeError> {
+        if self.pure_equality(key) || self.is_live_stream_value(key) {
+            return Ok(false);
+        }
+        if !matches!(self.equality_of(key), Equality::Host) {
+            return Ok(false);
+        }
+        // A handle compared by its key (a `MethodHandle`, a `Path`) holds no
+        // user `hashCode`.
+        if let Value::Host(handle) = key
+            && !self.handle_equals_may_run_user_code(handle)
+        {
+            return Ok(false);
+        }
+        Ok(self.identity_collection_hash(key)?.is_none())
+    }
+
     /// `probe(pe)`: `floorMod(pe.hashCode(), buckets)`, then `pe.equals(ee)`
     /// slot by slot until an empty slot.
     fn probe(&mut self, table: &ProbeTable, key: &Value) -> Result<Probe, NativeError> {
@@ -2038,6 +2080,26 @@ impl<H: Host> Runtime<'_, H> {
                 if let Value::Host(handle) = key
                     && handle.kind() != crate::host_ref::HostKind::Component
                 {
+                    if self.handle_equals_may_run_user_code(handle) {
+                        // The row's `equals` runs user code (a jar object, a
+                        // collection or a handle holding one), and Java runs
+                        // it only at the slots its probe visits, which a
+                        // position no run can name leaves open. Count here,
+                        // before any `equals` runs: a scan of every stored
+                        // key would call it where Java does not. Only the
+                        // same object, proved to hash alike, is a hit.
+                        self.count_unplaced_probe("equals", "(Ljava/lang/Object;)Z")?;
+                        for (slot, stored) in table.slots.iter().enumerate() {
+                            let Some(stored) = stored else { continue };
+                            if let Value::Host(other) = stored
+                                && handle.same_object(other) == Some(true)
+                                && proved_hash_alike(hash, table.hash_at(slot), key, stored)
+                            {
+                                return Ok(Probe::Found(slot));
+                            }
+                        }
+                        return Ok(Probe::Unknown);
+                    }
                     for (slot, stored) in table.slots.iter().enumerate() {
                         let Some(stored) = stored else { continue };
                         if handle.equals(stored, &mut object_methods::RuntimeNested::new(self))?
@@ -2099,6 +2161,12 @@ impl<H: Host> Runtime<'_, H> {
                 return Err(thrown("java/lang/NullPointerException", None));
             }
             let hash = self.java_hash(key)?;
+            // `List.hashCode` hashes every element, the model stops at the
+            // first it cannot hash: the user `hashCode` calls after it never
+            // ran. Count that here, before any further user code runs.
+            if hash.is_none() && self.hash_may_skip_user_code(key)? {
+                self.count_unplaced_probe("hashCode", "()I")?;
+            }
             match self.probe_hashed(&table, key, hash)? {
                 Probe::Found(_) => {
                     let text = self.value_of_text(key, "Ljava/lang/Object;", "", "of")?;
@@ -2121,8 +2189,12 @@ impl<H: Host> Runtime<'_, H> {
                     // proved to hash alike (an identity set against a value
                     // set), or an unknown `equals`, is counted: whether Java
                     // throws depends on slots no run can name. Never merged
-                    // by key.
-                    if let Value::Host(handle) = key {
+                    // by key. A handle whose `equals` runs user code was
+                    // counted by the probe before any `equals` ran: no scan.
+                    if let Value::Host(handle) = key
+                        && (handle.kind() == crate::host_ref::HostKind::Component
+                            || !self.handle_equals_may_run_user_code(handle))
+                    {
                         let stored_handles: Vec<(usize, Value)> = table
                             .slots
                             .iter()
@@ -2147,11 +2219,7 @@ impl<H: Host> Runtime<'_, H> {
                                 ));
                             }
                             if equal != Some(false) {
-                                self.host.unknown_operand_call(&MethodRef {
-                                    owner: "java/lang/Object".into(),
-                                    name: "equals".into(),
-                                    descriptor: "(Ljava/lang/Object;)Z".into(),
-                                })?;
+                                self.count_unplaced_probe("equals", "(Ljava/lang/Object;)Z")?;
                             }
                         }
                     }

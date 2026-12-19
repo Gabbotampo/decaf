@@ -43,10 +43,14 @@ not, over any map) are counted when made: the model stands a stand-in collection
 rows, which keep their oracle lines).
 
 `Set.of`/`Map.of` over an identity set (rows `imm*`): a stored key keeps the hash it had when the table was laid out, so a
-lookup hashes its argument once (`immStoredKeyHashOnce`, `1|1`). A duplicate or a hit between keys equal by `equals` but not
-proved to hash alike (an identity set against a value set, or two unknown hashes of different objects) is counted, at
-construction and at lookup: Java's answer then depends on slots no run can name. `immDuplicate*` rows have a fixed Java
-answer (the `code`s visit every starting slot); `immLookup*` rows depend on the identity hash and have no line.
+lookup hashes its argument once and never runs a stored key's `hashCode` again. Whatever the table cannot place is counted
+where it is met, before any further user `equals`/`hashCode` runs: a handle key probed with an unknown hash or an unknown
+table (Java compares only at the slots its probe visits, so no scan of every stored key; `immConstructExtraEquals`,
+`immLookupExtraEquals`, `immStoredKeyHashOnce`, which prints Java's `k.calls` but is counted), a key whose hash stopped
+before an element's `hashCode` (`List.hashCode` visits every element: `immListHashSkippedMapOf`/`SetOf`), and a duplicate
+or a hit between keys equal by `equals` but not proved to hash alike (an identity set against a value set,
+`immDuplicate*`, `immLookup*`). `immDuplicate*` rows have a fixed Java answer (the `code`s visit every starting slot);
+`immLookup*` rows depend on the identity hash and have no line.
 
 Every other backing map (`WeakHashMap`, `TreeMap`, `ConcurrentSkipListMap`, `EnumMap`, `Hashtable`, a jar subclass)
 keeps `newSetFromMap` counted.

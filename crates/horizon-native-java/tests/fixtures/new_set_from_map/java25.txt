@@ -34,3 +34,7 @@ syncMapHashSet=1|1|true|java.util.Collections$SetFromMap
 syncMapNonEmpty=IAE|Map is non-empty
 syncMapNonEmptyHash=IAE|Map is non-empty
 syncSetOverIdentitySet=java.util.Collections$SynchronizedSet
+immConstructExtraEquals=1/0|1/0
+immLookupExtraEquals=0/0|1/0
+immListHashSkippedMapOf=1
+immListHashSkippedSetOf=1

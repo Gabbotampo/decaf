@@ -276,8 +276,8 @@ public final class Probe {
   // size (the four or six `code`s visit every starting slot), whatever the
   // identity hash of `k` is; Horizon cannot know it and counts the table.
   static final class K {
-    int code; int calls; K(int code) { this.code = code; }
-    @Override public boolean equals(Object o) { return o instanceof K k && k.code == code; }
+    int code; int calls; int eq; K(int code) { this.code = code; }
+    @Override public boolean equals(Object o) { eq++; return o instanceof K k && k.code == code; }
     @Override public int hashCode() { calls++; return code; }
     @Override public String toString() { return "K" + code; }
   }
@@ -317,6 +317,31 @@ public final class Probe {
     Set<Object> m = Set.of(List.of(s, o), "a", "b");
     for (int i = 0; i < 4; i++) { k.code = i; if (m.contains(List.of(Set.of(k), o))) hits++; }
     return "counted-" + hits;
+  }
+  // Java calls `equals` only at the slots its probe visits, and `List.hashCode`
+  // hashes every element; Horizon cannot place an identity hash, so a table
+  // with one is counted, and a key it cannot hash entirely is counted.
+  public static String immConstructExtraEquals() {
+    K k = new K(7), j = new K(9); Set<K> a = Set.of(k), b = Set.of(j);
+    Map.of(identitySetOf(new Tag(2)), 3, a, 1, b, 2);
+    return k.calls + "/" + k.eq + "|" + j.calls + "/" + j.eq;
+  }
+  public static String immLookupExtraEquals() {
+    K k = new K(7), j = new K(9); Set<K> a = Set.of(k), b = Set.of(j);
+    Map<Object,Integer> m = Map.of(identitySetOf(new Tag(2)), 3, a, 1, b, 2);
+    k.calls = 0; k.eq = 0; j.calls = 0; j.eq = 0;
+    m.get(b);
+    return k.calls + "/" + k.eq + "|" + j.calls + "/" + j.eq;
+  }
+  public static String immListHashSkippedMapOf() {
+    K k = new K(3); Set<K> s = idK(k);
+    Map.of(List.of(s, Set.of(k)), 1, "a", 2);
+    return "" + k.calls;
+  }
+  public static String immListHashSkippedSetOf() {
+    K k = new K(3); Set<K> s = idK(k);
+    Set.of(List.of(s, Set.of(k)), "a", "b");
+    return "" + k.calls;
   }
   // A synchronized map wrapper under `newSetFromMap`, and a synchronized view of an identity set.
   public static String syncMapIdentitySet() {
@@ -377,5 +402,9 @@ public final class Probe {
     System.out.println("syncMapNonEmpty=" + syncMapNonEmpty());
     System.out.println("syncMapNonEmptyHash=" + syncMapNonEmptyHash());
     System.out.println("syncSetOverIdentitySet=" + syncSetOverIdentitySet());
+    System.out.println("immConstructExtraEquals=" + immConstructExtraEquals());
+    System.out.println("immLookupExtraEquals=" + immLookupExtraEquals());
+    System.out.println("immListHashSkippedMapOf=" + immListHashSkippedMapOf());
+    System.out.println("immListHashSkippedSetOf=" + immListHashSkippedSetOf());
   }
 }
