@@ -469,11 +469,204 @@ public final class Probe {
         });
     }
 
+    /** Review of #737, round 3: sources the JDK reads when the pipeline runs, not when the stream is made. */
+    static void review3() {
+        // An array source keeps the array: each element is read as the traversal reaches it.
+        add("late-array-iter-mid-pull-map", () -> {
+            String[] x = {"a", "b", "c"};
+            Iterator<String> it = Arrays.stream(x).map(q -> q).iterator();
+            String first = it.next();
+            x[1] = "z";
+            return first + "," + pull(it);
+        });
+        add("late-array-of-iter-mid-pull-map", () -> {
+            String[] x = {"a", "b", "c"};
+            Iterator<String> it = Stream.of(x).map(q -> q).iterator();
+            String first = it.next();
+            x[1] = "z";
+            return first + "," + pull(it);
+        });
+        add("late-array-iter-before-first-pull", () -> {
+            String[] x = {"a", "b", "c"};
+            Iterator<String> it = Arrays.stream(x).map(q -> q).iterator();
+            x[0] = "z";
+            return pull(it);
+        });
+        add("late-array-iter-mid-pull-filter", () -> {
+            String[] x = {"a", "b", "c"};
+            Iterator<String> it = Arrays.stream(x).filter(q -> true).iterator();
+            it.next();
+            x[2] = "z";
+            return pull(it);
+        });
+        add("late-array-slice-toArray", () -> {
+            String[] x = {"a", "b", "c"};
+            Stream<String> s = Arrays.stream(x, 1, 3);
+            x[2] = "z";
+            return s.filter(q -> true).toArray(String[]::new);
+        });
+        add("late-array-slice-iter-mid-pull", () -> {
+            String[] x = {"a", "b", "c"};
+            Iterator<String> it = Arrays.stream(x, 1, 3).map(q -> q).iterator();
+            it.next();
+            x[2] = "z";
+            return pull(it);
+        });
+        add("late-array-toArray", () -> {
+            String[] x = {"a", "b", "c"};
+            Stream<String> s = Arrays.stream(x);
+            x[0] = "z";
+            return s.filter(q -> true).toArray(String[]::new);
+        });
+        add("late-array-of-toArray", () -> {
+            String[] x = {"a", "b", "c"};
+            Stream<String> s = Stream.of(x);
+            x[0] = "z";
+            return s.filter(q -> true).toArray(String[]::new);
+        });
+        add("late-array-toArray-bare", () -> {
+            String[] x = {"a", "b", "c"};
+            Stream<String> s = Arrays.stream(x);
+            x[0] = "z";
+            return s.toArray(String[]::new);
+        });
+        add("late-array-toList", () -> {
+            String[] x = {"a", "b", "c"};
+            Stream<String> s = Arrays.stream(x);
+            x[0] = "z";
+            return s.toList();
+        });
+        add("late-array-forEach", () -> {
+            String[] x = {"a", "b", "c"};
+            Stream<String> s = Arrays.stream(x);
+            x[2] = "z";
+            s.forEach(q -> log(q));
+            return "done";
+        });
+        add("late-array-peek-writes-ahead", () -> {
+            String[] x = {"a", "b", "c"};
+            return Arrays.stream(x).peek(q -> x[2] = "w").toArray(String[]::new);
+        });
+        add("late-array-limit-peek-writes-ahead", () -> {
+            String[] x = {"a", "b", "c"};
+            return Arrays.stream(x).peek(q -> x[1] = "y").limit(2).toList();
+        });
+        add("late-array-sorted-peek-writes-ahead", () -> {
+            String[] x = {"c", "b", "a"};
+            return Arrays.stream(x).peek(q -> x[2] = "z").sorted().toList();
+        });
+        add("late-array-concat", () -> {
+            String[] x = {"a", "b"};
+            Stream<String> s = Stream.concat(Arrays.stream(x), Stream.of("d"));
+            x[0] = "z";
+            return s.toList();
+        });
+        add("late-array-flatMap-inner", () -> {
+            String[] x = {"a", "b"};
+            return Stream.of(1, 2).peek(i -> x[0] = "q" + i).flatMap(i -> Arrays.stream(x)).toList();
+        });
+        add("array-iter-unchanged", () -> {
+            String[] x = {"a", "b", "c"};
+            return pull(Arrays.stream(x).map(q -> q).iterator());
+        });
+        // A wrapper's stream is its backing collection's: late binding, fail-fast.
+        add("late-unmodifiable-toList-add", () -> {
+            List<Integer> b = new ArrayList<>(List.of(1, 2, 3));
+            Stream<Integer> s = java.util.Collections.unmodifiableList(b).stream();
+            b.add(4);
+            return s.toList();
+        });
+        add("late-synchronized-toList-add", () -> {
+            List<Integer> b = new ArrayList<>(List.of(1, 2, 3));
+            Stream<Integer> s = java.util.Collections.synchronizedList(b).stream();
+            b.add(4);
+            return s.toList();
+        });
+        add("unmodifiable-toList-peek-add", () -> {
+            List<Integer> b = new ArrayList<>(List.of(1, 2, 3));
+            return java.util.Collections.unmodifiableList(b).stream().peek(x -> { if (x == 1) b.add(9); }).toList();
+        });
+        add("unmodifiable-iter-first-pull-after-add", () -> {
+            List<Integer> b = new ArrayList<>(List.of(1, 2, 3));
+            Iterator<Integer> it = java.util.Collections.unmodifiableList(b).stream().map(x -> x).iterator();
+            b.add(4);
+            return pull(it);
+        });
+        add("unmodifiable-iter-unchanged", () -> pull(java.util.Collections.unmodifiableList(new ArrayList<>(List.of(1, 2, 3))).stream().map(x -> x).iterator()));
+        // Arrays.asList is a view of the array.
+        add("late-aslist-toList-write", () -> {
+            Integer[] b = {1, 2, 3};
+            Stream<Integer> s = Arrays.asList(b).stream();
+            b[2] = 7;
+            return s.toList();
+        });
+        add("late-aslist-iter-first-pull-write", () -> {
+            Integer[] b = {1, 2, 3};
+            Iterator<Integer> it = Arrays.asList(b).stream().map(x -> x).iterator();
+            b[2] = 7;
+            return pull(it);
+        });
+        add("late-aslist-window-toList-write", () -> {
+            Integer[] b = {1, 2, 3, 4};
+            Stream<Integer> s = Arrays.asList(b).subList(1, 4).stream();
+            b[3] = 9;
+            return s.toList();
+        });
+        add("aslist-window-iter-unchanged", () -> {
+            Integer[] b = {1, 2, 3, 4};
+            return pull(Arrays.asList(b).subList(1, 4).stream().map(x -> x).iterator());
+        });
+        add("aslist-iter-unchanged", () -> {
+            Integer[] b = {1, 2, 3};
+            return pull(Arrays.asList(b).stream().map(x -> x).iterator());
+        });
+        // Vector and Stack count a removal of an absent element as a modification.
+        add("vector-remove-absent-iterator", () -> modAfter(new java.util.Vector<>(List.of(1, 2, 3)), l -> l.remove((Object) 99)));
+        add("stack-remove-absent-iterator", () -> modAfter(stack(), l -> l.remove((Object) 99)));
+        add("vector-remove-present-iterator", () -> modAfter(new java.util.Vector<>(List.of(1, 2, 3)), l -> l.remove((Object) 1)));
+        add("vector-remove-index-iterator", () -> modAfter(new java.util.Vector<>(List.of(1, 2, 3)), l -> l.remove(0)));
+        add("vector-removeAll-absent-iterator", () -> modAfter(new java.util.Vector<>(List.of(1, 2, 3)), l -> l.removeAll(List.of(99))));
+        add("vector-retainAll-all-iterator", () -> modAfter(new java.util.Vector<>(List.of(1, 2, 3)), l -> l.retainAll(List.of(1, 2, 3))));
+        add("vector-removeIf-none-iterator", () -> modAfter(new java.util.Vector<>(List.of(1, 2, 3)), l -> l.removeIf(x -> false)));
+        add("arraylist-remove-absent-iterator", () -> modAfter(new ArrayList<>(List.of(1, 2, 3)), l -> l.remove((Object) 99)));
+        add("vector-toList-peek-remove-absent", () -> {
+            java.util.Vector<Integer> v = new java.util.Vector<>(List.of(1, 2, 3));
+            return v.stream().peek(x -> { if (x == 1) v.remove((Object) 99); }).toList();
+        });
+        add("stack-toList-peek-remove-absent", () -> {
+            java.util.Stack<Integer> v = stack();
+            return v.stream().peek(x -> { if (x == 1) v.remove((Object) 99); }).toList();
+        });
+        add("arraylist-toList-peek-remove-absent", () -> {
+            List<Integer> v = new ArrayList<>(List.of(1, 2, 3));
+            return v.stream().peek(x -> { if (x == 1) v.remove((Object) 99); }).toList();
+        });
+    }
+
+    static java.util.Stack<Integer> stack() {
+        java.util.Stack<Integer> s = new java.util.Stack<>();
+        s.addAll(List.of(1, 2, 3));
+        return s;
+    }
+
+    /** Take an iterator, run {@code op}, and say whether the iterator's next call fails fast. */
+    static String modAfter(List<Integer> l, java.util.function.Consumer<List<Integer>> op) {
+        Iterator<Integer> it = l.iterator();
+        op.accept(l);
+        try {
+            it.next();
+            return "no-cme";
+        } catch (java.util.ConcurrentModificationException e) {
+            return "cme";
+        }
+    }
+
     static {
         chars();
         iterator();
         toArray();
         review2();
+        review3();
     }
 
     /** How many rows there are. */
@@ -688,6 +881,42 @@ public final class Probe {
     public static String countedIterCmeAfterPushFilterOutTwo() {
         List<Integer> l = new ArrayList<>(List.of(1, 2));
         return pull(l.stream().filter(x -> { if (x == 1) l.add(9); return false; }).iterator());
+    }
+    /** An unmodifiable view's stream is the backing list's: the same partial push as an `ArrayList`'s. */
+    public static String countedUnmodifiableIterPeekAdd() {
+        List<Integer> b = new ArrayList<>(List.of(1, 2, 3));
+        return pull(java.util.Collections.unmodifiableList(b).stream().peek(x -> { if (x == 1) b.add(9); }).iterator());
+    }
+    /** An `Arrays.asList` view over an array written by a lambda: the contents moved under the pull. */
+    public static String countedAsListIterPeekWrite() {
+        Integer[] b = {1, 2, 3};
+        return pull(Arrays.asList(b).stream().peek(x -> { if (x == 1) b[2] = 7; }).iterator());
+    }
+    public static String countedAsListToListPeekWrite() {
+        Integer[] b = {1, 2, 3};
+        return String.valueOf(Arrays.asList(b).stream().peek(x -> { if (x == 1) b[2] = 7; }).toList());
+    }
+    public static String countedAsListWindowIterMidPullWrite() {
+        Integer[] b = {1, 2, 3, 4};
+        Iterator<Integer> it = Arrays.asList(b).subList(1, 4).stream().map(x -> x).iterator();
+        it.next();
+        b[3] = 9;
+        return pull(it);
+    }
+    public static String countedVectorIterPeekRemoveAbsent() {
+        java.util.Vector<Integer> v = new java.util.Vector<>(List.of(1, 2, 3));
+        return pull(v.stream().peek(x -> { if (x == 1) v.remove((Object) 99); }).iterator());
+    }
+    public static String countedStackIterPeekRemoveAbsent() {
+        java.util.Stack<Integer> v = stack();
+        return pull(v.stream().peek(x -> { if (x == 1) v.remove((Object) 99); }).iterator());
+    }
+    public static String countedVectorIterBetweenPullsRemoveAbsent() {
+        java.util.Vector<Integer> v = new java.util.Vector<>(List.of(1, 2, 3));
+        Iterator<Integer> it = v.stream().map(x -> x).iterator();
+        it.next();
+        v.remove((Object) 99);
+        return pull(it);
     }
     static Iterator<Integer> kept;
 

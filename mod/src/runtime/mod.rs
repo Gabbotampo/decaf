@@ -38137,7 +38137,14 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 values = values[*from as usize..*to as usize].to_vec();
             }
+            let from = match args {
+                [_, Value::Int(from), _] => *from as usize,
+                _ => 0,
+            };
             let stream = self.new_stream(class, method, values);
+            // The JDK's `ArraySpliterator` keeps the array and reads it as it
+            // traverses (`stream_pipeline.rs`).
+            self.mark_array_source(&stream, array, from);
             self.mark_sized(&stream);
             return Ok(Some(stream));
         }
@@ -38145,6 +38152,7 @@ impl<H: Host> Runtime<'_, H> {
             && ((r.name == "of" && r.descriptor.contains("Ljava/util/stream/Stream;"))
                 || (r.name == "empty" && r.descriptor == "()Ljava/util/stream/Stream;"))
         {
+            let mut array_source = None;
             let values = if r.name == "empty" {
                 Vec::new()
             } else if args.len() == 1 && r.descriptor.starts_with("([Ljava/lang/Object;)") {
@@ -38155,11 +38163,15 @@ impl<H: Host> Runtime<'_, H> {
                 if args[0] == Value::Ref(None) {
                     return self.host.unknown_operand_call(r).map(Some);
                 }
+                array_source = Some(args[0].clone());
                 self.array(&args[0])?.into_owned()
             } else {
                 args.to_vec()
             };
             let stream = self.new_stream(class, method, values);
+            if let Some(array) = &array_source {
+                self.mark_array_source(&stream, array, 0);
+            }
             self.mark_sized(&stream);
             return Ok(Some(stream));
         }

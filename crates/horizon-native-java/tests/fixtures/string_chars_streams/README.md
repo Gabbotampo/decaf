@@ -84,3 +84,19 @@ Review round 2 (`slice-*`, `of-*`, `*-rangeClosed-*`, `collect-*-accumulator`, `
 element (only `of(T...)` unpacks), `rangeClosed(MAX, MAX)` holds `MAX`, and a primitive stream's
 `collect(supplier, accumulator, combiner)` calls the accumulator as `ObjIntConsumer`/`ObjLongConsumer`/
 `ObjDoubleConsumer` (class `Acc` has all four `accept` overloads, the row shows which one ran).
+
+Review round 3 (`late-array-*`, `late-unmodifiable-*`, `late-synchronized-*`, `unmodifiable-*`, `late-aslist-*`,
+`aslist-*`, `vector-*`, `stack-*`, `arraylist-*`): a source the JDK reads when the pipeline runs, not when
+the stream is made. `Arrays.stream(array[, from, to])` and `Stream.of(T...)` keep the array: a write
+before the terminal, between two pulls of an iterator or by a lambda ahead of the traversal is seen (an
+`ArraySpliterator` reads `a[i]` as it goes), so `toArray(generator)`, `toList()`, `forEach`, `limit`,
+`sorted`, `Stream.concat` and an iterator with a stage read the array as it is then. A
+`Collections.unmodifiableX`/`synchronizedX` view's `stream()` is its backing collection's (late binding,
+fail-fast on the backing `modCount`). An `Arrays.asList` view and its `subList` window bind late and have
+no `modCount`: what they hold when the traversal starts is read, and a change under a traversal is
+counted (`countedAsList*`). `Vector`/`Stack` `remove(Object)` bumps `modCount` for an absent element
+(`ArrayList`'s does not; `removeAll`, `retainAll` and `removeIf` that change nothing do not bump either),
+so a lambda that does it makes the next check throw (`vector-*`, `stack-*`); the partial-push and
+between-pulls iterator shapes stay counted (`countedUnmodifiableIterPeekAdd`, `countedVector*`,
+`countedStack*`, `countedAsList*`). A stage-less `Arrays.stream(array).iterator()` is still the host
+list iterator over a copy (it runs no lambda, nothing counts it).

@@ -90,6 +90,9 @@ struct Bound {
     /// The host collection the source reads, and its `modCount` when the
     /// first pull bound it.
     origin: Option<OriginBound>,
+    /// The marker of an array source: each pull reads its element from the
+    /// array as it is then (`ArraySpliterator.tryAdvance`).
+    array: Option<String>,
 }
 
 #[derive(Debug)]
@@ -401,6 +404,14 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     fn stream_iter_bind(&mut self, marker: &str) -> Result<Option<Bound>, NativeError> {
         use crate::runtime::mod_count::ModVerdict;
         let origin = self.pipelines.origins.get(marker).cloned();
+        let array = self
+            .pipelines
+            .arrays
+            .contains_key(marker)
+            .then(|| marker.to_owned());
+        if array.is_some() {
+            self.bind_sources(marker)?;
+        }
         let mut bound_origin = None;
         if let Some(origin) = origin {
             self.bind_sources(marker)?;
@@ -432,6 +443,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             values,
             next: 0,
             origin: bound_origin,
+            array,
         }))
     }
 
@@ -441,7 +453,10 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     fn stream_iter_element(&mut self, bound: &mut Bound) -> Result<Option<Value>, NativeError> {
         use crate::runtime::mod_count::ModVerdict;
         let index = bound.next;
-        let value = bound.values[index].clone();
+        let mut value = bound.values[index].clone();
+        if let Some(marker) = &bound.array {
+            value = self.array_source_element(marker, index)?.unwrap_or(value);
+        }
         bound.next += 1;
         let Some(source) = &bound.origin else {
             return Ok(Some(value));

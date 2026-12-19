@@ -323,6 +323,17 @@ struct Origin {
     sub_list_expected: Option<crate::runtime::mod_count::ModStamp>,
 }
 
+/// The array an `Arrays.stream` or `Stream.of(T...)` source reads, and where
+/// its elements start in it. The JDK's `ArraySpliterator` keeps the array
+/// itself and reads each element as the traversal reaches it, so a write
+/// between the stream's making and its terminal, or between two pulls, or by a
+/// lambda ahead of the traversal, is seen.
+#[derive(Clone, Debug)]
+struct ArraySource {
+    array: Value,
+    from: usize,
+}
+
 /// A stream over a map view's copy: what the map was when it was made.
 #[derive(Clone, Debug)]
 struct ViewOrigin {
@@ -343,6 +354,14 @@ const FAIL_FAST: &[&str] = &[
     "java/util/LinkedHashSet",
     "java/util/TreeSet",
 ];
+
+/// The views of an array (`Arrays.asList` and its `subList` windows): no
+/// `modCount`, a fixed size, and a spliterator that reads the array as it
+/// traverses. A stream over one binds late too, and a write to the array
+/// before or during the traversal is seen, which only the elements the view
+/// holds now can tell (`array_views.rs`): a change under a traversal is
+/// counted, as is any collection without a `modCount`.
+const ARRAY_VIEWS: &[&str] = &[crate::runtime::array_views::CLASS, crate::runtime::array_views::WINDOW_CLASS];
 
 /// The lists whose bulk traversal visits only the elements it bound to when
 /// elements are appended behind it (an array or node walk bounded by the
@@ -376,6 +395,8 @@ pub(crate) struct Pipelines {
     next_drive: u64,
     /// Value-list sources over a fail-fast host collection.
     origins: BTreeMap<String, Origin>,
+    /// Value-list sources over an array (`Arrays.stream`, `Stream.of(T...)`).
+    arrays: BTreeMap<String, ArraySource>,
     /// Value-list sources over a map's `keySet()`/`values()`/`entrySet()`
     /// copy: the map, its `modCount` and its entries when the stream was
     /// made.
@@ -896,12 +917,23 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     /// is a fail-fast host collection, the stream binds late and checks for
     /// modification.
     pub(crate) fn mark_stream_origin(&mut self, stream: &Value, collection: &Value) {
-        let (Some(marker), Some(source)) = (expect_ref(stream), expect_ref(collection)) else {
+        let (Some(marker), Some(_)) = (expect_ref(stream), expect_ref(collection)) else {
             return;
         };
         if let Some(entry) = self.streams.get_mut(marker) {
             entry.origin = Some(collection.clone());
         }
+        // `Collections.unmodifiableX`/`synchronizedX` hand out the backing
+        // collection's own `stream()` (`c.stream()`): it binds to that
+        // collection late and fails fast on its `modCount`.
+        let backing = self
+            .unwrap_collection_view_marker(collection)
+            .filter(|backing| Some(backing) != expect_ref(collection))
+            .map(|backing| crate::runtime::jar_object::stored_value(&backing));
+        let collection = backing.as_ref().unwrap_or(collection);
+        let Some(source) = expect_ref(collection) else {
+            return;
+        };
         // A map view's copy: the JDK's view binds late and fails fast on its
         // map, which the copy cannot; a write to the map before the
         // traversal ends is counted.
@@ -922,7 +954,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             return;
         }
         let class = crate::runtime::jar_object::marker_class(source).unwrap_or("");
-        if FAIL_FAST.contains(&class) && self.host.holds_collection(collection) {
+        if (FAIL_FAST.contains(&class) || ARRAY_VIEWS.contains(&class))
+            && self.host.holds_collection(collection)
+        {
             let sub_list_expected = self
                 .host
                 .sub_list_link(source)
@@ -938,6 +972,49 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         }
     }
 
+    /// Mark a value-list source as the elements of `array` from `from`
+    /// (`Arrays.stream(array[, from, to])`, `Stream.of(array)`).
+    pub(crate) fn mark_array_source(&mut self, stream: &Value, array: &Value, from: usize) {
+        if let Some(marker) = expect_ref(stream) {
+            self.pipelines.arrays.insert(
+                marker.clone(),
+                ArraySource {
+                    array: array.clone(),
+                    from,
+                },
+            );
+        }
+    }
+
+    /// The array's elements now, for the `len` elements source `marker`
+    /// holds (`None` for a source that is not an array's).
+    fn array_source_values(
+        &self,
+        marker: &str,
+        len: usize,
+    ) -> Result<Option<Vec<Value>>, NativeError> {
+        let Some(source) = self.pipelines.arrays.get(marker) else {
+            return Ok(None);
+        };
+        let data = self.array_data(&source.array)?.values();
+        Ok(data
+            .get(source.from..source.from + len)
+            .map(<[Value]>::to_vec))
+    }
+
+    /// Element `index` of source `marker`'s array, as the traversal reads it
+    /// now (`None` for a source that is not an array's).
+    pub(crate) fn array_source_element(
+        &self,
+        marker: &str,
+        index: usize,
+    ) -> Result<Option<Value>, NativeError> {
+        let Some(source) = self.pipelines.arrays.get(marker) else {
+            return Ok(None);
+        };
+        Ok(self.array_data(&source.array)?.load(source.from + index))
+    }
+
     /// The host collection's elements now.
     fn origin_items(&self, origin: &Origin) -> Result<Vec<Value>, NativeError> {
         crate::runtime::runtime_collection_values(self.host, &origin.collection)
@@ -950,6 +1027,16 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let _level = crate::runtime::host_recursion::enter()?;
         match self.chain(stream)?.0 {
             Source::Values(marker) => {
+                // An array source binds to the array's elements now.
+                let held = self
+                    .streams
+                    .get(&marker)
+                    .map_or(0, |entry| entry.values.len());
+                if let Some(values) = self.array_source_values(&marker, held)?
+                    && let Some(entry) = self.streams.get_mut(&marker)
+                {
+                    entry.values = values;
+                }
                 if let Some(origin) = self.pipelines.origins.get(&marker).cloned() {
                     let values = self.origin_items(&origin)?;
                     if let Some(entry) = self.streams.get_mut(&marker) {
@@ -1858,7 +1945,8 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         // A pulled push binds a collection at its first pull, not now.
         if !pulled
             && let Source::Values(marker) = &source
-            && self.pipelines.origins.contains_key(marker)
+            && (self.pipelines.origins.contains_key(marker)
+                || self.pipelines.arrays.contains_key(marker))
         {
             self.bind_sources(marker)?;
         }
@@ -1910,10 +1998,17 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                     .unwrap_or_default();
                 let origin = self.pipelines.origins.get(marker).cloned();
                 let Some(origin) = origin else {
-                    for value in values {
+                    // An array's element is read as the traversal reaches it.
+                    let array = self.pipelines.arrays.contains_key(marker);
+                    for (index, value) in values.into_iter().enumerate() {
                         if self.stop_pulling(id)? {
                             break;
                         }
+                        let value = if array {
+                            self.array_source_element(marker, index)?.unwrap_or(value)
+                        } else {
+                            value
+                        };
                         self.accept(id, 0, value)?;
                     }
                     return self.check_view_origin(marker);

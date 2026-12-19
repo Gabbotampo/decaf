@@ -269,6 +269,41 @@ fn the_shapes_not_modelled_stay_counted() {
             "countedIterCmeAfterPushFilterOutTwo",
             "java/util/Iterator#hasNext()Z",
         ),
+        // An unmodifiable view's stream is its backing list's: a lambda that
+        // changed the list leaves the same partial push as an `ArrayList`'s.
+        (
+            "countedUnmodifiableIterPeekAdd",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        // An `Arrays.asList` view whose array a lambda wrote: the contents
+        // moved under the traversal, which a copy cannot follow.
+        (
+            "countedAsListIterPeekWrite",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedAsListToListPeekWrite",
+            "java/util/Arrays$ArrayList#spliterator()Ljava/util/Spliterator;",
+        ),
+        (
+            "countedAsListWindowIterMidPullWrite",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        // A `Vector`/`Stack` counts a removal of an absent element as a
+        // structural change: the partial push after the check threw, and a
+        // change between two pulls, are counted as an `ArrayList`'s are.
+        (
+            "countedVectorIterPeekRemoveAbsent",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedStackIterPeekRemoveAbsent",
+            "java/util/Iterator#hasNext()Z",
+        ),
+        (
+            "countedVectorIterBetweenPullsRemoveAbsent",
+            "java/util/Iterator#hasNext()Z",
+        ),
         // `DoubleStream.sum()` adds with compensation (ten `0.1`s are `1.0`).
         (
             "countedDoubleSumCompensated",
