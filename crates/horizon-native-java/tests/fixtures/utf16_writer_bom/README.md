@@ -51,10 +51,11 @@ line per row (`-` is no bytes). Run it in an empty directory: the file routes cr
 J=/usr/lib/jvm/java-25-openjdk/bin
 mkdir -p scratch && cd scratch
 "$J/javac" --release 21 -d . ../demo/Probe.java
-"$J/java" -XX:ActiveProcessorCount=1 -Xmx512m -cp . demo.Probe > java25.txt
+LC_ALL=en_US.UTF-8 "$J/java" -XX:ActiveProcessorCount=1 -Xmx512m -cp . demo.Probe > java25.txt
 ```
 
-The `IOException` rows print the class only (the message is the operating system's, in its locale) unless the
+`LC_ALL=en_US.UTF-8` keeps the operating system's error texts (`No such file or directory`) in English and the native
+encoding UTF-8, as the committed file has them (see the fourth review below). The `IOException` rows print the class only (the message is the operating system's, in its locale) unless the
 message is `Stream closed` or `Invalid file path`. `prop.nativeencoding` and `prop.stdoutencoding` depend on the
 environment of the machine that ran the probe: the runtime counts them.
 
@@ -75,7 +76,8 @@ What stays counted, and why (each is a row of `java25.txt` the runtime does not 
   every text with a U+FFFD that reaches a writer is counted too, a genuine U+FFFD with it (the
   runtime cannot tell the two apart);
 - a read of a `ByteArrayOutputStream` while a writer over it holds text back (no flush or close
-  since the last write), more than 2000 units held back (the encoder spills at 8192 bytes), a
+  since the last write), more than 170 units held back (a run of small writes reaches the sink once the encoder
+  holds more than 512 bytes; `r4.spill.*`), a
   second writer over the same stream (its own buffer, its own byte-order mark), raw `write(int)`
   or `write(byte[])` to the stream or its `PrintStream`, `reset`, `writeTo`, `toString(charset)`,
   and `toString()` of UTF-16 or non-ASCII bytes;
@@ -94,7 +96,7 @@ What stays counted, and why (each is a row of `java25.txt` the runtime does not 
 - a flush, `checkError` or close of a writer (also of the stream `Files.newOutputStream` opened) that
   another writer above it wraps while that one holds text back (the outer buffer is not the inner
   one's), a write, flush or print on a writer whose inner
-  writer or stream was closed on its own, a `File.length()` of a file a writer has held more than 2000
+  writer or stream was closed on its own, a `File.length()` of a file a writer has held more than 170
   units for, a second writer opened for appending while another is still open over the same file, and
   `Files.newBufferedWriter` or `newOutputStream` with options other than the default truncating ones
   (`open_options.rs` counts those).
@@ -196,7 +198,8 @@ runtime does not follow it.
   throws nothing, for both it and a `FileOutputStream` (`r4.os.*`, `r4.fos.*`); an empty range at an offset other than 0
   is counted.
 - `Reader.skip(long)` over `FileReader`, `BufferedReader`, `InputStreamReader`, `StringReader` and a `Reader` reference
-  answers the count (it failed on the `long` argument); a negative count is counted (`r4.skip.*`).
+  answers the count (it failed on the `long` argument); a negative count is counted (`r4.skip.*`). A skip that stops
+  between the two halves of a surrogate pair is counted (see the fifth review below).
 - `System.getProperty(key)` and `(key, default)` throw the `NullPointerException` and `IllegalArgumentException` Java
   throws for a null and an empty key; `path.separator`, `java.io.tmpdir`, `java.specification.version`, `java.version`
   (`25.0.5.1`, the oracle JDK's) and `java.class.version` are answered; the properties the JVM always sets that depend on the
@@ -204,3 +207,14 @@ runtime does not follow it.
   program set them (`r4.prop.*`; the `r4.prop.m.*` rows print only whether the property is set).
 - A counted `read` of a `java.io` reader or stream answers `-1`, the end of the input, instead of `0`: the loop
   `while ((c = reader.read()) != -1)` ends on the counted call instead of spinning on it (`r4.loop.*`).
+
+Fifth review (a final pass before the pull request): 13 rows appended after the fourth block (the probe's `R4_TAIL`), so
+every earlier line is unchanged.
+
+- `Reader.skip` that stops between the two halves of a surrogate pair is counted: the model rebuilt the rest as text and
+  read back U+FFFD where Java reads the lone low surrogate `56832` (`r4.skip.pair.split.*`). Skipping the whole pair is
+  answered (`r4.skip.pair.whole.*`). A `FileInputStream` or `ByteArrayInputStream` skip reads the stream's own bytes, so it
+  is exact inside a UTF-8 sequence too (`r4.skip.utf8.*`); a byte stream the model holds only as text counts such a skip.
+- A run of small writes reaches the file once the encoder holds more than 512 bytes (600 `write("A")` through a UTF-8
+  `FileWriter`: `File.length()` is 512 before the close). The model counts a held-back file from 171 units on, the most
+  that is sure to fit in 512 bytes (`r4.spill.*`).

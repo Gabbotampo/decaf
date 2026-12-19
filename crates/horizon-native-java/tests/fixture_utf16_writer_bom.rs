@@ -261,7 +261,7 @@ fn rows_that_cannot_be_shown_exact_stay_counted() {
         "bos.size.unflushed|UTF-8|ascii",
         "bos.osw.innerflush|UTF-8|bmp",
         "bos.pw.noflush|UTF-16|bmp",
-        // More text than the encoder's 8192-byte buffer holds back.
+        // More text than the encoder is sure to hold back (512 bytes for a run of small writes).
         "bos.osw.big|UTF-8|bmp",
         "file.osw.big|UTF-16|bmp",
         // Two writers, each with its own buffer and byte-order mark, over one stream.
@@ -1039,6 +1039,33 @@ fn skip_over_every_reader_class_counts_characters() {
         "r4.skip.zero",
     ]);
     runner.r4_counted(&["r4.skip.neg.br", "r4.skip.neg.fr"]);
+    // A skip that stops between the halves of a pair leaves Java at a lone low surrogate, which the
+    // model's text cannot hold (it read back U+FFFD); skipping the whole pair or
+    // sequence is exact.
+    runner.r4_counted(&[
+        "r4.skip.pair.split.fr",
+        "r4.skip.pair.split.br",
+        "r4.skip.pair.split.sr",
+        "r4.skip.pair.split.readline",
+    ]);
+    // A `FileInputStream` or `ByteArrayInputStream` reads its own bytes, so it stops anywhere exactly.
+    runner.r4_exact(&[
+        "r4.skip.pair.whole.fr",
+        "r4.skip.pair.whole.sr",
+        "r4.skip.utf8.whole.fis",
+        "r4.skip.utf8.split.fis",
+        "r4.skip.utf8.whole.bais",
+        "r4.skip.utf8.split.bais",
+    ]);
+}
+
+#[test]
+fn file_length_while_a_writer_holds_a_run_of_small_writes_is_counted() {
+    let mut runner = Runner::new("utf16-writer-bom-r4-spill");
+    // JDK 25 writes the first 512 bytes to the file once a run of small writes fills the encoder.
+    runner.r4_counted(&["r4.spill.small.utf8", "r4.spill.small.utf16"]);
+    // 170 units of at most 3 bytes stay held back: nothing reached the file yet.
+    runner.r4_exact(&["r4.spill.under.utf8"]);
 }
 
 #[test]

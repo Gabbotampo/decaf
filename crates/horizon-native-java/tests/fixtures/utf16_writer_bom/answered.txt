@@ -1831,3 +1831,10 @@ r4.prop.empty|UTF-8|ascii
 r4.prop.null2|UTF-8|ascii
 r4.prop.empty2|UTF-8|ascii
 r4.prop.default|UTF-8|ascii
+r4.skip.pair.whole.fr|UTF-8|ascii
+r4.skip.pair.whole.sr|UTF-8|ascii
+r4.skip.utf8.whole.fis|UTF-8|ascii
+r4.spill.under.utf8|UTF-8|ascii
+r4.skip.utf8.split.fis|UTF-8|ascii
+r4.skip.utf8.whole.bais|UTF-8|ascii
+r4.skip.utf8.split.bais|UTF-8|ascii

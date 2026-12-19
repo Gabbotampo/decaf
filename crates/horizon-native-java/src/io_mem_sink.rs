@@ -2,8 +2,8 @@
 //!
 //! The runtime keeps the text a writer chain was given, per sink, and encodes it with the sink's
 //! charset when a file is committed or a `ByteArrayOutputStream` is read. That is Java's answer
-//! only while the chain is *settled*: Java's `OutputStreamWriter` holds up to 8192 bytes back until
-//! `flush`/`close`, a `BufferedWriter` holds up to 8192 chars, each `OutputStreamWriter` writes its
+//! only while the chain is *settled*: Java's `OutputStreamWriter` holds encoded bytes back until
+//! `flush`/`close` (from 512 bytes on, small writes reach the sink), a `BufferedWriter` holds up to 8192 chars, each `OutputStreamWriter` writes its
 //! own UTF-16 byte-order mark, and a raw `write(int)` to the byte stream goes around the writers
 //! altogether. This module tracks the chain so that a read of a `ByteArrayOutputStream` is
 //! answered only when the text is exactly what the stream holds (`jdk-25.0.5` oracle:
@@ -12,9 +12,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most UTF-16 units a writer may hold unflushed before Java could have spilled some of them to
-/// the sink. `StreamEncoder` buffers 8192 bytes and a unit encodes to at most 3 bytes in the
-/// charsets the model encodes (a pair is 4 bytes for two units), so 2000 units stay below it.
-pub(crate) const SPILL_UNITS: usize = 2000;
+/// the sink. On JDK 25 a run of small writes reaches the file once the encoder holds more than 512
+/// bytes (one large write grows the buffer instead, so this bound is the cautious one). A unit
+/// encodes to at most 3 bytes in the charsets the model encodes (a pair is 4 bytes for two units),
+/// plus a 2-byte UTF-16 byte-order mark, so 170 units stay within 512 bytes.
+pub(crate) const SPILL_UNITS: usize = 170;
 
 /// Bookkeeping for the writers over modelled byte sinks.
 #[derive(Default)]

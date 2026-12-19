@@ -38173,6 +38173,15 @@ impl<H: Host> Runtime<'_, H> {
                             return self.host.unknown_operand_call(r).map(Some);
                         }
                         let requested = usize::try_from(requested).unwrap_or(usize::MAX);
+                        // The model holds the stream's bytes as text, so it cannot stop inside a
+                        // UTF-8 sequence: the next `read()` is a continuation byte. Counted.
+                        if self
+                            .string_readers
+                            .get(&marker)
+                            .is_some_and(|text| !text.is_char_boundary(requested.min(text.len())))
+                        {
+                            return self.host.unknown_operand_call(r).map(Some);
+                        }
                         let text = self.string_readers.remove(&marker).unwrap_or_default();
                         let mut bytes = text.into_bytes();
                         let skipped = requested.min(bytes.len());
@@ -38292,6 +38301,14 @@ impl<H: Host> Runtime<'_, H> {
                             .unwrap_or_default();
                         let mut units = text.encode_utf16().collect::<Vec<_>>();
                         let skipped = requested.min(units.len());
+                        // Stopping between the two halves of a pair leaves Java's reader at the lone
+                        // low surrogate, which the model's text cannot hold. Counted.
+                        if units
+                            .get(skipped)
+                            .is_some_and(|unit| (0xDC00..=0xDFFF).contains(unit))
+                        {
+                            return self.host.unknown_operand_call(r).map(Some);
+                        }
                         units.drain(..skipped);
                         self.string_readers
                             .insert(marker.clone(), String::from_utf16_lossy(&units));

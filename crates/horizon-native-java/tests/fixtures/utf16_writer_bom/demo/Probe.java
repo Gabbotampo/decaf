@@ -261,6 +261,19 @@ public final class Probe {
         "r4.prop.default",
         "r4.loop.fr.rewrite", "r4.loop.isr.bais", "r4.loop.br.rewrite",
     };
+    /**
+     * `skip` that ends inside a surrogate pair (the reader is left at the low surrogate) or inside
+     * a UTF-8 sequence (the byte stream is left at a continuation byte), and the controls that
+     * skip the whole pair or sequence; then `File.length()` while a writer holds a run of small
+     * writes back (`r4.spill.*`). Appended after the other rows so their lines stay as they were.
+     */
+    static final String[] R4_TAIL = {
+        "r4.skip.pair.split.fr", "r4.skip.pair.split.br", "r4.skip.pair.split.sr",
+        "r4.skip.pair.split.readline", "r4.skip.pair.whole.fr", "r4.skip.pair.whole.sr",
+        "r4.skip.utf8.split.fis", "r4.skip.utf8.whole.fis",
+        "r4.spill.small.utf8", "r4.spill.small.utf16", "r4.spill.under.utf8",
+        "r4.skip.utf8.split.bais", "r4.skip.utf8.whole.bais",
+    };
     static final String[] R4_ROUTES = r4Routes();
     static final String[] R4_CHARSETS = {"UTF-8"};
 
@@ -269,6 +282,7 @@ public final class Probe {
         for (String key : MACHINE_KEYS) {
             all.add("r4.prop.m." + key);
         }
+        all.addAll(Arrays.asList(R4_TAIL));
         return all.toArray(new String[0]);
     }
 
@@ -3804,6 +3818,102 @@ public final class Probe {
                     String first = reader.readLine();
                     long skipped = reader.skip(2);
                     return units(first) + " " + skipped + " " + units(String.valueOf((char) reader.read()));
+                });
+            case "r4.skip.pair.split.fr":
+                return r4read(file -> {
+                    Files.writeString(file, "\uD83D\uDE00b", StandardCharsets.UTF_8);
+                    FileReader reader = new FileReader(file.toFile(), StandardCharsets.UTF_8);
+                    long skipped = reader.skip(1);
+                    return skipped + " " + reader.read() + "," + reader.read() + "," + reader.read();
+                });
+            case "r4.skip.pair.split.br":
+                return r4read(file -> {
+                    Files.writeString(file, "\uD83D\uDE00b", StandardCharsets.UTF_8);
+                    BufferedReader reader = new BufferedReader(new FileReader(file.toFile(), StandardCharsets.UTF_8));
+                    long skipped = reader.skip(1);
+                    return skipped + " " + reader.read() + "," + reader.read() + "," + reader.read();
+                });
+            case "r4.skip.pair.split.sr":
+                return r4read(file -> {
+                    Reader reader = new StringReader("\uD83D\uDE00b");
+                    long skipped = reader.skip(1);
+                    return skipped + " " + reader.read() + "," + reader.read() + "," + reader.read();
+                });
+            case "r4.skip.pair.split.readline":
+                return r4read(file -> {
+                    Files.writeString(file, "\uD83D\uDE00\nb", StandardCharsets.UTF_8);
+                    BufferedReader reader = new BufferedReader(new FileReader(file.toFile(), StandardCharsets.UTF_8));
+                    long skipped = reader.skip(1);
+                    return skipped + " " + units(reader.readLine()) + " " + units(reader.readLine());
+                });
+            case "r4.skip.pair.whole.fr":
+                return r4read(file -> {
+                    Files.writeString(file, "\uD83D\uDE00b", StandardCharsets.UTF_8);
+                    FileReader reader = new FileReader(file.toFile(), StandardCharsets.UTF_8);
+                    long skipped = reader.skip(2);
+                    return skipped + " " + reader.read() + "," + reader.read();
+                });
+            case "r4.skip.pair.whole.sr":
+                return r4read(file -> {
+                    Reader reader = new StringReader("\uD83D\uDE00b");
+                    long skipped = reader.skip(2);
+                    return skipped + " " + reader.read() + "," + reader.read();
+                });
+            case "r4.skip.utf8.split.fis":
+                return r4read(file -> {
+                    Files.writeString(file, "\u00E9b", StandardCharsets.UTF_8);
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    long skipped = in.skip(1);
+                    return skipped + " " + in.read() + "," + in.read() + "," + in.read();
+                });
+            case "r4.skip.utf8.whole.fis":
+                return r4read(file -> {
+                    Files.writeString(file, "\u00E9b", StandardCharsets.UTF_8);
+                    FileInputStream in = new FileInputStream(file.toFile());
+                    long skipped = in.skip(2);
+                    return skipped + " " + in.read() + "," + in.read();
+                });
+            case "r4.skip.utf8.split.bais":
+                return r4read(file -> {
+                    InputStream in = new ByteArrayInputStream("\u00E9b".getBytes(StandardCharsets.UTF_8));
+                    long skipped = in.skip(1);
+                    return skipped + " " + in.read() + "," + in.read() + "," + in.read();
+                });
+            case "r4.skip.utf8.whole.bais":
+                return r4read(file -> {
+                    InputStream in = new ByteArrayInputStream("\u00E9b".getBytes(StandardCharsets.UTF_8));
+                    long skipped = in.skip(2);
+                    return skipped + " " + in.read() + "," + in.read();
+                });
+            case "r4.spill.small.utf8":
+                return r4read(file -> {
+                    Writer writer = new FileWriter(file.toFile(), StandardCharsets.UTF_8);
+                    for (int i = 0; i < 600; i++) {
+                        writer.write("A");
+                    }
+                    long held = file.toFile().length();
+                    writer.close();
+                    return held + " " + file.toFile().length();
+                });
+            case "r4.spill.small.utf16":
+                return r4read(file -> {
+                    Writer writer = new OutputStreamWriter(new FileOutputStream(file.toFile()), StandardCharsets.UTF_16);
+                    for (int i = 0; i < 300; i++) {
+                        writer.write("A");
+                    }
+                    long held = file.toFile().length();
+                    writer.close();
+                    return held + " " + file.toFile().length();
+                });
+            case "r4.spill.under.utf8":
+                return r4read(file -> {
+                    Writer writer = new FileWriter(file.toFile(), StandardCharsets.UTF_8);
+                    for (int i = 0; i < 170; i++) {
+                        writer.write("\u00E9");
+                    }
+                    long held = file.toFile().length();
+                    writer.close();
+                    return held + " " + file.toFile().length();
                 });
             case "r4.skip.zero":
                 return r4read(file -> {
