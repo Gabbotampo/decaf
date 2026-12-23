@@ -106,7 +106,7 @@ impl<H: Host> Runtime<'_, H> {
                 (None, _) => return self.host.unknown_operand_call(r).map(Some),
             }
         }
-        // Only plain paths (`io_plain_path`: the file system resolves a `.` or `..` segment, an
+        // Only plain paths (`io_plain_path`: the file system resolves a `..` or a last `.`, an
         // empty path or a NUL, and refuses a name that is too long, by what it holds, not by the
         // text) between files the model holds: a directory that holds entries or that the model
         // did not make (Java copies none of its entries and moves all of them), a path below a regular file and a target below a directory the

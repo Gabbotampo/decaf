@@ -35566,11 +35566,13 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// Whether every segment of the path `raw`, as the program spelt it, is a plain name: no `.`
-    /// or `..` segment (the model resolves them by the text, the file system by the directories
-    /// they pass through, so a missing directory before a `..` changes the answer), no NUL, no
-    /// empty segment (a leading root apart) and no name or path the file system refuses for its
-    /// length, and neither the root nor `/tmp`. Any other path is counted by the writers, readers and the `File` calls that open
+    /// Whether the text of the path `raw`, as the program spelt it, says which file it names: no
+    /// `..` segment (the model resolves it by the text, the file system by the directories it
+    /// passes through, so a missing directory before a `..` changes the answer), no `.` as the
+    /// last segment (it asks for a directory: `x.json/.` is `Not a directory`; one before the
+    /// last names no other file, `./x` is `x`), no NUL, no empty segment (a leading root apart)
+    /// and no name or path the file system refuses for its length, and neither the root nor
+    /// `/tmp`. Any other path is counted by the writers, readers and the `File` calls that open
     /// or create a file.
     fn io_plain_path(raw: &str) -> bool {
         const NAME_MAX: usize = 255;
@@ -35580,14 +35582,16 @@ impl<H: Host> Runtime<'_, H> {
         }
         // The file system's root and the host's temporary directory are the host's, which
         // the model holds no entries of: what they are, hold and answer is Java's own.
-        if matches!(raw.trim_end_matches('/'), "" | "/tmp") {
+        if raw.starts_with('/')
+            && matches!(host_path::sandbox_canonical(raw).as_str(), "/" | "/tmp")
+        {
             return false;
         }
         let body = raw.strip_prefix('/').unwrap_or(raw);
-        body.is_empty()
-            || body.split('/').all(|name| {
-                !name.is_empty() && name != "." && name != ".." && name.len() <= NAME_MAX
-            })
+        body.rsplit('/').next() != Some(".")
+            && body
+                .split('/')
+                .all(|name| !name.is_empty() && name != ".." && name.len() <= NAME_MAX)
     }
 
     /// The path a value names as the program spelt it (a `Path` as `UnixPath` keeps it, a `File`
@@ -35646,9 +35650,10 @@ impl<H: Host> Runtime<'_, H> {
         self.io_other_writer_open("", &host_path::sandbox_canonical(path))
     }
 
-    /// The text `Files.write(path, lines)` writes: every line of a list of strings and a line
-    /// separator after it (`\n` here). `None` for lines the model cannot read as that (a set, any
-    /// other iterable, a `null` or a character sequence that is not a `String`).
+    /// The text `Files.write(path, lines)` writes: every line of a list of strings and the launch's
+    /// line separator after it, as `println` and `newLine` end a line. `None` for lines the model
+    /// cannot read as that (a set, any other iterable, a `null` or a character sequence that is not
+    /// a `String`), and for a line when the launch did not give the separator.
     fn io_lines_text(&self, lines: &Value) -> Option<String> {
         if self.host_collection_kind(lines) != Some(object_methods::CollectionKind::List) {
             return None;
@@ -35659,7 +35664,7 @@ impl<H: Host> Runtime<'_, H> {
                 return None;
             };
             text.push_str(line);
-            text.push('\n');
+            text.push_str(self.host.initial_line_separator()?);
         }
         Some(text)
     }
@@ -36173,9 +36178,10 @@ impl<H: Host> Runtime<'_, H> {
             Some("Ljava/lang/String;") => {
                 jdk_model::canonical_charset(expect_ref(args.get(1)?)?).map(str::to_owned)
             }
-            // The decoders the runtime models are UTF-8's (`charset_decoder.rs`).
+            // The decoder's own charset, for the decoders `Charset.newDecoder` made here
+            // (`charset_decoder.rs`); any other decoder is not known.
             Some("Ljava/nio/charset/CharsetDecoder;") => {
-                expect_ref(args.get(1)?).map(|_| "UTF-8".into())
+                charset_decoder::decoder_charset(expect_ref(args.get(1)?)?).map(str::to_owned)
             }
             _ => None,
         }
@@ -36794,7 +36800,7 @@ impl<H: Host> Runtime<'_, H> {
                             | "isSymbolicLink"
                             | "isExecutable"
                     );
-                    // Opening a file whose path is not plain names (`..`, `.`, an empty segment,
+                    // Opening a file whose path is not plain (`..`, a last `.`, an empty segment,
                     // a NUL) or reading a directory is counted, and so is any other call on a
                     // path a writer has open: the writer has its own buffer and its own offset in
                     // the file (a rewrite under it leaves the bytes past its offset), which the
@@ -37308,6 +37314,15 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 if Self::io_unmodelled_stream_argument(r, args) {
                     self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
+                // An encoder writes in its own charset, with its own replacement and error
+                // actions, none of which the model reads: counted, and so are the stream's bytes.
+                if r.descriptor == "(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V" {
+                    self.host.unknown_operand_call(r)?;
+                    if let Some(wrapped) = args.first().and_then(jar_object::object_key) {
+                        self.mark_counted_io_sink(wrapped);
+                    }
                     return Ok(Some(Value::Void));
                 }
                 if self.io_chain_conflict(r, &marker, args)? {

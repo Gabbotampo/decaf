@@ -28,8 +28,8 @@
 //! of the probe) was closed by narrowing. Measured on the 4592 rows of this oracle: the code of
 //! `a8971390a` (before this round) answered 789 of the 1872 rows of that block silently wrong; now
 //! none of the 4592 is silently wrong: 1785 rows are answered (535 of them in
-//! this block) and 2807 are counted. The policy is in the README: a path with a dot segment or a
-//! missing parent, a path another writer has open, reader constructors without an oracle row, and
+//! this block) and 2807 are counted. The policy is in the README: a path with a `..` or last `.`
+//! segment or a missing parent, a path another writer has open, reader constructors without an oracle row, and
 //! mixed raw and reader reads are counted, not modelled.
 //!
 //! The fourth review (122 rows from row 4592, the probe's `R4_ROUTES`) found silent answers in what the
@@ -1138,4 +1138,248 @@ fn a_counted_read_ends_the_loop_that_runs_until_minus_one() {
         );
         assert_eq!(line, format!("{route}{R4}=-"), "{route}");
     }
+}
+
+/// The shapes of the maintainer's review that no oracle row holds: most need another launch than
+/// the rows were recorded under. The expected text is what JDK 25 returns.
+const REVIEW: &str = r#"package demo;
+
+import java.io.*;
+import java.nio.*;
+import java.nio.charset.*;
+import java.nio.file.*;
+import java.util.*;
+
+public class Review {
+    public static String version() {
+        return System.getProperty("java.version");
+    }
+
+    public static String specification() {
+        return System.getProperty("java.specification.version") + " " + System.getProperty("java.class.version");
+    }
+
+    public static String lines() throws IOException {
+        Path file = Path.of("review-lines.txt");
+        Files.write(file, List.of("a", "b"));
+        return Files.readString(file);
+    }
+
+    public static String noLines() throws IOException {
+        Path file = Path.of("review-none.txt");
+        Files.write(file, List.of());
+        return "[" + Files.readString(file) + "]";
+    }
+
+    /** An encoder of the program's own, which is not UTF-8's: two bytes a char. */
+    static final class Wide extends CharsetEncoder {
+        Wide() {
+            super(StandardCharsets.UTF_16BE, 2f, 2f, new byte[] {0, '?'});
+        }
+
+        protected CoderResult encodeLoop(CharBuffer in, ByteBuffer out) {
+            while (in.hasRemaining() && out.remaining() >= 2) {
+                out.putChar(in.get());
+            }
+            return in.hasRemaining() ? CoderResult.OVERFLOW : CoderResult.UNDERFLOW;
+        }
+    }
+
+    public static String ownEncoder() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        Writer writer = new OutputStreamWriter(bytes, new Wide());
+        writer.write("A");
+        writer.close();
+        return String.valueOf(bytes.size());
+    }
+
+    /** A decoder of the program's own, which is not UTF-8's. */
+    static final class Latin extends CharsetDecoder {
+        Latin() {
+            super(StandardCharsets.ISO_8859_1, 1f, 1f);
+        }
+
+        protected CoderResult decodeLoop(ByteBuffer in, CharBuffer out) {
+            while (in.hasRemaining() && out.hasRemaining()) {
+                out.put((char) (in.get() & 0xff));
+            }
+            return in.hasRemaining() ? CoderResult.OVERFLOW : CoderResult.UNDERFLOW;
+        }
+    }
+
+    private static String decode(CharsetDecoder decoder) throws IOException {
+        Path file = Path.of("review-bytes.bin");
+        Files.write(file, new byte[] {(byte) 0xc3, (byte) 0xa9});
+        Reader reader = new InputStreamReader(new FileInputStream(file.toFile()), decoder);
+        StringBuilder out = new StringBuilder();
+        for (int c = reader.read(); c >= 0; c = reader.read()) {
+            out.append(c).append(' ');
+        }
+        return out.toString();
+    }
+
+    public static String utf8Decoder() throws IOException {
+        return decode(StandardCharsets.UTF_8.newDecoder());
+    }
+
+    public static String latinDecoder() throws IOException {
+        return decode(StandardCharsets.ISO_8859_1.newDecoder());
+    }
+
+    public static String ownDecoder() throws IOException {
+        return decode(new Latin());
+    }
+
+    public static String dotPaths() throws IOException {
+        Files.createDirectories(Path.of("review-dir"));
+        try (Writer writer = new FileWriter("./review-dir/./x.json")) {
+            writer.write("Q");
+        }
+        File file = new File("./review-dir/x.json");
+        return Files.readString(Path.of("review-dir/x.json"))
+                + " " + Files.exists(Path.of("./review-dir"))
+                + " " + new File("./review-dir").isDirectory()
+                + " " + file.exists()
+                + " " + file.length()
+                + " " + file.getPath()
+                + " " + Path.of("./review-dir/./x.json");
+    }
+
+    public static String dotMissing() throws IOException {
+        try {
+            return Files.readString(Path.of("./review-missing.txt"));
+        } catch (NoSuchFileException e) {
+            return e.getMessage();
+        }
+    }
+
+    public static String lastDot() {
+        return String.valueOf(new File("review-dir/x.json/.").exists());
+    }
+
+    public static String rootDot() {
+        return String.valueOf(new File("/./tmp").isDirectory());
+    }
+}
+"#;
+
+struct Review {
+    fixture: Fixture,
+    host: StdHost,
+}
+
+impl Review {
+    fn new(name: &str, host: StdHost) -> Self {
+        let fixture = Fixture::build(name, &[("demo/Review.java", REVIEW)]);
+        let host = fixture.jar.seed_host(host);
+        Self { fixture, host }
+    }
+
+    /// What `demo.Review.method()` returns (`ERR ...` when it ends in an error) and the calls it
+    /// counted, as `owner#name descriptor`.
+    fn call(&mut self, method: &str) -> (String, Vec<String>) {
+        let before = self.host.unknown_host_calls();
+        let result = self.fixture.jar.invoke_method_with_args(
+            "demo/Review",
+            method,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut self.host,
+        );
+        let line = match result {
+            Ok(Value::Ref(Some(line))) => line,
+            Ok(other) => format!("{other:?}"),
+            Err(error) => format!("ERR {error}"),
+        };
+        let counted = self
+            .host
+            .unknown_host_calls()
+            .into_iter()
+            .filter(|call| !before.contains(call))
+            .map(|(name, _)| name)
+            .collect();
+        (line, counted)
+    }
+
+    #[track_caller]
+    fn answers(&mut self, method: &str, line: &str) {
+        let (result, counted) = self.call(method);
+        assert_eq!((result.as_str(), counted), (line, Vec::new()), "{method}");
+    }
+
+    #[track_caller]
+    fn counts(&mut self, method: &str, call: &str) {
+        let (result, counted) = self.call(method);
+        assert!(
+            counted.iter().any(|name| name.starts_with(call)),
+            "{method} = {result}: {call} not in {counted:?}"
+        );
+    }
+}
+
+fn declared_sandbox() -> StdHost {
+    StdHost::new().with_declared_launch().with_sandbox_paths()
+}
+
+#[test]
+fn the_jdk_build_version_is_known_only_from_the_launch() {
+    let mut bare = Review::new("utf16-review-version", declared_sandbox());
+    bare.answers("specification", "25 69.0");
+    bare.counts("version", "java/lang/System#getProperty");
+    let mut launched = Review::new(
+        "utf16-review-version-given",
+        declared_sandbox().with_property("java.version", "25.0.5"),
+    );
+    launched.answers("version", "25.0.5");
+}
+
+#[test]
+fn files_write_of_lines_takes_the_launch_line_separator() {
+    let mut declared = Review::new("utf16-review-lines", declared_sandbox());
+    declared.answers("lines", "a\nb\n");
+    let mut other = Review::new(
+        "utf16-review-lines-xy",
+        declared_sandbox().with_property("line.separator", "XY"),
+    );
+    other.answers("lines", "aXYbXY");
+    let mut unknown = Review::new(
+        "utf16-review-lines-unknown",
+        StdHost::new().with_sandbox_paths(),
+    );
+    unknown.counts("lines", "java/nio/file/Files#write");
+    // No line, no separator.
+    unknown.answers("noLines", "[]");
+}
+
+#[test]
+fn a_writer_given_an_encoder_is_counted() {
+    let mut review = Review::new("utf16-review-encoder", declared_sandbox());
+    let constructor = "java/io/OutputStreamWriter#<init>(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V";
+    review.counts("ownEncoder", constructor);
+    // Nor are the bytes of the stream under it answered: the writer's encoder is not known.
+    review.counts("ownEncoder", "java/io/ByteArrayOutputStream#size");
+}
+
+#[test]
+fn a_reader_given_a_decoder_that_is_not_modelled_is_counted() {
+    let constructor =
+        "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V";
+    let mut review = Review::new("utf16-review-decoder", declared_sandbox());
+    review.answers("utf8Decoder", "233 ");
+    review.counts("latinDecoder", constructor);
+    review.counts("ownDecoder", constructor);
+}
+
+#[test]
+fn a_dot_segment_before_the_last_names_the_same_file() {
+    let mut review = Review::new("utf16-review-dot", declared_sandbox());
+    review.answers(
+        "dotPaths",
+        "Q true true true 1 ./review-dir/x.json ./review-dir/./x.json",
+    );
+    review.answers("dotMissing", "./review-missing.txt");
+    // A last `.` asks for a directory (`x.json/.` is not one), and `/./tmp` is the host's `/tmp`.
+    review.counts("lastDot", "java/io/File#exists");
+    review.counts("rootDot", "java/io/File#isDirectory");
 }

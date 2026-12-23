@@ -161,8 +161,8 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// Whether a `Files` or `File` call named `name` on the path `display` (as the program
-    /// spelt it) is counted, never answered. The model answers a path whose segments are all
-    /// plain names (`io_plain_path`: no `.`, `..`, NUL, empty segment or over-long name, which
+    /// spelt it) is counted, never answered. The model answers a path whose text says which file
+    /// it names (`io_plain_path`: no `..`, last `.`, NUL, empty segment or over-long name, which
     /// the file system resolves by the directories it passes through, not by the text), and
     /// beyond that only the states it can tell from what it holds:
     ///

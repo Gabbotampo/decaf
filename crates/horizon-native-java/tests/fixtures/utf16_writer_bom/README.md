@@ -116,7 +116,8 @@ of a closed writer is `null`; `write((String) null)` throws the `NullPointerExce
 print added.
 
 Answered by the second review's fixes, each with oracle rows (and a test that the neighbouring shapes stay counted):
-`Files.write(path, lines[, charset])` with a list of strings stores the lines, each followed by `\n`, encoded as one text
+`Files.write(path, lines[, charset])` with a list of strings stores the lines, each followed by the launch's line
+separator (counted when the launch gave none), encoded as one text
 (one byte-order mark for `UTF-16`; the file the JDK writes, truncated first); a `null` first operand of
 `OutputStreamWriter`, `PrintWriter(OutputStream|Writer[, flag])`, `PrintStream(OutputStream[, flag[, name]])`,
 `FileWriter(String|File[, append])`, `PrintWriter(String|File)`, `FileOutputStream(File|String)` and `BufferedWriter`
@@ -143,8 +144,8 @@ directory, which exists) is not taken for a missing parent: `tmp.*` rows.
 
 Third review (round 3 of this slice): narrowed. Counted, not answered, and never created or thrown by the runtime:
 
-- A file path is answered only when every segment is a plain name (no `.`, no `..`, no NUL, no empty segment except
-  a leading root, at most 4095 bytes and 255 per segment) and its parent directory is known to exist. Any other path
+- A file path is answered only when its text says which file it names (no `..`, no `.` as the last segment, no NUL, no
+  empty segment except a leading root, at most 4095 bytes and 255 per segment) and its parent directory is known to exist. Any other path
   given to `FileWriter`, `FileOutputStream`, `PrintWriter`, `FileReader`, `FileInputStream`, `Scanner(File)`,
   `Files.write*`, `Files.newBufferedWriter`, `Files.newOutputStream`, `Files.read*`, `Files.newBufferedReader`,
   `File.createNewFile`, `File.mkdir` and `File.mkdirs` is counted.
@@ -181,8 +182,9 @@ runtime does not follow it.
   (`FileInputStream` or `Files.newInputStream`, also after `available()`), is answered.
 - `Files.create*`, `copy` and `move`, `Files.delete*`, `Files.exists`-family calls, `readAttributes` and the `File` calls
   `exists`, `isFile`, `isDirectory`, `length` and `delete` are answered only for a path whose
-  segments are all plain names (`r4.dot.*`, `r4.nul.*`, `r4.long.*`, `r4.empty.*`: a `.` or `..` is resolved by the file
-  system through the directories it passes, so the model's lexical answer deleted the wrong entry; NUL, a name over 255
+  text says which file it names (`r4.dot.*`, `r4.nul.*`, `r4.long.*`, `r4.empty.*`: a `..` is resolved by the file
+  system through the directories it passes, so the model's lexical answer deleted the wrong entry, and a last `.` asks
+  for a directory; NUL, a name over 255
   bytes and the empty path are Java's exceptions; `File.toPath` and `File.getCanonicalPath` of a path with a NUL are counted, the
   canonical path of a `.` or `..` is the lexical one Java computes too). Beyond that: `createFile` and `createDirectory` answer a missing target
   below a directory the model knows; `createDirectories` an existing directory or a missing target no ancestor of which is a
@@ -220,3 +222,9 @@ every earlier line is unchanged.
 - A run of small writes reaches the file once the encoder holds more than 512 bytes (600 `write("A")` through a UTF-8
   `FileWriter`: `File.length()` is 512 before the close). The model counts a held-back file from 171 units on, the most
   that is sure to fit in 512 bytes (`r4.spill.*`).
+
+The maintainer's review (the `Review` class in the test, expected values checked on the same JDK): a `.` segment before
+the last one names no other file, so `./x` is answered as `x` (`np.fw.dot*` rows; a last `.` and `..` stay counted);
+`java.version` is known only from the launch; `OutputStreamWriter(OutputStream, CharsetEncoder)` is counted, and so
+is the stream's content; `InputStreamReader(InputStream, CharsetDecoder)` reads in the charset of a decoder
+`Charset.newDecoder` made and counts any other decoder.
