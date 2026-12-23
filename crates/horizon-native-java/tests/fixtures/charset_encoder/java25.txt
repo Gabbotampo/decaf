@@ -535,3 +535,7 @@ x.reader.null.stream.utf16.decoder=EXC java.lang.NullPointerException: null
 x.writer.null.stream.utf8.encoder=EXC java.lang.NullPointerException: null
 x.writer.null.stream.ascii.encoder=EXC java.lang.NullPointerException: null
 x.reader.supplementary.first.unit=d83d
+x.reader.file.writeString=233
+x.reader.file.outputStreamWriter=233
+x.reader.file.replacement.char=65533
+x.reader.file.drained=-1

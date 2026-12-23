@@ -36414,8 +36414,8 @@ impl<H: Host> Runtime<'_, H> {
                 // The reader decodes UTF-8 only, over a decoder that is new: a decoder of another
                 // charset, one whose state cannot be read or is not `RESET`, or one another reader
                 // already took, is left to the host, which counts it (`charset_coder.rs`).
-                // The reader does not follow the decoder's actions and replacement: over text that
-                // holds a U+FFFD (invalid UTF-8 became one) it is counted, as the JDK's read throws
+                // The reader does not follow the decoder's actions and replacement, so it is counted
+                // over input that may not be UTF-8: there the JDK's read throws
                 // `MalformedInputException` for a `REPORT` decoder (the default), drops the bytes
                 // for `IGNORE` and puts `replaceWith`'s text in their place.
                 // A `null` stream is `Reader(lock)`'s NPE, before the decoder is looked at.
@@ -36448,11 +36448,23 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 if let Some(decoder) = args.get(1).filter(|value| charset_coder::is_decoder(value))
                 {
-                    // The text was made from bytes with replacement characters for the ones that
-                    // are not UTF-8, so a U+FFFD may stand for bytes the decoder would report,
-                    // drop or replace by its own text, or for a real U+FFFD. Text without one is
-                    // valid UTF-8, where every action agrees.
-                    if text.contains('\u{fffd}') {
+                    // A file's stream is decided on the bytes it has still to read, which must be
+                    // the text the reader serves: that text may be what a writer was given in
+                    // another charset, or what the file held when the stream was opened, and it
+                    // starts at the file's start. A resource keeps no bytes: its text has a U+FFFD
+                    // where a byte was not UTF-8, so only text without one is known to be exact.
+                    let stream = args.first().and_then(expect_ref);
+                    let exact = match stream.and_then(|s| Some((s, self.io_stream_paths.get(s)?))) {
+                        Some((stream, path)) => {
+                            let position = self.io_stream_positions.get(stream).copied();
+                            self.io_file_bytes.get(path).is_some_and(|bytes| {
+                                let rest = bytes.get(position.unwrap_or(0)..);
+                                rest.unwrap_or_default() == text.as_bytes()
+                            })
+                        }
+                        None => !text.contains('\u{fffd}'),
+                    };
+                    if !exact {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     charset_coder::claim_decoder_for_reader(self, decoder);

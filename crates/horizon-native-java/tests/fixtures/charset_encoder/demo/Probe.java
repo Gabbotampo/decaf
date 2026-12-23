@@ -708,6 +708,34 @@ public final class Probe {
         }
     }
 
+    /**
+     * A reader over a new decoder on a file of UTF-8 bytes: the first unit it reads, however the
+     * file was written. `drain` reads the stream to its end first.
+     */
+    private static String readerOverFile(int how, boolean drain) {
+        try {
+            java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-file.txt");
+            if (how == 0) {
+                java.nio.file.Files.writeString(path, "\u00E9");
+            } else if (how == 1) {
+                try (java.io.Writer writer = new java.io.OutputStreamWriter(java.nio.file.Files.newOutputStream(path), StandardCharsets.UTF_8)) {
+                    writer.write("\u00E9");
+                }
+            } else {
+                java.nio.file.Files.writeString(path, "\uFFFD");
+            }
+            java.io.InputStream in = new java.io.FileInputStream(path.toFile());
+            if (drain) in.readAllBytes();
+            java.io.InputStreamReader reader = new java.io.InputStreamReader(in, StandardCharsets.UTF_8.newDecoder());
+            int first = reader.read();
+            reader.close();
+            java.nio.file.Files.delete(path);
+            return Integer.toString(first);
+        } catch (Throwable t) {
+            return "EXC " + t.getClass().getName() + ": " + t.getMessage();
+        }
+    }
+
     /** A writer over a Charset, onto a file: the bytes the file holds, or the exception. */
     private static String writerOver(Charset charset, String text) {
         try {
@@ -935,6 +963,10 @@ public final class Probe {
             case 34: return "x.writer.null.stream.utf8.encoder=" + nullWriter(StandardCharsets.UTF_8.newEncoder());
             case 35: return "x.writer.null.stream.ascii.encoder=" + nullWriter(StandardCharsets.US_ASCII.newEncoder());
             case 36: return "x.reader.supplementary.first.unit=" + firstUnitOfSupplementary();
+            case 37: return "x.reader.file.writeString=" + readerOverFile(0, false);
+            case 38: return "x.reader.file.outputStreamWriter=" + readerOverFile(1, false);
+            case 39: return "x.reader.file.replacement.char=" + readerOverFile(2, false);
+            case 40: return "x.reader.file.drained=" + readerOverFile(0, true);
             default: return "NOROW";
         }
     }
@@ -942,7 +974,7 @@ public final class Probe {
     /** Every row, one per line, as Java 25 prints it (java25.txt). */
     public static String rows() {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 537; i++) sb.append(line(i)).append('\n');
+        for (int i = 0; i < 541; i++) sb.append(line(i)).append('\n');
         return sb.toString();
     }
 

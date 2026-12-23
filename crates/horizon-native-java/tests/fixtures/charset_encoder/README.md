@@ -14,7 +14,7 @@ $J/javac -cp classes -d classes Run.java
 $J/java -cp classes Run > java25.txt
 ```
 
-`java25.txt` is `Probe.rows()`, unedited: 537 rows, `label=answer`, one per line. Every row is
+`java25.txt` is `Probe.rows()`, unedited: 541 rows, `label=answer`, one per line. Every row is
 a call a mod makes; a failure prints `EXC <class>: <message>`, and a char above U+007E prints as
 `\uXXXX`. No row holds a lone surrogate as a string constant (this runtime reads one as U+FFFD, so
 such a constant is counted): the rows that need one spell it as hex code units
@@ -46,6 +46,10 @@ such a constant is counted): the rows that need one spell it as hex code units
   error actions and a replacement set), and the `OutputStreamWriter` over a `Charset`, which the
   model answers. The same routes over a coder the model cannot stand for (below) are counted, so
   their JDK 25 answers are in the comments of `fixture_charset_encoder_counted.rs`, not here.
+* `x.reader.file.*`: the same reader over a file of UTF-8 bytes the jar wrote (`writeString`, an
+  `OutputStreamWriter`, a real U+FFFD), and over a stream already read to its end. Over a file
+  whose bytes are not the text kept for it (another charset, a stream part way through) the reader
+  is counted (in the comments of `fixture_charset_encoder_counted.rs`).
 * `x.reader.null.stream.*`, `x.writer.null.stream.*`: a `null` stream is `NullPointerException`
   (message `null`) whatever the coder, before the coder is looked at. `x.reader.supplementary.first.unit`:
   the first unit of U+1F600 is its high surrogate; the second is the low one, which the model cannot

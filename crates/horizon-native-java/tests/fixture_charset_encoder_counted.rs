@@ -176,6 +176,63 @@ public class Probe {
   public static Object unrelated_charset_decoder_in_reader() throws Exception {
     return new InputStreamReader(Probe.class.getResourceAsStream("/settings.toml"), StandardCharsets.UTF_16.newDecoder()).read();
   }
+  // A file the jar wrote is decided on its bytes, not on the text kept for it. JDK 25 over the
+  // ISO-8859-1 byte E9, the UTF-16 bytes of "A", or either written by an OutputStreamWriter:
+  // MalformedInputException("Input length = 1") for REPORT, 33 for REPLACE with "!", -1 for IGNORE.
+  private static Path latin1() throws Exception {
+    Path p = Paths.get("l1.txt");
+    Files.writeString(p, "\u00E9", StandardCharsets.ISO_8859_1);
+    return p;
+  }
+  private static int firstOf(Path p, CharsetDecoder d) throws Exception {
+    return new InputStreamReader(new FileInputStream(p.toFile()), d).read();
+  }
+  public static Object file_latin1_report() throws Exception {
+    Path p = latin1();
+    CharsetDecoder d = StandardCharsets.UTF_8.newDecoder();
+    d.decode(ByteBuffer.wrap(new byte[] {65}));
+    d.reset();
+    return firstOf(p, d);
+  }
+  public static Object file_latin1_fresh() throws Exception { return firstOf(latin1(), decoderOf(2)); }
+  public static Object file_latin1_replace() throws Exception { return firstOf(latin1(), decoderOf(0)); }
+  public static Object file_latin1_ignore() throws Exception { return firstOf(latin1(), decoderOf(1)); }
+  public static Object file_utf16() throws Exception {
+    Path p = Paths.get("u16.txt");
+    Files.writeString(p, "A", StandardCharsets.UTF_16);
+    return firstOf(p, decoderOf(2));
+  }
+  public static Object file_writer_latin1() throws Exception {
+    Path p = Paths.get("w.txt");
+    try (Writer w = new OutputStreamWriter(Files.newOutputStream(p), StandardCharsets.ISO_8859_1)) { w.write("\u00E9"); }
+    return firstOf(p, decoderOf(2));
+  }
+  // The stream is not at the file's start: JDK 25 reads 66, the text kept for it starts at 65.
+  private static int secondOf(InputStream in) throws Exception {
+    in.read();
+    return new InputStreamReader(in, decoderOf(2)).read();
+  }
+  private static Path ab() throws Exception {
+    Path p = Paths.get("ab.txt");
+    Files.writeString(p, "AB");
+    return p;
+  }
+  public static Object file_read_one_byte() throws Exception { return secondOf(new FileInputStream(ab().toFile())); }
+  public static Object file_read_one_byte_nio() throws Exception { return secondOf(Files.newInputStream(ab())); }
+  // The open stream reads the file's new bytes, or those of the deleted file: JDK 25 throws
+  // MalformedInputException for both.
+  public static Object file_overwritten_after_open() throws Exception {
+    Path p = ab();
+    InputStream in = new FileInputStream(p.toFile());
+    Files.writeString(p, "\u00E9", StandardCharsets.ISO_8859_1);
+    return new InputStreamReader(in, decoderOf(2)).read();
+  }
+  public static Object file_deleted_after_open() throws Exception {
+    Path p = latin1();
+    InputStream in = new FileInputStream(p.toFile());
+    Files.delete(p);
+    return new InputStreamReader(in, decoderOf(2)).read();
+  }
 }
 "#;
 
@@ -189,7 +246,7 @@ fn run(name: &str) -> (Result<Value, String>, Vec<String>) {
             ("binary.dat", &[0xffu8, 65][..]),
         ],
     );
-    let mut host = fixture.jar.seed_host(StdHost::new());
+    let mut host = fixture.jar.seed_host(StdHost::new().with_sandbox_paths());
     let answer = fixture
         .jar
         .invoke_method_with_args(
@@ -366,6 +423,30 @@ fn what_the_models_do_not_cover_is_counted() {
             "{name} counted {counted:?} (answer {answer:?})"
         );
     }
+}
+
+#[test]
+fn a_decoder_reader_over_a_file_is_decided_on_its_bytes() {
+    let mut answered = Vec::new();
+    for name in [
+        "file_latin1_report",
+        "file_latin1_fresh",
+        "file_latin1_replace",
+        "file_latin1_ignore",
+        "file_utf16",
+        "file_writer_latin1",
+        "file_read_one_byte",
+        "file_read_one_byte_nio",
+        "file_overwritten_after_open",
+        "file_deleted_after_open",
+    ] {
+        let (answer, counted) = run(name);
+        let reader = "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V";
+        if !counted.iter().any(|call| call == reader) {
+            answered.push(format!("{name} counted {counted:?} (answer {answer:?})"));
+        }
+    }
+    assert!(answered.is_empty(), "{answered:#?}");
 }
 
 #[test]

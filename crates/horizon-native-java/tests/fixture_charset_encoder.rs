@@ -11,7 +11,9 @@ const PROBE: &str = include_str!("fixtures/charset_encoder/demo/Probe.java");
 #[test]
 fn coders_and_buffers_match_java25() {
     let fixture = javac_fixture::Fixture::build("charset_encoder", &[("demo/Probe.java", PROBE)]);
-    let mut host = fixture.jar.seed_host(horizon_native_java::StdHost::new());
+    let mut host = fixture
+        .jar
+        .seed_host(horizon_native_java::StdHost::new().with_sandbox_paths());
     let answer = fixture
         .jar
         .invoke_method_with_args(
