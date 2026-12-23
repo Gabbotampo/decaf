@@ -58,8 +58,12 @@ struct Runner {
 
 impl Runner {
     fn new(name: &str) -> Self {
+        Self::with_host(name, oracle_launch())
+    }
+
+    fn with_host(name: &str, host: StdHost) -> Self {
         let fixture = Fixture::build(name, &[("demo/Probe.java", PROBE)]);
-        let host = fixture.jar.seed_host(StdHost::new());
+        let host = fixture.jar.seed_host(host);
         Self { fixture, host }
     }
 
@@ -90,6 +94,18 @@ impl Runner {
             .unwrap_or_else(|| panic!("no row {key}"));
         self.row(index)
     }
+}
+
+/// The launch the oracle rows were recorded under: the declared separators, the fixture file
+/// system, and the values `Probe` reads that only a launch can give.
+fn oracle_launch() -> StdHost {
+    StdHost::new()
+        .with_declared_launch()
+        .with_sandbox_paths()
+        .with_property("java.version", "25.0.5.1")
+        .with_property("java.io.tmpdir", "/tmp")
+        .with_property("file.encoding", "UTF-8")
+        .with_property("os.name", "Linux")
 }
 
 fn answered() -> HashSet<&'static str> {
@@ -1071,16 +1087,15 @@ fn file_length_while_a_writer_holds_a_run_of_small_writes_is_counted() {
 #[test]
 fn system_properties_the_jvm_always_sets_are_answered_or_counted_never_null() {
     let mut runner = Runner::new("utf16-writer-bom-r4-properties");
-    runner.r4_exact(&[
-        "r4.prop.exact",
+    runner.r4_exact(&["r4.prop.exact"]);
+    // A `null` or empty key is counted, as `fixture_launch_values` has it. A key the launch did
+    // not give, and the machine's and the JDK build's values, are not known to be absent.
+    runner.r4_counted(&[
         "r4.prop.null",
         "r4.prop.empty",
         "r4.prop.null2",
         "r4.prop.empty2",
         "r4.prop.default",
-    ]);
-    // The machine's and the JDK build's values are not the oracle's.
-    runner.r4_counted(&[
         "r4.prop.m.java.vendor",
         "r4.prop.m.java.home",
         "r4.prop.m.os.arch",
@@ -1092,6 +1107,18 @@ fn system_properties_the_jvm_always_sets_are_answered_or_counted_never_null() {
         "r4.prop.m.java.vm.vendor",
         "r4.prop.m.java.class.path",
     ]);
+    // Only a complete launch snapshot shows that a key is absent.
+    let snapshot = horizon_native_java::DECLARED_LAUNCH_SEPARATORS
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    let mut complete = Runner::with_host(
+        "utf16-writer-bom-r4-snapshot",
+        StdHost::new()
+            .with_system_properties(snapshot)
+            .with_sandbox_paths(),
+    );
+    complete.r4_exact(&["r4.prop.default"]);
 }
 
 #[test]

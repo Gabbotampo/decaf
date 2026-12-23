@@ -63,7 +63,10 @@ Java version: `openjdk 25.0.5.1 2026-11-17`, `OpenJDK 64-Bit Server VM (build 25
 sharing)`. No jar is involved. Two runs give the same bytes.
 
 `answered.txt` is the list of rows the runtime answers; the test holds each of them to the exact
-`java25.txt` line, and every other row to being counted as an unknown host call.
+`java25.txt` line, and every other row to being counted as an unknown host call. The test's host is
+given the launch the rows were recorded under (`oracle_launch`): the declared separators, the fixture
+file system, and `java.version`, `java.io.tmpdir`, `file.encoding` and `os.name`. A host without
+them counts those reads (`docs/java-mod-compat.md`, "Launch values and class loaders").
 
 What stays counted, and why (each is a row of `java25.txt` the runtime does not answer):
 
@@ -200,11 +203,10 @@ runtime does not follow it.
 - `Reader.skip(long)` over `FileReader`, `BufferedReader`, `InputStreamReader`, `StringReader` and a `Reader` reference
   answers the count (it failed on the `long` argument); a negative count is counted (`r4.skip.*`). A skip that stops
   between the two halves of a surrogate pair is counted (see the fifth review below).
-- `System.getProperty(key)` and `(key, default)` throw the `NullPointerException` and `IllegalArgumentException` Java
-  throws for a null and an empty key; `path.separator`, `java.io.tmpdir`, `java.specification.version`, `java.version`
-  (`25.0.5.1`, the oracle JDK's) and `java.class.version` are answered; the properties the JVM always sets that depend on the
-  machine or the JDK build (`user.name`, `user.language`, `os.arch`, `java.home`, `java.vendor`...) are counted unless the
-  program set them (`r4.prop.*`; the `r4.prop.m.*` rows print only whether the property is set).
+- `System.getProperty`: `java.specification.version` and `java.class.version` are answered for every host, any other key
+  only when the launch or the program gave it. A key nothing gave is counted, unless the host holds a complete snapshot
+  of the launch's properties, which then answers `null` or the default. A null or empty key is counted (`r4.prop.*`;
+  the `r4.prop.m.*` rows print only whether the property is set).
 - A counted `read` of a `java.io` reader or stream answers `-1`, the end of the input, instead of `0`: the loop
   `while ((c = reader.read()) != -1)` ends on the counted call instead of spinning on it (`r4.loop.*`).
 
