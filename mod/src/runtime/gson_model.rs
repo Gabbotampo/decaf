@@ -1476,10 +1476,6 @@ pub(super) fn non_executable_prefix(style: &GsonStyle) -> Option<&'static str> {
     style.non_executable().then_some(NON_EXECUTABLE_PREFIX)
 }
 
-/// Whether one marker is a collection this host can read, and its shape.
-///
-/// A neutral marker names its kind directly; a `new`-backed marker is a class
-/// name whose list/set/map family decides how its pairs or elements serialize.
 /// Whether an untyped write holds an object here, not a `String`: an allocated object the
 /// writer cannot reflect over, or a `StringBuilder`'s or a `Stream`'s text marker.
 fn is_runtime_object(value: &Value) -> bool {
@@ -1492,6 +1488,10 @@ fn is_runtime_object(value: &Value) -> bool {
     }
 }
 
+/// Whether one marker is a collection this host can read, and its shape.
+///
+/// A neutral marker names its kind directly; a `new`-backed marker is a class
+/// name whose list/set/map family decides how its pairs or elements serialize.
 fn gson_marker_kind<H: Host>(host: &H, value: &Value, tree_mode: bool) -> Option<&'static str> {
     let marker = expect_ref(value).map(String::as_str).or_else(|| {
         tree_mode
