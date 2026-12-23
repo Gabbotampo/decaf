@@ -20,6 +20,7 @@ import com.google.gson.Strictness;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
+import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.reflect.TypeToken;
 import com.google.gson.stream.JsonWriter;
 import java.io.IOException;
@@ -1971,6 +1972,197 @@ public final class Probe {
     return bothUntyped(b);
   }
 
+  /* ---------------- element types other than a plain superclass chain ---------------- */
+
+  record Pt(int x) {}
+
+  static final class Points extends ArrayList<Pt> {}
+
+  static class Num extends Number {
+    int n = 3;
+
+    public int intValue() {
+      return 9;
+    }
+
+    public long longValue() {
+      return 9;
+    }
+
+    public float floatValue() {
+      return 9;
+    }
+
+    public double doubleValue() {
+      return 9;
+    }
+  }
+
+  static final class Num2 extends Num {
+    int m = 4;
+  }
+
+  static final class NumList extends ArrayList<Num> {}
+
+  static final class PointLists extends ArrayList<Points> {}
+
+  interface Shape {}
+
+  interface Round extends Shape {}
+
+  static class Sq implements Shape {
+    int s = 2;
+  }
+
+  static final class Sq2 extends Sq {
+    int t = 5;
+  }
+
+  static final class Dot implements Round {
+    int r = 1;
+  }
+
+  record Named(String a) implements Shape {}
+
+  static final class Shapes extends ArrayList<Shape> {}
+
+  static final class TagSer implements JsonSerializer<Object> {
+    public JsonElement serialize(Object src, Type type, JsonSerializationContext context) {
+      return new JsonPrimitive("tag");
+    }
+  }
+
+  @JsonAdapter(TagSer.class)
+  interface Tagged {}
+
+  static final class Tag implements Tagged {
+    int g = 1;
+  }
+
+  static final class Tags extends ArrayList<Tagged> {}
+
+  @JsonAdapter(TagSer.class)
+  static class Marked {}
+
+  static final class Unmarked extends Marked {
+    int u = 1;
+  }
+
+  static final class Markeds extends ArrayList<Marked> {}
+
+  @JsonAdapter(TagSer.class)
+  static final class Sticker implements Shape {}
+
+  static final class Worker extends Thread {
+    int w = 1;
+  }
+
+  static final class Workers extends ArrayList<Worker> {}
+
+  public static String elemRecord() {
+    Points p = new Points();
+    p.add(new Pt(1));
+    return bothUntyped(p);
+  }
+
+  public static String elemNumberSelf() {
+    NumList l = new NumList();
+    l.add(new Num());
+    return bothUntyped(l);
+  }
+
+  public static String elemNumberSub() {
+    NumList l = new NumList();
+    l.add(new Num2());
+    return bothUntyped(l);
+  }
+
+  public static String elemCollection() {
+    Points p = new Points();
+    p.add(new Pt(2));
+    PointLists l = new PointLists();
+    l.add(p);
+    return bothUntyped(l);
+  }
+
+  public static String elemInterface() {
+    Shapes l = new Shapes();
+    l.add(new Sq());
+    return bothUntyped(l);
+  }
+
+  public static String elemInterfaceRecord() {
+    Shapes l = new Shapes();
+    l.add(new Named("q"));
+    return bothUntyped(l);
+  }
+
+  public static String elemInterfaceInherited() {
+    Shapes l = new Shapes();
+    l.add(new Sq2());
+    l.add(new Dot());
+    l.add(null);
+    return bothUntyped(l);
+  }
+
+  public static String elemInterfaceLocalRecord() {
+    record Local(int k) implements Shape {}
+    Shapes l = new Shapes();
+    l.add(new Local(6));
+    return bothUntyped(l);
+  }
+
+  public static String elemInterfaceAnonymous() {
+    Shapes l = new Shapes();
+    l.add(
+        new Shape() {
+          int s = 2;
+        });
+    return bothUntyped(l);
+  }
+
+  public static String elemBaseAnonymous() {
+    Bases l = new Bases();
+    l.add(
+        new Base() {
+          int z = 9;
+        });
+    return bothUntyped(l);
+  }
+
+  public static String elemInterfaceLocalClass() {
+    class Local implements Shape {
+      int k = 6;
+    }
+    Shapes l = new Shapes();
+    l.add(new Local());
+    return bothUntyped(l);
+  }
+
+  public static String elemAdapterInterface() {
+    Tags l = new Tags();
+    l.add(new Tag());
+    return bothUntyped(l);
+  }
+
+  public static String elemAdapterSuperclass() {
+    Markeds l = new Markeds();
+    l.add(new Unmarked());
+    return bothUntyped(l);
+  }
+
+  public static String elemAdapterOwn() {
+    Shapes l = new Shapes();
+    l.add(new Sticker());
+    return bothUntyped(l);
+  }
+
+  public static String elemThread() {
+    Workers l = new Workers();
+    l.add(new Worker());
+    return bothUntyped(l);
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -2222,6 +2414,21 @@ public final class Probe {
     row(b, "objsSeven", Probe::objsSeven);
     row(b, "openSeven", Probe::openSeven);
     row(b, "basesSubElements", Probe::basesSubElements);
+    row(b, "elemRecord", Probe::elemRecord);
+    row(b, "elemNumberSelf", Probe::elemNumberSelf);
+    row(b, "elemNumberSub", Probe::elemNumberSub);
+    row(b, "elemCollection", Probe::elemCollection);
+    row(b, "elemInterface", Probe::elemInterface);
+    row(b, "elemInterfaceRecord", Probe::elemInterfaceRecord);
+    row(b, "elemInterfaceInherited", Probe::elemInterfaceInherited);
+    row(b, "elemInterfaceLocalRecord", Probe::elemInterfaceLocalRecord);
+    row(b, "elemInterfaceAnonymous", Probe::elemInterfaceAnonymous);
+    row(b, "elemBaseAnonymous", Probe::elemBaseAnonymous);
+    row(b, "elemInterfaceLocalClass", Probe::elemInterfaceLocalClass);
+    row(b, "elemAdapterInterface", Probe::elemAdapterInterface);
+    row(b, "elemAdapterSuperclass", Probe::elemAdapterSuperclass);
+    row(b, "elemAdapterOwn", Probe::elemAdapterOwn);
+    row(b, "elemThread", Probe::elemThread);
     return b.toString();
   }
 

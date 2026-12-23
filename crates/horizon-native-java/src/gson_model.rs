@@ -1070,22 +1070,49 @@ impl<H: Host> Runtime<'_, H> {
             if !matches!(value, Value::Host(_)) || self.gson_enum_text(value).is_some() {
                 return true;
             }
-            // A program class under one of its own superclasses: both adapters are
-            // reflective, and Gson then takes the runtime class's.
             let Some(GenericType::Class(declared)) = &declared else {
                 return false;
             };
-            let mut current = crate::jar_object::object_class(value);
-            let mut found = false;
-            while let Some(name) = current {
-                found |= name == declared;
-                current = self.class(name).map(|file| file.super_name.as_str());
-                if name == "java/lang/Object" {
-                    return found;
-                }
-            }
-            false
+            crate::jar_object::object_class(value)
+                .is_some_and(|class| self.gson_takes_runtime_adapter(value, class, declared))
         })
+    }
+
+    /// Whether `Gson` writes `value`, a `class` declared as `declared`, as it writes it alone:
+    /// under a program class or interface it is a subtype of, the declared adapter is
+    /// reflective (or a collection's, as the value's own is), so the runtime class's is taken.
+    fn gson_takes_runtime_adapter(&self, value: &Value, class: &str, declared: &str) -> bool {
+        // A JDK declared type can have an adapter of its own (`Number`).
+        let (Some(file), Some(wanted)) = (self.class(class), self.class(declared)) else {
+            return false;
+        };
+        // `@JsonAdapter` is not modelled, and `Gson` writes `null` for an anonymous or
+        // local class (a local record is static).
+        let adapted = |file: &ClassFile| {
+            file.annotations.iter().any(|annotation| {
+                annotation.descriptor == "Lcom/google/gson/annotations/JsonAdapter;"
+            })
+        };
+        if adapted(file)
+            || adapted(wanted)
+            || (file.is_local_or_anonymous() && !file.is_record())
+            || host_ref::ClassHierarchy::is_instance(self, class, declared) != Some(true)
+        {
+            return false;
+        }
+        let mut top = file;
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            let Some(next) = self.class(&top.super_name) else {
+                break;
+            };
+            top = next;
+        }
+        // The reflective adapter reads JDK superclass fields too (a `Thread`'s throw); these
+        // have none, and a collection or map is not written by its fields.
+        matches!(
+            top.super_name.as_str(),
+            "java/lang/Object" | "java/lang/Record" | "java/lang/Number"
+        ) || gson_marker_kind(self.host, value, false).is_some()
     }
 
     /// The element (for a map, value) type argument the program class `class` gives the JDK

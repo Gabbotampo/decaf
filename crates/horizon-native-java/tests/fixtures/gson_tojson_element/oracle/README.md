@@ -24,7 +24,7 @@ $J/java -cp "out:$G" demo.Probe > crates/horizon-native-java/tests/fixtures/gson
 The Rust fixture compiles the same `Probe.java` with `javac --release 21` against signature-only copies of the Gson
 API it calls and ships only `demo/`, so each Gson call reaches the runtime's model. Compiled against the real jar and
 against the copies, `javap -c -p` of `demo.Probe` and its nested classes gives the same `invoke*`, `getstatic`, `new`,
-`ldc` and `checkcast` instructions (3541 lines, identical apart from constant-pool indices).
+`ldc` and `checkcast` instructions (3723 lines, identical apart from constant-pool indices).
 
 ## What the rows show
 

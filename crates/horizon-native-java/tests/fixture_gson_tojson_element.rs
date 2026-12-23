@@ -106,6 +106,13 @@ const COUNTED: &[&str] = &[
     "numsThroughGeneric",
     "typedCountNumsSelf",
     "typedCountNumsObject",
+    "elemInterfaceAnonymous",
+    "elemBaseAnonymous",
+    "elemInterfaceLocalClass",
+    "elemAdapterInterface",
+    "elemAdapterSuperclass",
+    "elemAdapterOwn",
+    "elemThread",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -270,6 +277,16 @@ public class FormattingStyle {
     (
         "com/google/gson/ToNumberPolicy.java",
         "package com.google.gson;\npublic enum ToNumberPolicy implements ToNumberStrategy { DOUBLE, BIG_DECIMAL }\n",
+    ),
+    (
+        "com/google/gson/annotations/JsonAdapter.java",
+        r#"package com.google.gson.annotations;
+@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+@java.lang.annotation.Target({java.lang.annotation.ElementType.TYPE, java.lang.annotation.ElementType.FIELD})
+public @interface JsonAdapter {
+    Class<?> value();
+}
+"#,
     ),
     (
         "com/google/gson/TypeAdapter.java",
