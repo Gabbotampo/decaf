@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Gson.toJson(JsonElement) and its Appendable / JsonWriter forms. Every row
@@ -1783,6 +1784,193 @@ public final class Probe {
     return bothTyped(config(), Object.class);
   }
 
+  /* ---------------- the writer's FormattingStyle object ---------------- */
+
+  public static String factoryStyleSet() throws IOException {
+    FormattingStyle f = FormattingStyle.PRETTY.withIndent("\t");
+    JsonWriter j = new GsonBuilder().setFormattingStyle(f).create().newJsonWriter(new StringWriter());
+    FormattingStyle s = j.getFormattingStyle();
+    return (s == f) + "|" + (s == FormattingStyle.PRETTY.withIndent("\t"));
+  }
+
+  public static String factoryStyleCompact() throws IOException {
+    FormattingStyle s = new Gson().newJsonWriter(new StringWriter()).getFormattingStyle();
+    return (s == FormattingStyle.COMPACT) + "|" + (s == FormattingStyle.PRETTY);
+  }
+
+  public static String factoryStylePretty() throws IOException {
+    Gson g = new GsonBuilder().setPrettyPrinting().create();
+    FormattingStyle s = g.newJsonWriter(new StringWriter()).getFormattingStyle();
+    return (s == FormattingStyle.PRETTY) + "|" + (s == FormattingStyle.COMPACT);
+  }
+
+  public static String factoryStyleTwoWriters() throws IOException {
+    Gson g = new GsonBuilder().setFormattingStyle(FormattingStyle.PRETTY.withNewline("\r\n")).create();
+    FormattingStyle a = g.newJsonWriter(new StringWriter()).getFormattingStyle();
+    FormattingStyle b = g.newJsonWriter(new StringWriter()).getFormattingStyle();
+    FormattingStyle c = g.newBuilder().create().newJsonWriter(new StringWriter()).getFormattingStyle();
+    return (a == b) + "|" + (a == c) + "|" + (a == FormattingStyle.PRETTY);
+  }
+
+  /** Not a row: the test hands in a {@code Gson} the runtime did not build. */
+  public static String foreignStyle(Gson g) throws IOException {
+    return String.valueOf(g.newJsonWriter(new StringWriter()).getFormattingStyle() == FormattingStyle.COMPACT);
+  }
+
+  /* ---------------- untyped writes of values the runtime cannot reflect ---------------- */
+
+  /** toJson(Object), then toJson(Object, Appendable). */
+  static String bothUntyped(Object src) {
+    Gson g = new Gson();
+    StringBuilder sb = new StringBuilder();
+    g.toJson(src, sb);
+    return g.toJson(src) + "|" + sb;
+  }
+
+  public static String markerStringBuilder() {
+    return new Gson().toJson(new StringBuilder("ab"));
+  }
+
+  public static String markerStringBuilderAppendable() {
+    StringBuilder sb = new StringBuilder();
+    new Gson().toJson(new StringBuilder("ab"), sb);
+    return sb.toString();
+  }
+
+  public static String typedMarkerStringBuilder() {
+    return new Gson().toJson(new StringBuilder("ab"), StringBuilder.class);
+  }
+
+  public static String markerStream() {
+    return new Gson().toJson(Stream.of(1));
+  }
+
+  public static String typedMarkerStream() {
+    return new Gson().toJson(Stream.of(1), Stream.class);
+  }
+
+  public static String markerInList() {
+    return new Gson().toJson(List.of(new StringBuilder("ab")));
+  }
+
+  public static String markerSlashStrings() {
+    return bothUntyped(List.of("a/b", "textures/block/stone.png", "stream/x", "a#b"));
+  }
+
+  /* ---------------- program classes that extend a parameterised collection ---------------- */
+
+  static final class Seven extends Number {
+    int n = 1;
+
+    public int intValue() {
+      return 7;
+    }
+
+    public long longValue() {
+      return 7;
+    }
+
+    public float floatValue() {
+      return 7;
+    }
+
+    public double doubleValue() {
+      return 7;
+    }
+
+    public String toString() {
+      return "7";
+    }
+  }
+
+  static final class Nums extends ArrayList<Number> {}
+
+  static final class Words extends ArrayList<String> {}
+
+  static final class Objs extends ArrayList<Object> {}
+
+  static class Open<E> extends ArrayList<E> {}
+
+  static final class Closed extends Open<Number> {}
+
+  static final class NumsField {
+    Nums nums = sevens();
+  }
+
+  static Nums sevens() {
+    Nums n = new Nums();
+    n.add(new Seven());
+    return n;
+  }
+
+  public static String numsUntyped() {
+    return bothUntyped(sevens());
+  }
+
+  public static String numsInList() {
+    return bothUntyped(List.of(sevens()));
+  }
+
+  public static String numsInField() {
+    return bothUntyped(new NumsField());
+  }
+
+  public static String numsThroughGeneric() {
+    Closed c = new Closed();
+    c.add(new Seven());
+    return bothUntyped(c);
+  }
+
+  public static String typedCountNumsSelf() {
+    return bothTyped(sevens(), Nums.class);
+  }
+
+  public static String typedCountNumsObject() {
+    return bothTyped(sevens(), Object.class);
+  }
+
+  public static String typedOkNumsAsList() {
+    return bothTyped(sevens(), List.class);
+  }
+
+  public static String typedOkNumsAsCollection() {
+    return bothTyped(sevens(), Collection.class);
+  }
+
+  public static String numsBoxes() {
+    Nums n = new Nums();
+    n.add(1);
+    n.add(2.5);
+    n.add(null);
+    return bothUntyped(n);
+  }
+
+  public static String wordsStrings() {
+    Words n = new Words();
+    n.add("a");
+    return bothUntyped(n);
+  }
+
+  public static String objsSeven() {
+    Objs o = new Objs();
+    o.add(new Seven());
+    return bothUntyped(o);
+  }
+
+  public static String openSeven() {
+    Open<Number> o = new Open<>();
+    o.add(new Seven());
+    return bothUntyped(o);
+  }
+
+  static final class Bases extends ArrayList<Base> {}
+
+  public static String basesSubElements() {
+    Bases b = new Bases();
+    b.add(new Sub());
+    return bothUntyped(b);
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -2010,6 +2198,30 @@ public final class Probe {
     row(b, "typedCountListOfAsMap", Probe::typedCountListOfAsMap);
     row(b, "typedCountConfigJsonObject", Probe::typedCountConfigJsonObject);
     row(b, "typedCountConfigObject", Probe::typedCountConfigObject);
+    row(b, "factoryStyleSet", Probe::factoryStyleSet);
+    row(b, "factoryStyleCompact", Probe::factoryStyleCompact);
+    row(b, "factoryStylePretty", Probe::factoryStylePretty);
+    row(b, "factoryStyleTwoWriters", Probe::factoryStyleTwoWriters);
+    row(b, "markerStringBuilder", Probe::markerStringBuilder);
+    row(b, "markerStringBuilderAppendable", Probe::markerStringBuilderAppendable);
+    row(b, "typedMarkerStringBuilder", Probe::typedMarkerStringBuilder);
+    row(b, "markerStream", Probe::markerStream);
+    row(b, "typedMarkerStream", Probe::typedMarkerStream);
+    row(b, "markerInList", Probe::markerInList);
+    row(b, "markerSlashStrings", Probe::markerSlashStrings);
+    row(b, "numsUntyped", Probe::numsUntyped);
+    row(b, "numsInList", Probe::numsInList);
+    row(b, "numsInField", Probe::numsInField);
+    row(b, "numsThroughGeneric", Probe::numsThroughGeneric);
+    row(b, "typedCountNumsSelf", Probe::typedCountNumsSelf);
+    row(b, "typedCountNumsObject", Probe::typedCountNumsObject);
+    row(b, "typedOkNumsAsList", Probe::typedOkNumsAsList);
+    row(b, "typedOkNumsAsCollection", Probe::typedOkNumsAsCollection);
+    row(b, "numsBoxes", Probe::numsBoxes);
+    row(b, "wordsStrings", Probe::wordsStrings);
+    row(b, "objsSeven", Probe::objsSeven);
+    row(b, "openSeven", Probe::openSeven);
+    row(b, "basesSubElements", Probe::basesSubElements);
     return b.toString();
   }
 

@@ -45,6 +45,11 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 /// - `typedCount*`: typed writes of non-trees whose declared type is not `Object`, the value's own
 ///   runtime class, or a known `List`/`Collection`/`Set`/`Map` superinterface (plus `config()`,
 ///   which is a `JsonObject` tree). `typedOk*` rows are answered and must match `java25.txt`.
+/// - `marker*`, `typedMarker*`: a value the runtime holds only as a marker (a `StringBuilder`, a
+///   `Stream`), whose text is never what Java writes.
+/// - `nums*` and `typedCountNums*` rows listed below: a program class that extends
+///   `ArrayList<Number>`, so Gson writes its elements with the `Number` adapter, not the one of
+///   their runtime class. `typedOkNums*` (declared `List`/`Collection`) are answered.
 /// - `attack*` rows listed below: attack rows a reviewer added (NaN through the
 ///   `Object`/`Appendable` paths, typed writes, a null tree).
 const COUNTED: &[&str] = &[
@@ -89,6 +94,18 @@ const COUNTED: &[&str] = &[
     "typedCountListOfAsMap",
     "typedCountConfigJsonObject",
     "typedCountConfigObject",
+    "markerStringBuilder",
+    "markerStringBuilderAppendable",
+    "typedMarkerStringBuilder",
+    "markerStream",
+    "typedMarkerStream",
+    "markerInList",
+    "numsUntyped",
+    "numsInList",
+    "numsInField",
+    "numsThroughGeneric",
+    "typedCountNumsSelf",
+    "typedCountNumsObject",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -292,6 +309,7 @@ public class JsonWriter implements java.io.Closeable, java.io.Flushable {
     public final boolean isHtmlSafe() { return false; }
     public final void setSerializeNulls(boolean serializeNulls) {}
     public final boolean getSerializeNulls() { return false; }
+    public final com.google.gson.FormattingStyle getFormattingStyle() { return null; }
     public JsonWriter nullValue() throws java.io.IOException { return this; }
     public JsonWriter beginArray() throws java.io.IOException { return this; }
     public JsonWriter endArray() throws java.io.IOException { return this; }
@@ -473,4 +491,29 @@ fn counted_rows_name_the_gson_call() {
             "{label}: expected only {prefix}, got {unknown:?}"
         );
     }
+}
+
+/// A writer's `FormattingStyle` is the object its `Gson` holds. For a `Gson` the runtime did not
+/// build, which object that is is not known: `getFormattingStyle` is counted.
+#[test]
+fn a_writer_of_a_foreign_gson_counts_get_formatting_style() {
+    let fixture = fixture();
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    let gson = Value::Ref(Some("com/google/gson/Gson#900".into()));
+    let _ = fixture.jar.invoke_method_with_args(
+        "demo/Probe",
+        "foreignStyle",
+        "(Lcom/google/gson/Gson;)Ljava/lang/String;",
+        None,
+        &[gson],
+        &mut host,
+    );
+    let unknown = host.unknown_host_calls();
+    assert!(
+        unknown
+            .iter()
+            .any(|(call, _)| call
+                .starts_with("com/google/gson/stream/JsonWriter#getFormattingStyle()")),
+        "expected a counted getFormattingStyle, got {unknown:?}"
+    );
 }

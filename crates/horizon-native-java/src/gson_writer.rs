@@ -31,7 +31,9 @@ pub(crate) struct State {
     stack: Vec<Scope>,
     deferred_name: Option<String>,
     formatting: host_gson::Style,
-    formatting_value: Value,
+    /// The `FormattingStyle` object `getFormattingStyle` answers; `None` when the writer's
+    /// `Gson` was not built here, so which object that is is not known.
+    formatting_value: Option<Value>,
     strictness: Strictness,
     strictness_value: Value,
     html_safe: bool,
@@ -48,7 +50,7 @@ impl State {
             target,
             stack: vec![Scope::EmptyDocument],
             deferred_name: None,
-            formatting_value: host_gson::formatting_style(&style, Some("COMPACT")),
+            formatting_value: Some(host_gson::formatting_style(&style, Some("COMPACT"))),
             formatting: style,
             strictness: Strictness::LegacyStrict,
             strictness_value: strictness_value("LEGACY_STRICT"),
@@ -102,19 +104,20 @@ impl State {
     pub(crate) fn base_depth(&self) -> usize {
         self.stack.len().saturating_sub(1)
     }
-    pub(crate) fn formatting_value(&self) -> Value {
+    pub(crate) fn formatting_value(&self) -> Option<Value> {
         self.formatting_value.clone()
     }
     pub(crate) fn strictness_value(&self) -> Value {
         self.strictness_value.clone()
     }
-    pub(crate) fn apply_tree_style(&mut self, style: &TreeStyle) {
+    /// `object` is the `FormattingStyle` the writer is handed, when it is known.
+    pub(crate) fn apply_tree_style(&mut self, style: &TreeStyle, object: Option<Value>) {
         self.formatting = host_gson::Style {
             newline: style.newline.clone(),
             indent: style.indent.clone(),
             space_after_separators: style.space_after_separators,
         };
-        self.formatting_value = host_gson::formatting_style(&self.formatting, None);
+        self.formatting_value = object;
         self.html_safe = style.html_safe;
         self.serialize_nulls = style.serialize_nulls;
     }
@@ -144,7 +147,7 @@ impl State {
             host_gson::formatting_style(&style, None)
         };
         self.formatting = style;
-        self.formatting_value = value;
+        self.formatting_value = Some(value);
         Ok(())
     }
     pub(crate) fn set_formatting_style(&mut self, value: &Value) -> Result<(), NativeError> {
@@ -152,7 +155,7 @@ impl State {
             return Err(null_pointer());
         };
         self.formatting = style;
-        self.formatting_value = value.clone();
+        self.formatting_value = Some(value.clone());
         Ok(())
     }
     pub(crate) fn set_lenient(&mut self, b: bool) {

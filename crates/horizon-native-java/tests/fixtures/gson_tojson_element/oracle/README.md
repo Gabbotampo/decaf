@@ -24,7 +24,7 @@ $J/java -cp "out:$G" demo.Probe > crates/horizon-native-java/tests/fixtures/gson
 The Rust fixture compiles the same `Probe.java` with `javac --release 21` against signature-only copies of the Gson
 API it calls and ships only `demo/`, so each Gson call reaches the runtime's model. Compiled against the real jar and
 against the copies, `javap -c -p` of `demo.Probe` and its nested classes gives the same `invoke*`, `getstatic`, `new`,
-`ldc` and `checkcast` instructions (2354 lines, identical apart from constant-pool indices).
+`ldc` and `checkcast` instructions (3541 lines, identical apart from constant-pool indices).
 
 ## What the rows show
 
@@ -93,3 +93,17 @@ does not model, so `setObjectToNumberStrategy`/`setNumberToNumberStrategy` is co
 Java text above stays the oracle's; the runtime gives none).
 
 `attack*` (40 reviewer rows): all match Java 25 except the counted ones listed above (`attackObjectNaNStrict`, `attackAppendableNaNStrict`, `attackAppendableNaNLenient`, `attackTypedNullStringWriter`, `attackTypedNullElementAppendable`, `attackTypedJsonNullStringAppendable`, `attackTypedStringBadTypeAppendable`, `attackTypedStringBadTypeString`, `attackNullElementToJsonWriter`).
+
+`factoryStyle*`: the writer `newJsonWriter` opens holds the very `FormattingStyle` object its `Gson` does
+(`setFormattingStyle`'s argument, `COMPACT` for a new `Gson`, `PRETTY` under `setPrettyPrinting`, the same one for every
+writer of a `Gson` and of its `newBuilder` copy). `foreignStyle` is no row: the test hands it a `Gson` the runtime did
+not build, whose style object is not known, and `getFormattingStyle` on its writer is counted.
+
+`marker*`, `typedMarker*`: a `StringBuilder` or a `Stream` given to `toJson`. The runtime holds them as a marker that is
+never Java's text, so it counts them (`markerSlashStrings`, ordinary strings spelled like markers, is answered).
+
+`nums*`, `typedCountNums*`: a class extending `ArrayList<Number>`, so Gson writes each element with the `Number`
+adapter (`7`), not the reflective one of its class (`{"n":1}`): counted, also nested in a list, in a field, or through a
+generic superclass. Answered: `typedOkNums*` (declared as the raw `List`/`Collection`, the elements are `Object`),
+`numsBoxes`, `wordsStrings` (boxes and strings keep their own adapters), `objsSeven`, `openSeven` (the type argument is
+`Object` or an unbound variable) and `basesSubElements` (both adapters reflective).

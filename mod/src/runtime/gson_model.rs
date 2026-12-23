@@ -226,6 +226,12 @@ impl Formatting {
 #[derive(Clone)]
 pub(super) struct GsonStyle {
     formatting: Formatting,
+    /// Which `FormattingStyle` object the `Gson` holds (`host_gson::style_id`), the one
+    /// `newJsonWriter` hands its writer; `None` for a `Gson` that was not built here.
+    formatting_id: Option<String>,
+    /// Set for one typed `toJson` declared as a raw collection interface, never recorded:
+    /// the value written is then not adapted by its class's type arguments.
+    raw_root: bool,
     html_safe: bool,
     serialize_nulls: bool,
     naming: Naming,
@@ -253,6 +259,8 @@ impl Default for GsonStyle {
     fn default() -> Self {
         Self {
             formatting: Formatting::default(),
+            formatting_id: Some("COMPACT".into()),
+            raw_root: false,
             html_safe: true,
             serialize_nulls: false,
             naming: Naming::Identity,
@@ -307,11 +315,12 @@ impl GsonStyle {
     /// runtime's own encoding, hex text and digits.
     fn key(&self) -> String {
         format!(
-            "newline={};indent={};space={};html={};nulls={};\
+            "newline={};indent={};space={};id={};html={};nulls={};\
              naming={};mods={};nonexec={};special={};longs={};strict={};wstrict={};counted={}",
             hex(&self.formatting.newline),
             hex(&self.formatting.indent),
             u8::from(self.formatting.space_after_separators),
+            self.formatting_id.as_deref().unwrap_or("?"),
             u8::from(self.html_safe),
             u8::from(self.serialize_nulls),
             self.naming.index(),
@@ -338,6 +347,7 @@ impl GsonStyle {
                 "newline" => style.formatting.newline = unhex(value)?,
                 "indent" => style.formatting.indent = unhex(value)?,
                 "space" => style.formatting.space_after_separators = flag(value)?,
+                "id" => style.formatting_id = (value != "?").then(|| value.to_owned()),
                 "html" => style.html_safe = flag(value)?,
                 "nulls" => style.serialize_nulls = flag(value)?,
                 "naming" => style.naming = Naming::from_index(value.parse().ok()?),
@@ -352,6 +362,22 @@ impl GsonStyle {
             }
         }
         Some(style)
+    }
+
+    /// The `FormattingStyle` object the `Gson` holds, when it is known.
+    pub(crate) fn formatting_object(&self) -> Option<Value> {
+        let id = self.formatting_id.as_deref()?;
+        let style = crate::runtime::host_gson::Style {
+            newline: self.formatting.newline.clone(),
+            indent: self.formatting.indent.clone(),
+            space_after_separators: self.formatting.space_after_separators,
+        };
+        Some(crate::runtime::host_gson::formatting_style_of_id(&style, id))
+    }
+
+    /// This write's declared type is a raw collection interface ([`Self::raw_root`]).
+    pub(crate) fn declare_raw_root(&mut self) {
+        self.raw_root = true;
     }
 
     /// The writer options `Gson.toJson` applies to a `JsonElement`
@@ -645,6 +671,7 @@ impl<H: Host> Runtime<'_, H> {
                         };
                         let mut style = self.gson_style(&marker);
                         style.formatting = formatting;
+                        style.formatting_id = args.first().and_then(crate::runtime::host_gson::style_id);
                         self.set_gson_style(&marker, style);
                     }
                     "setLongSerializationPolicy" => {
@@ -678,6 +705,7 @@ impl<H: Host> Runtime<'_, H> {
             ("setPrettyPrinting", "()Lcom/google/gson/GsonBuilder;") => {
                 let mut style = self.gson_style(&marker);
                 style.formatting = Formatting::pretty();
+                style.formatting_id = Some("PRETTY".into());
                 self.set_gson_style(&marker, style);
                 answer()
             }
@@ -871,14 +899,22 @@ impl<H: Host> Runtime<'_, H> {
             .get(&format!("{marker}|{STYLE_FIELD}"))
             .and_then(crate::runtime::host_gson::options_key)
             .and_then(GsonStyle::from_key)
-            .unwrap_or_default()
+            // No record: the default options, held in objects that are not known.
+            .unwrap_or_else(|| GsonStyle {
+                formatting_id: None,
+                ..GsonStyle::default()
+            })
     }
 
     /// The style a builder or `Gson` receiver carries, or Gson's default.
     pub(crate) fn gson_style_of(&self, receiver: Option<&Value>) -> GsonStyle {
-        receiver
-            .and_then(expect_ref)
-            .map_or_else(GsonStyle::default, |marker| self.gson_style(marker))
+        receiver.and_then(expect_ref).map_or_else(
+            || GsonStyle {
+                formatting_id: None,
+                ..GsonStyle::default()
+            },
+            |marker| self.gson_style(marker),
+        )
     }
 
     pub(super) fn set_gson_style(&mut self, marker: &str, style: GsonStyle) {
@@ -987,7 +1023,12 @@ impl<H: Host> Runtime<'_, H> {
                     Some(format!("\"{}\"", style.escape(&name)))
                 } else if let Some(kind) = gson_marker_kind(self.host, value, tree_mode) {
                     let values = runtime_collection_values(self.host, value)?;
-                    if kind == "map" {
+                    if !tree_mode
+                        && !(depth == 0 && style.raw_root)
+                        && !self.gson_elements_write_as_runtime(value, &values)
+                    {
+                        None
+                    } else if kind == "map" {
                         self.gson_object_text(&values, style, depth, tree_mode)?
                     } else {
                         self.gson_array_text(&values, style, depth, tree_mode)?
@@ -996,6 +1037,9 @@ impl<H: Host> Runtime<'_, H> {
                     && self.class(class).is_some()
                 {
                     self.gson_fields_text(class, marker, style, depth, tree_mode)?
+                } else if !tree_mode && is_runtime_object(value) {
+                    // The marker names an object, not its text: Java writes something else.
+                    None
                 } else {
                     // A plain `String` value (and a marker the runtime only
                     // models as text) is a JSON string.
@@ -1004,6 +1048,95 @@ impl<H: Host> Runtime<'_, H> {
             }
         };
         Ok(text)
+    }
+
+    /// Gson writes a program class that extends a parameterised collection with the adapter
+    /// of the type argument, not of each element's own class: a `Number` subclass in a
+    /// `class Nums extends ArrayList<Number>` is written by the `Number` adapter. Whether
+    /// every element is written the same either way.
+    fn gson_elements_write_as_runtime(&self, collection: &Value, values: &[Value]) -> bool {
+        let Some(class) = crate::runtime::jar_object::object_class(collection) else {
+            return true;
+        };
+        if self.class(class).is_none() {
+            return true;
+        }
+        let declared = match self.gson_element_argument(class) {
+            Some(GenericType::Class(name)) if name == "java/lang/Object" => return true,
+            declared => declared,
+        };
+        values.iter().all(|value| {
+            // Gson's own adapters (boxes, `String`, `null`, enums) win over the declared one.
+            if !matches!(value, Value::Host(_)) || self.gson_enum_text(value).is_some() {
+                return true;
+            }
+            // A program class under one of its own superclasses: both adapters are
+            // reflective, and Gson then takes the runtime class's.
+            let Some(GenericType::Class(declared)) = &declared else {
+                return false;
+            };
+            let mut current = crate::runtime::jar_object::object_class(value);
+            let mut found = false;
+            while let Some(name) = current {
+                found |= name == declared;
+                current = self.class(name).map(|file| file.super_name.as_str());
+                if name == "java/lang/Object" {
+                    return found;
+                }
+            }
+            false
+        })
+    }
+
+    /// The element (for a map, value) type argument the program class `class` gives the JDK
+    /// collection it extends; `Object` when it gives none, `None` when it cannot be read.
+    fn gson_element_argument(&self, class: &str) -> Option<GenericType> {
+        let object = || GenericType::Class("java/lang/Object".into());
+        let mut current = class.to_owned();
+        // `current`'s type variables, as the subclass below it bound them.
+        let mut bound: Vec<(String, GenericType)> = Vec::new();
+        loop {
+            let file = self.class(&current)?;
+            let passed = match file.class_signature() {
+                None => Vec::new(),
+                Some(signature) => {
+                    let scope = crate::runtime::reflect_generic::class_scope(&current, Some(file));
+                    match crate::runtime::reflect_generic::parse_class_signature(&signature, scope)?.0 {
+                        GenericType::Parameterized { args, .. } => args,
+                        _ => Vec::new(),
+                    }
+                }
+            };
+            let passed: Vec<GenericType> = passed
+                .into_iter()
+                .map(|argument| {
+                    let GenericType::Variable { name, .. } = &argument else {
+                        return argument;
+                    };
+                    if let Some((_, given)) = bound.iter().find(|(variable, _)| variable == name) {
+                        return given.clone();
+                    }
+                    // A variable nothing binds: Gson reads its bound.
+                    let declaration = TypeDeclaration::Class(current.clone());
+                    match crate::runtime::reflect_generic::variable_bounds(&declaration, name, Some(file))
+                        .as_deref()
+                    {
+                        Some([only]) if *only == object() => object(),
+                        _ => argument,
+                    }
+                })
+                .collect();
+            let parent = file.super_name.clone();
+            let Some(parent_file) = self.class(&parent) else {
+                return Some(passed.last().cloned().unwrap_or_else(object));
+            };
+            let variables = parent_file
+                .class_signature()
+                .map(|signature| type_parameter_names(&signature))
+                .unwrap_or_default();
+            bound = variables.into_iter().zip(passed).collect();
+            current = parent;
+        }
     }
 
     fn gson_array_text(
@@ -1320,6 +1453,18 @@ pub(super) fn non_executable_prefix(style: &GsonStyle) -> Option<&'static str> {
 ///
 /// A neutral marker names its kind directly; a `new`-backed marker is a class
 /// name whose list/set/map family decides how its pairs or elements serialize.
+/// Whether an untyped write holds an object here, not a `String`: an allocated object the
+/// writer cannot reflect over, or a `StringBuilder`'s or a `Stream`'s text marker.
+fn is_runtime_object(value: &Value) -> bool {
+    match value {
+        Value::Host(_) => true,
+        Value::Ref(Some(text)) => {
+            text.starts_with("string-builder/") || crate::runtime::stream_pipeline::is_stream_marker(text)
+        }
+        _ => false,
+    }
+}
+
 fn gson_marker_kind<H: Host>(host: &H, value: &Value, tree_mode: bool) -> Option<&'static str> {
     let marker = expect_ref(value).map(String::as_str).or_else(|| {
         tree_mode

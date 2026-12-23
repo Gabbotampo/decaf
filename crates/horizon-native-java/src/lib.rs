@@ -30158,7 +30158,7 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         let mut writer = gson_writer::State::new("gson-toJson-object".into());
-        writer.apply_tree_style(&style.tree_style());
+        writer.apply_tree_style(&style.tree_style(), None);
         let prefix = gson_model::non_executable_prefix(style).unwrap_or("");
         let fragment = writer.raw_tree(format!("{prefix}{text}"))?;
         writer.close_document()?;
@@ -37528,7 +37528,10 @@ impl<H: Host> Runtime<'_, H> {
                 self.gson_writers[&marker].is_html_safe(),
             )))),
             ("getFormattingStyle", "()Lcom/google/gson/FormattingStyle;") => {
-                Ok(Some(self.gson_writers[&marker].formatting_value()))
+                match self.gson_writers[&marker].formatting_value() {
+                    Some(style) => Ok(Some(style)),
+                    None => self.gson_writer_fallback(r, Some(receiver), args),
+                }
             }
             ("flush", "()V") => {
                 let target = self.gson_writers[&marker].target.clone();
@@ -37711,7 +37714,7 @@ impl<H: Host> Runtime<'_, H> {
                 self.invoke_gson_builder(r, receiver, args)
             }
             "com/google/gson/Gson" => {
-                let style = self.gson_style_of(receiver);
+                let mut style = self.gson_style_of(receiver);
                 // An option that changes the output could not be applied (a
                 // custom naming/exclusion strategy, an adapter, a date format,
                 // ...): every write and read is a counted unknown instead of
@@ -37752,6 +37755,21 @@ impl<H: Host> Runtime<'_, H> {
                         .host
                         .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
                         .map(Some);
+                }
+                // A typed write declared as a raw collection interface writes every element
+                // as `Object`, whatever the value's own class declares.
+                if typed_write
+                    && matches!(
+                        args.get(1).and_then(host_class::class_name),
+                        Some(
+                            "java/util/List"
+                                | "java/util/Collection"
+                                | "java/util/Set"
+                                | "java/util/Map"
+                        )
+                    )
+                {
+                    style.declare_raw_root();
                 }
                 if style.is_counted()
                     && !writes_tree
@@ -37823,7 +37841,10 @@ impl<H: Host> Runtime<'_, H> {
                         let writer = self.new_object("com/google/gson/stream/JsonWriter");
                         if let Some(marker) = expect_ref(&writer) {
                             let mut state = gson_writer::State::new(target.to_owned());
-                            state.apply_tree_style(&gson_style.tree_style());
+                            state.apply_tree_style(
+                                &gson_style.tree_style(),
+                                gson_style.formatting_object(),
+                            );
                             state.set_strictness_kind(strictness);
                             self.gson_writers.insert(marker.to_owned(), state);
                         }
