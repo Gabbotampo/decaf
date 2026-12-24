@@ -31049,7 +31049,7 @@ impl<H: Host> Runtime<'_, H> {
         // Reading a static field initializes its declaring class first, exactly as
         // the JVM does. Without this a jar's `ItemInit.HANGING_POT_ITEM` read from
         // another class's `<clinit>` sees an unset field and answers null.
-        self.initialize_for_static(&init, &target)?;
+        self.initialize_for_static(&init, &target, merged.is_some())?;
         let outcome = self.dispatch_field_anchor(&target, false, None, class, method, desc, at)?;
         let modified =
             outcome != AnchorOutcome::Normal && target.descriptor.starts_with(['L', '[']);
@@ -31172,7 +31172,8 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
-        self.initialize_for_static(&init, &target)?;
+        // A judged write that does not go through a shadow is a merged slot's.
+        self.initialize_for_static(&init, &target, write.is_some() && !through_shadow)?;
         let outcome =
             self.dispatch_field_anchor(&target, true, Some(&value), class, method, desc, at)?;
         if outcome != AnchorOutcome::Normal {
@@ -31582,6 +31583,8 @@ impl<H: Host> Runtime<'_, H> {
                 // this host path with an erased boxed argument, while the
                 // constructor itself declares `(I)V`.
                 jdk_model::unbox_for_descriptor(&callback.target.descriptor, &mut values);
+                // The reference initializes the class as `new` does (#716).
+                self.ensure_initialized(&callback.target.owner)?;
                 // `String::new` over a `char[]`/`int[]` builds its text; any
                 // other `String::new` is counted (`string_constructors.rs`).
                 if let Some(text) = string_constructors::build(self, &callback.target, &values)? {

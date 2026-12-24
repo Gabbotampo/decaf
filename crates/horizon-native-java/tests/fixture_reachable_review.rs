@@ -327,6 +327,11 @@ const CLINIT_ORACLE: &str = include_str!("fixtures/reachable_review/clinit.txt")
 /// A modelled library's static, left out of the jar like a real one.
 const ARRAY_UTILS: &str = "package org.apache.commons.lang3; \
      public class ArrayUtils { public static final String[] EMPTY_STRING_ARRAY = new String[0]; }";
+/// The loader's own classes, left out of the jar like real ones.
+const MOD_INITIALIZER: &str = "package net.fabricmc.api; \
+     public interface ModInitializer { void onInitialize(); }";
+const EVENTS: &str = "package net.fabricmc.api; \
+     public class Events { public static final Object EVENT = new Object(); }";
 
 /// #716: an omitted class's `<clinit>` taints what it can reach, on its first
 /// trigger only. `clinit.txt` is Java 25's answer for each row, one JVM per row
@@ -341,6 +346,8 @@ fn an_omitted_class_initializer_taints_what_it_can_reach_once() {
             ("demo/Probe.java", CLINIT_PROBE),
             ("lib/Init.java", INIT),
             ("org/apache/commons/lang3/ArrayUtils.java", ARRAY_UTILS),
+            ("net/fabricmc/api/ModInitializer.java", MOD_INITIALIZER),
+            ("net/fabricmc/api/Events.java", EVENTS),
         ],
     );
     const SIZE: &str = "java/util/List#size()I";
@@ -359,6 +366,52 @@ fn an_omitted_class_initializer_taints_what_it_can_reach_once() {
         ("constant", false, None),
         ("jdkStatic", false, None),
         ("libraryStatic", false, None),
+        ("ctorRef", true, Some(("lib/Init$Ref#<clinit>()V", 1))),
+        (
+            "ctorRefFunction",
+            true,
+            Some(("lib/Init$RefArg#<clinit>()V", 1)),
+        ),
+        (
+            "ctorRefStream",
+            true,
+            Some(("lib/Init$RefMap#<clinit>()V", 1)),
+        ),
+        (
+            "subCtorRef",
+            true,
+            Some(("lib/Init$RefBase#<clinit>()V", 1)),
+        ),
+        ("staticRef", true, Some(("lib/Init$CallRef#touch()V", 1))),
+        // A superinterface only taints: whether Java initializes it is not known.
+        ("interfaceNew", true, None),
+        ("interfaceStaticCall", true, None),
+        ("interfaceThroughInterface", true, None),
+        (
+            "interfaceField",
+            true,
+            Some(("demo/Probe$FieldImpl#FLjava/lang/Object;", 1)),
+        ),
+        (
+            "interfaceFieldLater",
+            true,
+            Some(("demo/Probe$LaterImpl#FLjava/lang/Object;", 1)),
+        ),
+        (
+            "interfaceFieldOfInterface",
+            true,
+            Some(("demo/Probe$FieldsChild#FLjava/lang/Object;", 1)),
+        ),
+        (
+            "superInterfaceField",
+            true,
+            Some(("demo/Probe$HeldSub#FLjava/lang/Object;", 1)),
+        ),
+        // Counted though Java answers 1: whether the interface declares a default
+        // method cannot be known.
+        ("interfaceWithoutDefault", true, None),
+        ("knownInterfaces", false, None),
+        ("loaderStatic", false, None),
     ];
     let oracle: std::collections::BTreeMap<&str, &str> = CLINIT_ORACLE
         .lines()

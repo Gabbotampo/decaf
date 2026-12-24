@@ -14,6 +14,26 @@ public class Probe {
         static void poke() {}
     }
 
+    static class RefSub extends lib.Init.RefBase {}
+    static class NewImpl implements lib.Init.Defaulted {}
+    static class PingImpl implements lib.Init.Defaulted {
+        static void ping() {}
+    }
+    interface Mid extends lib.Init.Defaulted {}
+    static class MidImpl implements Mid {}
+    static class FieldImpl implements lib.Init.Fields {}
+    static class LaterImpl implements lib.Init.Fields {}
+    interface FieldsChild extends lib.Init.Fields {}
+    static class HeldSub extends lib.Init.Holder {}
+    static class PlainImpl implements lib.Init.Fields {}
+    interface Local {
+        default int local() { return 1; }
+    }
+    static class KnownImpl implements Local, Runnable, net.fabricmc.api.ModInitializer {
+        public void run() {}
+        public void onInitialize() {}
+    }
+
     public static String getStatic() {
         global.add("a");
         int x = lib.Init.Get.X;
@@ -93,6 +113,108 @@ public class Probe {
     public static String libraryStatic() {
         global.add("a");
         Object empty = org.apache.commons.lang3.ArrayUtils.EMPTY_STRING_ARRAY;
+        return "" + global.size();
+    }
+
+    public static String ctorRef() {
+        global.add("a");
+        java.util.function.Supplier<Object> make = lib.Init.Ref::new;
+        make.get();
+        return "" + global.size();
+    }
+
+    public static String ctorRefFunction() {
+        global.add("a");
+        java.util.function.Function<Integer, Object> make = lib.Init.RefArg::new;
+        make.apply(1);
+        return "" + global.size();
+    }
+
+    public static String ctorRefStream() {
+        global.add("a");
+        java.util.stream.Stream.of(1).map(lib.Init.RefMap::new).forEach(made -> {});
+        return "" + global.size();
+    }
+
+    public static String subCtorRef() {
+        global.add("a");
+        java.util.function.Supplier<Object> make = RefSub::new;
+        make.get();
+        return "" + global.size();
+    }
+
+    public static String staticRef() {
+        global.add("a");
+        Runnable call = lib.Init.CallRef::touch;
+        call.run();
+        return "" + global.size();
+    }
+
+    // An interface with a default method is initialized with the class.
+    public static String interfaceNew() {
+        global.add("a");
+        new NewImpl();
+        return "" + global.size();
+    }
+
+    public static String interfaceStaticCall() {
+        global.add("a");
+        PingImpl.ping();
+        return "" + global.size();
+    }
+
+    public static String interfaceThroughInterface() {
+        global.add("a");
+        new MidImpl();
+        return "" + global.size();
+    }
+
+    // The field is the omitted interface's: reading it initializes that interface.
+    public static String interfaceField() {
+        global.add("a");
+        Object o = FieldImpl.F;
+        return "" + global.size();
+    }
+
+    public static String interfaceFieldLater() {
+        new LaterImpl();
+        fresh = new ArrayList<>();
+        fresh.add("b");
+        Object o = LaterImpl.F;
+        return "" + fresh.size();
+    }
+
+    public static String interfaceFieldOfInterface() {
+        fresh = new ArrayList<>();
+        fresh.add("b");
+        Object o = FieldsChild.F;
+        return "" + fresh.size();
+    }
+
+    public static String superInterfaceField() {
+        new HeldSub();
+        fresh = new ArrayList<>();
+        fresh.add("b");
+        Object o = HeldSub.F;
+        return "" + fresh.size();
+    }
+
+    // No default method, so Java does not initialize it; that is not known here.
+    public static String interfaceWithoutDefault() {
+        global.add("a");
+        new PlainImpl();
+        return "" + global.size();
+    }
+
+    public static String knownInterfaces() {
+        global.add("a");
+        new KnownImpl();
+        return "" + global.size();
+    }
+
+    public static String loaderStatic() {
+        global.add("a");
+        Object event = net.fabricmc.api.Events.EVENT;
         return "" + global.size();
     }
 }
