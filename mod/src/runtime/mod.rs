@@ -35740,6 +35740,7 @@ impl<H: Host> Runtime<'_, H> {
                 if r.name == "<init>" {
                     // `UnixFileSystem.normalize`, and `resolve` against a
                     // parent (an empty one is `/`), as JDK 25's constructors.
+                    // `resolve` drops a child that is empty or only `/` (#755).
                     let normal = |value: Option<&Value>| expect_ref(value?).map(|t| unix_normal(t));
                     let path = match r.descriptor.as_str() {
                         "(Ljava/lang/String;)V" => normal(args.first()),
@@ -35760,7 +35761,7 @@ impl<H: Host> Runtime<'_, H> {
                                 };
                                 let parent = if parent.is_empty() { "/" } else { parent };
                                 match (parent, child.as_str()) {
-                                    (parent, "") => parent.to_owned(),
+                                    (parent, "" | "/") => parent.to_owned(),
                                     ("/", child) => format!("/{}", child.trim_start_matches('/')),
                                     (parent, child) if child.starts_with('/') => {
                                         format!("{parent}{child}")
