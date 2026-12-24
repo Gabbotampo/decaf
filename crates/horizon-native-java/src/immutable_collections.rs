@@ -2423,6 +2423,48 @@ impl<H: Host> Runtime<'_, H> {
         random
     }
 
+    /// A method reference to a lookup (`map::get`, `set::contains`) on a
+    /// `List.of`/`Set.of`/`Map.of` collection runs the direct call's chain,
+    /// so it compares with `equals` or is counted as that call is (#752); the
+    /// host's own `Map#get` matches keys by object identity. `Ok(None)` for
+    /// every other member and receiver.
+    pub(crate) fn invoke_immutable_lookup_reference(
+        &mut self,
+        target: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let lookup = matches!(
+            (target.name.as_str(), target.descriptor.as_str()),
+            ("get", "(Ljava/lang/Object;)Ljava/lang/Object;")
+                | (
+                    "getOrDefault",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+                )
+                | (
+                    "containsKey" | "containsValue" | "contains",
+                    "(Ljava/lang/Object;)Z"
+                )
+        );
+        let immutable = lookup
+            && expect_ref(receiver).is_some_and(|marker| {
+                let class = marker.split_once('#').map_or("", |(class, _)| class);
+                SETS.contains(&class) || MAPS.contains(&class) || self.host.is_jdk_list_of(marker)
+            });
+        if !immutable {
+            return Ok(None);
+        }
+        self.call_virtual(
+            jdk_call::Site::Interface,
+            &target.owner,
+            &target.name,
+            &target.descriptor,
+            receiver,
+            args,
+        )
+        .map(Some)
+    }
+
     /// The class of a `Set.of`/`Map.of` this module laid out.
     fn probed_kind(&mut self, value: &Value) -> Option<(bool, ProbeTable)> {
         let marker = expect_ref(value)?;
@@ -2910,7 +2952,7 @@ impl<H: Host> Runtime<'_, H> {
         ) {
             return true;
         }
-        expect_ref(receiver)
+        expect_ref(&self.root_map_of_view(receiver.clone()).0)
             .and_then(|view| self.host.view_copy_source(view))
             .is_some_and(|source| {
                 let (root, _) = self.root_map_of_view(crate::jar_object::stored_value(&source));
@@ -3256,7 +3298,15 @@ impl<H: Host> Runtime<'_, H> {
         args: &[Value],
         identity_args: &[reference_identity::CallIdentity],
     ) -> Result<Option<Option<Value>>, NativeError> {
-        let Some(view) = expect_ref(receiver) else {
+        // A lookup through an unmodifiable view of the view is the view's own.
+        let looked_up = match (r.name.as_str(), r.descriptor.as_str()) {
+            ("contains", "(Ljava/lang/Object;)Z")
+            | ("containsAll", "(Ljava/util/Collection;)Z") => {
+                self.root_map_of_view(receiver.clone()).0
+            }
+            _ => receiver.clone(),
+        };
+        let Some(view) = expect_ref(&looked_up) else {
             return Ok(None);
         };
         let Some(source) = self.host.view_copy_source(view) else {
@@ -3299,6 +3349,21 @@ impl<H: Host> Runtime<'_, H> {
                 .iter()
                 .any(|stored| runtime.identity_unknown(value, stored))
         };
+        if let Some(found) = self.identity_view_lookup(
+            r,
+            args,
+            identity_args,
+            kind.as_deref(),
+            (&keys, &key_tokens),
+            (&values, &value_tokens),
+        ) {
+            return match found {
+                Some(found) => Ok(Some(Some(Value::Int(i32::from(found))))),
+                None => self
+                    .count_identity_call(r, &source)
+                    .map(|value| Some(Some(value))),
+            };
+        }
         // Falling through delegates to the host's equality-based view copy, so
         // any equal-valued stored entry that is not provably the same object
         // (either unknown or a distinct allocation with equal text) must be
@@ -3354,6 +3419,92 @@ impl<H: Host> Runtime<'_, H> {
                 .map(|value| Some(Some(value)));
         }
         Ok(None)
+    }
+
+    /// `contains`/`containsAll` on an `IdentityHashMap`'s `keySet`, `values` or
+    /// `entrySet` compare with `==`, never with the elements' `equals`, also
+    /// through the synchronized and unmodifiable views over them (#752). The
+    /// outer `None` leaves the call to the rest of the dispatch; the inner one
+    /// is an identity the runtime doesn't keep, so the call is counted.
+    fn identity_view_lookup(
+        &self,
+        r: &MethodRef,
+        args: &[Value],
+        identity_args: &[reference_identity::CallIdentity],
+        kind: Option<&str>,
+        (keys, key_tokens): (&[Value], &[reference_identity::CallIdentity]),
+        (values, value_tokens): (&[Value], &[reference_identity::CallIdentity]),
+    ) -> Option<Option<bool>> {
+        let kind = kind.filter(|kind| matches!(*kind, "keySet" | "values" | "entrySet"))?;
+        let wanted: Vec<(Value, reference_identity::CallIdentity)> =
+            match (r.name.as_str(), r.descriptor.as_str(), args) {
+                ("contains", "(Ljava/lang/Object;)Z", [element]) => {
+                    vec![(element.clone(), identity_args.first().cloned().flatten())]
+                }
+                ("containsAll", "(Ljava/util/Collection;)Z", [other]) => {
+                    self.host_collection_kind(other)?;
+                    self.collection_elements(other)
+                        .ok()?
+                        .into_iter()
+                        .map(|element| (element, None))
+                        .collect()
+                }
+                _ => return None,
+            };
+        let mut all = Some(true);
+        for (element, token) in &wanted {
+            let token = token.as_ref();
+            let found = match kind {
+                "keySet" => self
+                    .identity_position(keys, key_tokens, element, token)
+                    .map(|position| position.is_some()),
+                "values" => self
+                    .identity_position(values, value_tokens, element, token)
+                    .map(|position| position.is_some()),
+                _ => match self
+                    .host
+                    .map_entry_parts(element)
+                    .or_else(|| self.simple_entry_parts(element))
+                {
+                    Some((key, value)) => {
+                        let mut found = Some(false);
+                        for (index, (stored_key, stored_value)) in
+                            keys.iter().zip(values).enumerate()
+                        {
+                            let key_token = key_tokens.get(index).and_then(Option::as_ref);
+                            let value_token = value_tokens.get(index).and_then(Option::as_ref);
+                            match (
+                                self.identity_match(&key, None, stored_key, key_token),
+                                self.identity_match(&value, None, stored_value, value_token),
+                            ) {
+                                (IdentityMatch::Same, IdentityMatch::Same) => {
+                                    found = Some(true);
+                                    break;
+                                }
+                                (IdentityMatch::Different, _) | (_, IdentityMatch::Different) => {}
+                                _ => found = None,
+                            }
+                        }
+                        found
+                    }
+                    // A jar `Map.Entry` answers from its own `getKey`/`getValue`.
+                    None if *element != Value::Ref(None)
+                        && self.known_instance_of(element, "java/util/Map$Entry")
+                            != Some(false) =>
+                    {
+                        None
+                    }
+                    None => return None,
+                },
+            };
+            match found {
+                // One element proven absent settles `containsAll`.
+                Some(false) => return Some(Some(false)),
+                Some(true) => {}
+                None => all = None,
+            }
+        }
+        Some(all)
     }
 
     /// `IdentityHashMap`: a lookup by a key whose identity with an equal key

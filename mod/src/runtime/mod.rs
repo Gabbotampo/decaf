@@ -31637,6 +31637,13 @@ impl<H: Host> Runtime<'_, H> {
                 return box_callback_result(self, &receiver, value, &callback.target.descriptor)
                     .map(Some);
             }
+            // `map::get` on a `Map.of`, `set::contains` on a `Set.of`: the
+            // direct call's lookup (`immutable_collections.rs`).
+            if let Some(value) =
+                self.invoke_immutable_lookup_reference(&callback.target, &receiver, &rest)?
+            {
+                return Ok(Some(value));
+            }
             jdk_model::unbox_for_descriptor(&callback.target.descriptor, &mut rest);
             // `Collection::size` on a jar object runs the object's own body
             // (`jvm_dispatch.rs`); a JDK body over its data is counted

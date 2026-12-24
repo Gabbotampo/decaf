@@ -365,6 +365,67 @@ public final class Probe {
     try { Collections.newSetFromMap(Collections.synchronizedMap(raw)); return "ok"; } catch (IllegalArgumentException e) { return "IAE|" + e.getMessage(); }
   }
   public static String syncSetOverIdentitySet() { return Collections.synchronizedSet(idK(new K(1))).getClass().getName(); }
+  // `contains`/`containsAll` on an IdentityHashMap's own views look up by `==`,
+  // also through synchronized and unmodifiable views over them (#752).
+  static IdentityHashMap<Tag, Tag> identityOne(Tag key, Tag value) {
+    IdentityHashMap<Tag, Tag> m = new IdentityHashMap<>(); m.put(key, value); return m;
+  }
+  static String lookups(Collection<?> c, Object equal, Object same) {
+    return c.contains(equal) + "," + c.contains(same) + "," + c.containsAll(List.of(equal)) + ","
+        + c.containsAll(List.of(same)) + "," + c.containsAll(List.of(same, equal)) + "," + c.contains("x");
+  }
+  public static String identityViewKeys() {
+    Tag a = new Tag(1); var m = identityOne(a, new Tag(2)); Set<Tag> k = m.keySet();
+    return lookups(k, new Tag(1), a) + "|" + lookups(Collections.synchronizedSet(k), new Tag(1), a)
+        + "|" + lookups(Collections.unmodifiableSet(k), new Tag(1), a)
+        + "|" + lookups(Collections.unmodifiableSet(Collections.synchronizedSet(k)), new Tag(1), a)
+        + "|" + lookups(Collections.synchronizedMap(m).keySet(), new Tag(1), a)
+        + "|" + k.contains(null) + "," + k.contains(new Tag(9));
+  }
+  public static String identityViewValues() {
+    Tag b = new Tag(2); var m = identityOne(new Tag(1), b);
+    return lookups(m.values(), new Tag(2), b) + "|" + lookups(Collections.unmodifiableMap(m).values(), new Tag(2), b);
+  }
+  public static String identityViewEntries() {
+    Tag a = new Tag(1), b = new Tag(2); var m = identityOne(a, b); var e = m.entrySet();
+    Object same = Map.entry(a, b), equal = Map.entry(new Tag(1), new Tag(2));
+    return lookups(e, equal, same) + "|" + lookups(Collections.synchronizedSet(e), equal, same)
+        + "|" + lookups(Collections.unmodifiableSet(e), equal, same)
+        + "|" + e.contains(Map.entry(a, new Tag(2))) + "," + e.contains(Map.entry(new Tag(1), b))
+        + "," + e.contains(a);
+  }
+  public static String identityViewEqualsAndRefused() {
+    Tag a = new Tag(1); var m = identityOne(a, new Tag(2));
+    Set<Tag> s = Collections.synchronizedSet(m.keySet()), u = Collections.unmodifiableSet(m.keySet());
+    String out = s.equals(Set.of(new Tag(1))) + "," + s.equals(Set.of(a)) + "," + u.equals(Set.of(new Tag(1)))
+        + "," + u.equals(Set.of(a)) + "," + Set.of(new Tag(1)).equals(s);
+    try { u.remove(new Tag(1)); } catch (UnsupportedOperationException x) { out += ",remove"; }
+    try { u.add(a); } catch (UnsupportedOperationException x) { out += ",add"; }
+    try { u.addAll(List.of()); } catch (UnsupportedOperationException x) { out += ",addAll"; }
+    return out + "," + m.size();
+  }
+  public static String identityViewSyncRemove() {
+    var m = identityOne(new Tag(1), new Tag(2));
+    return "counted-" + Collections.synchronizedSet(m.keySet()).remove(new Tag(1)) + m.size();
+  }
+  public static String identityViewSyncAdd() {
+    var m = identityOne(new Tag(1), new Tag(2));
+    try { Collections.synchronizedSet(m.keySet()).add(new Tag(1)); } catch (UnsupportedOperationException x) { return "counted-refused"; }
+    return "counted-added";
+  }
+  public static String identityViewSyncCollection() {
+    var m = identityOne(new Tag(1), new Tag(2));
+    return "counted-" + Collections.synchronizedCollection(m.values()).contains(new Tag(2));
+  }
+  public static String identityViewUnmodifiableCollection() {
+    var m = identityOne(new Tag(1), new Tag(2));
+    return "counted-" + Collections.unmodifiableCollection(m.keySet()).contains(new Tag(1));
+  }
+  // A string read back from a list may or may not be the stored key.
+  public static String identityViewUnknownString() {
+    IdentityHashMap<String, String> m = new IdentityHashMap<>(); m.put("k", "v");
+    return "counted-" + Collections.synchronizedSet(m.keySet()).contains(List.of("k").get(0));
+  }
   public static void main(String[] args) {
     System.out.println("basic=" + basic());
     System.out.println("hashMapDifferential=" + hashMapDifferential());
@@ -406,5 +467,9 @@ public final class Probe {
     System.out.println("immLookupExtraEquals=" + immLookupExtraEquals());
     System.out.println("immListHashSkippedMapOf=" + immListHashSkippedMapOf());
     System.out.println("immListHashSkippedSetOf=" + immListHashSkippedSetOf());
+    System.out.println("identityViewKeys=" + identityViewKeys());
+    System.out.println("identityViewValues=" + identityViewValues());
+    System.out.println("identityViewEntries=" + identityViewEntries());
+    System.out.println("identityViewEqualsAndRefused=" + identityViewEqualsAndRefused());
   }
 }

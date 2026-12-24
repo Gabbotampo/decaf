@@ -17,6 +17,7 @@ use javac_fixture::Fixture;
 const PROBE: &str = r#"package demo;
 
 import java.util.*;
+import java.util.function.*;
 import java.util.stream.*;
 
 public final class Probe {
@@ -200,6 +201,65 @@ public final class Probe {
     public static String random_m13() { return RandomImm.m15(); }
     public static String random_m14() { return RandomImm.m16(); }
     public static String random_m15() { return RandomImm.m17(); }
+
+    /// #752: a method reference to a lookup on `Map.of`/`Set.of`/`List.of`
+    /// compares with `equals`, as the direct call does.
+    public static String referenceGet() {
+        Map<Object, Object> one = Map.of(new Key(1), "a");
+        Map<Object, Object> two = Map.of(new Key(1), "a", new Key(2), new Key(20));
+        Map<Object, Object> lists = Map.ofEntries(Map.entry(List.of(1), "l1"), Map.entry(List.of(2), "l2"));
+        Function<Object, Object> g = one::get, h = two::get, l = lists::get, f = two::containsKey;
+        Predicate<Object> k = two::containsKey, v = two::containsValue;
+        BiFunction<Object, Object, Object> d = two::getOrDefault;
+        return g.apply(new Key(1)) + "," + g.apply(new Key(2)) + "," + h.apply(new Key(2)) + "," + l.apply(List.of(1))
+            + "," + k.test(new Key(2)) + "," + k.test(new Key(3)) + "," + v.test(new Key(20)) + "," + v.test("z")
+            + "," + d.apply(new Key(1), "d") + "," + d.apply(new Key(3), "d") + "," + f.apply(new Key(1))
+            + "," + Optional.of((Object) new Key(1)).map(two::get).orElse("none");
+    }
+
+    static String has(Predicate<Object> contains) {
+        return "" + contains.test(new Key(1)) + contains.test(new Key(3));
+    }
+
+    public static String referenceContains() {
+        List<Object> list = List.of(new Key(1), new Key(2)), single = List.of(new Key(1));
+        List<Object> copy = List.copyOf(new ArrayList<>(list));
+        Set<Object> set = Set.of(new Key(1), new Key(2)), one = Set.of(new Key(1));
+        return has(list::contains) + "," + has(single::contains) + "," + has(copy::contains) + "," + has(set::contains)
+            + "," + has(one::contains) + "," + Stream.of(new Key(2), new Key(3)).filter(set::contains).count();
+    }
+
+    static String thrownBy(Runnable call) {
+        try { call.run(); return "ok"; } catch (NullPointerException e) { return "NPE"; }
+    }
+
+    public static String referenceNulls() {
+        Map<Object, Object> map = Map.of(new Key(1), "a"), none = Map.of();
+        Set<Object> set = Set.of(new Key(1), new Key(2));
+        List<Object> list = List.of(new Key(1));
+        Function<Object, Object> get = map::get, empty = none::get;
+        Predicate<Object> key = map::containsKey, value = map::containsValue, in = set::contains, listed = list::contains;
+        BiFunction<Object, Object, Object> or = map::getOrDefault;
+        return thrownBy(() -> get.apply(null)) + thrownBy(() -> empty.apply(null)) + thrownBy(() -> key.test(null))
+            + thrownBy(() -> value.test(null)) + thrownBy(() -> or.apply(null, "d")) + thrownBy(() -> in.test(null))
+            + thrownBy(() -> listed.test(null)) + "," + empty.apply("x");
+    }
+
+    /// The `equals`/`hashCode` calls are the direct call's.
+    public static String referenceCalls() {
+        Map<Object, Object> map = Map.of(new T("a"), 1, new T("b"), 2);
+        Set<Object> set = Set.of(new T("c"), new T("d"));
+        List<Object> list = List.of(new T("e"), new T("f"));
+        Function<Object, Object> get = map::get;
+        Predicate<Object> in = set::contains, listed = list::contains;
+        log.setLength(0);
+        String out = "" + get.apply(new T("b"));
+        log.append('|');
+        out += in.test(new T("d"));
+        log.append('|');
+        out += listed.test(new T("f"));
+        return out + "|" + log;
+    }
 }
 "#;
 
@@ -523,6 +583,28 @@ fn identity_hash_maps_keep_identity() {
             ("identityPutIfAbsent", "null:1:2"),
             ("identityGetOrDefault", "1:9:1"),
             ("identityCallbackMutation", "3:2:3:2"),
+        ],
+    );
+}
+
+/// #752: `map::get`, `containsKey`, `getOrDefault`, `containsValue` and
+/// `contains` as method references on `Map.of`/`Set.of`/`List.of` run the
+/// direct call's lookup (the host's matched keys by object identity).
+#[test]
+fn immutable_lookup_references_use_equals() {
+    assert_exact(
+        "immutable-lookup-references-use-equals",
+        &[
+            (
+                "referenceGet",
+                "a,null,Key[id=20],l1,true,false,true,false,a,d,true,a",
+            ),
+            (
+                "referenceContains",
+                "truefalse,truefalse,truefalse,truefalse,truefalse,1",
+            ),
+            ("referenceNulls", "NPENPENPENPENPENPENPE,null"),
+            ("referenceCalls", "2truetrue|hbeb|eded|efef"),
         ],
     );
 }

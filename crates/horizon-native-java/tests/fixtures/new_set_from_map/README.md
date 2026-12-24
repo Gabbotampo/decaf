@@ -52,6 +52,10 @@ or a hit between keys equal by `equals` but not proved to hash alike (an identit
 `immDuplicate*`, `immLookup*`). `immDuplicate*` rows have a fixed Java answer (the `code`s visit every starting slot);
 `immLookup*` rows depend on the identity hash and have no line.
 
+Rows `identityView*` (#752): `contains`/`containsAll` on an `IdentityHashMap`'s own `keySet`, `values` and
+`entrySet`, also through `Collections.synchronizedSet`/`unmodifiableSet`/`synchronizedMap`/`unmodifiableMap`,
+compare by `==`; an identity the runtime doesn't keep is counted (`identityViewUnknownString`).
+
 Every other backing map (`WeakHashMap`, `TreeMap`, `ConcurrentSkipListMap`, `EnumMap`, `Hashtable`, a jar subclass)
 keeps `newSetFromMap` counted.
 
