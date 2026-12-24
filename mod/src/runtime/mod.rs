@@ -31052,7 +31052,7 @@ impl<H: Host> Runtime<'_, H> {
         // Reading a static field initializes its declaring class first, exactly as
         // the JVM does. Without this a jar's `ItemInit.HANGING_POT_ITEM` read from
         // another class's `<clinit>` sees an unset field and answers null.
-        self.ensure_initialized(&init)?;
+        self.initialize_for_static(&init, &target)?;
         let outcome = self.dispatch_field_anchor(&target, false, None, class, method, desc, at)?;
         let modified =
             outcome != AnchorOutcome::Normal && target.descriptor.starts_with(['L', '[']);
@@ -31175,11 +31175,17 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
-        self.ensure_initialized(&init)?;
+        self.initialize_for_static(&init, &target)?;
         let outcome =
             self.dispatch_field_anchor(&target, true, Some(&value), class, method, desc, at)?;
         if outcome != AnchorOutcome::Normal {
             return Ok(());
+        }
+        // A write to an omitted class's static is counted as a read of it is; the
+        // value is kept, so a later read still answers it. A shadow or a merged slot
+        // (`write` set) is not such a write.
+        if write.is_none() && self.is_omitted_class(&target.owner) {
+            self.host.unknown_operand_call(&target)?;
         }
         if !through_shadow || self.has_class(&target.owner) {
             {
@@ -59185,8 +59191,16 @@ mandatory = true
             }
             other => panic!("nullThrow reported {other:?}"),
         }
+        // `demo/Plain` is in no jar, so its `<clinit>` is counted (#716): a host
+        // that takes counted calls reaches the throw.
         let error = jar
-            .invoke_method("demo/Throws", "otherThrow", "()V", None, &mut host)
+            .invoke_method(
+                "demo/Throws",
+                "otherThrow",
+                "()V",
+                None,
+                &mut StdHost::new(),
+            )
             .expect_err("athrow must not return a neutral value");
         match &error {
             NativeError::UncaughtException { class, message, .. } => {

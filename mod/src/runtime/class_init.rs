@@ -55,6 +55,15 @@
 //!   here (a later load's behavior is not modelled), or counted when the failure
 //!   depends on a config plugin answer that is not known.
 //!
+//! * A class nothing here can see (not in the jar or a linked library, and no model
+//!   knows it) still has a `<clinit>` that Java runs on the first `getstatic`,
+//!   `putstatic`, `new` or `invokestatic`. Its body is unknown: it takes no arguments
+//!   but reaches every static, so its first trigger taints what an opaque no-argument
+//!   static call would (#716). Later triggers do not run it again, and a class an
+//!   opaque call initialized earlier was tainted by that call. A static access counts
+//!   itself and `invokestatic` counts its call; `new` and a superclass count the
+//!   `<clinit>` (an omitted class's constructor is not itself counted).
+//!
 //! The state lives in the runtime's initialized-class set, which the host
 //! persists between entrypoints and callbacks. An erroneous class is recorded
 //! there under a key no internal class name can collide with (it starts with a
@@ -70,6 +79,28 @@ pub(crate) fn is_erroneous_record(entry: &str) -> bool {
     entry.starts_with(ERRONEOUS_PREFIX)
 }
 
+/// Prefix of the record that an omitted class's initializer was already triggered:
+/// `\0omitted\0<internal name>\0<member>`.
+const OMITTED_PREFIX: &str = "\u{0}omitted\u{0}";
+/// Libraries and JDK packages outside `host_models_class` that some model answers
+/// members of. None of them can name a mod's classes, so their initializers reach no
+/// mod state.
+const MODELLED_LIBRARY_ROOTS: &[&str] = &[
+    "com/electronwill/nightconfig/",
+    "com/llamalad7/mixinextras/",
+    "com/supermartijn642/configlib/",
+    "dev/isxander/yacl3/",
+    "io/netty/",
+    "me/lucko/fabric/",
+    "me/shedaniel/autoconfig/",
+    "org/apache/commons/",
+    "org/apache/maven/",
+    "org/lwjgl/",
+    "org/objectweb/asm/",
+    "org/spongepowered/",
+    "org/w3c/",
+    "org/xml/",
+];
 /// The cause tag of a class whose `<clinit>` threw a Java exception.
 const JAVA_FAILURE: &str = "java";
 /// The cause tag prefix of a class whose `<clinit>` the interpreter refused.
@@ -78,6 +109,14 @@ const REFUSED_FAILURE: &str = "refused:";
 const MAX_REFUSAL_CHARS: usize = 512;
 /// Superinterfaces one class initialization walks at most.
 const MAX_INITIALIZED_SUPERINTERFACES: usize = 256;
+
+fn class_initializer(class: &str) -> MethodRef {
+    MethodRef {
+        owner: class.to_owned(),
+        name: "<clinit>".to_owned(),
+        descriptor: "()V".to_owned(),
+    }
+}
 
 /// `(name, descriptor, value)` of every static field of a class file that has
 /// a `ConstantValue` attribute whose constant fits the field's type. The value
@@ -174,12 +213,69 @@ fn declares_default_method(file: &ClassFile) -> bool {
 }
 
 impl<H: Host> Runtime<'_, H> {
+    /// Whether nothing knows `class`: not the jar, a linked library or a model.
+    pub(crate) fn is_omitted_class(&self, class: &str) -> bool {
+        !host_models_class(class)
+            && !jvm_dispatch::library_modelled(class)
+            && !MODELLED_LIBRARY_ROOTS
+                .iter()
+                .any(|root| class.starts_with(root))
+            && !class.starts_with('[')
+            && !self.host.models_class(class)
+            && !self.has_class(class)
+    }
+
+    /// Taint what an omitted class's `<clinit>` can reach, on the first trigger only
+    /// (module docs). `member` is the static field accessed (`name:descriptor`), empty
+    /// for `new` and a superclass, which have no access to count, so the `<clinit>`
+    /// is counted here.
+    #[inline(never)]
+    fn trigger_omitted_initializer(
+        &mut self,
+        class: &str,
+        member: &str,
+    ) -> Result<(), NativeError> {
+        if !self.is_omitted_class(class) {
+            return Ok(());
+        }
+        let record = format!("{OMITTED_PREFIX}{class}\u{0}{member}");
+        if self.initialized_classes.contains(&record) {
+            return Ok(());
+        }
+        std::sync::Arc::make_mut(&mut self.initialized_classes).insert(record);
+        let clinit = class_initializer(class);
+        self.post_dispatch_counted_taint(&clinit, false, true, None, &[], &Value::Void);
+        if member.is_empty() {
+            self.host.unknown_operand_call(&clinit)?;
+        }
+        Ok(())
+    }
+
+    /// The initialization a `getstatic` or `putstatic` of `field` triggers. Which
+    /// class of an omitted hierarchy declares a field is not known, so the first access
+    /// of each field counts as a first trigger.
+    pub(super) fn initialize_for_static(
+        &mut self,
+        class: &str,
+        field: &MethodRef,
+    ) -> Result<(), NativeError> {
+        if self.has_class(class) {
+            return self.ensure_initialized(class);
+        }
+        if self.is_omitted_class(class) {
+            let member = format!("{}:{}", field.name, field.descriptor);
+            self.trigger_omitted_initializer(class, &member)?;
+        }
+        Ok(())
+    }
+
     /// Initialize a jar-owned class before its first active use, following
     /// the rules in this module's documentation. A class neither the jar nor a
-    /// linked library declares is the host's, and has nothing to run here.
+    /// linked library declares has nothing to run here; an omitted one taints what
+    /// its initializer can reach.
     pub(super) fn ensure_initialized(&mut self, class: &str) -> Result<(), NativeError> {
         if !self.has_class(class) {
-            return Ok(());
+            return self.trigger_omitted_initializer(class, "");
         }
         // An applied mixin's statics are its jar target's (module docs).
         if let Some(target) = self.merged_initializer_owner(class) {

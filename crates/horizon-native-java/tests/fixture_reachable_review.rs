@@ -320,3 +320,85 @@ fn saturation_cost_with_ten_thousand_retained_collections() {
         retained.len()
     );
 }
+
+const CLINIT_PROBE: &str = include_str!("fixtures/reachable_review/ClinitProbe.java");
+const INIT: &str = include_str!("fixtures/reachable_review/Init.java");
+const CLINIT_ORACLE: &str = include_str!("fixtures/reachable_review/clinit.txt");
+/// A modelled library's static, left out of the jar like a real one.
+const ARRAY_UTILS: &str = "package org.apache.commons.lang3; \
+     public class ArrayUtils { public static final String[] EMPTY_STRING_ARRAY = new String[0]; }";
+
+/// #716: an omitted class's `<clinit>` taints what it can reach, on its first
+/// trigger only. `clinit.txt` is Java 25's answer for each row, one JVM per row
+/// (`javac --release 25` over `ClinitProbe.java` as `demo/Probe.java`,
+/// `Init.java`, the `ArrayUtils` stub and a `Main` that prints `row=answer`,
+/// run with `LC_ALL=en_US.UTF-8`).
+#[test]
+fn an_omitted_class_initializer_taints_what_it_can_reach_once() {
+    let fixture = javac_fixture::Fixture::build(
+        "reachable-review-clinit",
+        &[
+            ("demo/Probe.java", CLINIT_PROBE),
+            ("lib/Init.java", INIT),
+            ("org/apache/commons/lang3/ArrayUtils.java", ARRAY_UTILS),
+        ],
+    );
+    const SIZE: &str = "java/util/List#size()I";
+    // (row, whether its `size()` must count, the trigger and its count)
+    let rows: &[(&str, bool, Option<(&str, usize)>)] = &[
+        ("getStatic", true, Some(("lib/Init$Get#XI", 1))),
+        ("putStatic", true, Some(("lib/Init$Put#YI", 1))),
+        // The written value is kept, so only the write is counted.
+        ("putThenGet", false, Some(("lib/Init$Read#YI", 1))),
+        ("newObject", true, Some(("lib/Init$Make#<clinit>()V", 1))),
+        ("superClass", true, Some(("lib/Init$Base#<clinit>()V", 1))),
+        ("invokeStatic", true, Some(("lib/Init$Call#touch()V", 1))),
+        ("secondGet", false, Some(("lib/Init$Once#XI", 2))),
+        ("inheritedThenOwn", true, Some(("lib/Init$Child#CI", 1))),
+        ("secondPut", false, Some(("lib/Init$Twice#YI", 2))),
+        ("constant", false, None),
+        ("jdkStatic", false, None),
+        ("libraryStatic", false, None),
+    ];
+    let oracle: std::collections::BTreeMap<&str, &str> = CLINIT_ORACLE
+        .lines()
+        .map(|line| line.split_once('=').unwrap())
+        .collect();
+    assert_eq!(oracle.len(), rows.len(), "one oracle line per row");
+    let mut failures = Vec::new();
+    for &(name, read_counts, trigger) in rows {
+        let java = oracle[name];
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let answer = fixture.jar.invoke_method_with_args(
+            "demo/Probe",
+            name,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        let calls = host.unknown_host_calls();
+        let count = |member: &str| -> usize {
+            calls
+                .iter()
+                .filter(|(call, _)| call == member)
+                .map(|(_, n)| n)
+                .sum()
+        };
+        eprintln!("{name}: Java={java}, Decaf={answer:?}, calls={calls:?}");
+        if count(SIZE) != usize::from(read_counts) {
+            failures.push(format!("{name}: size() counted {}", count(SIZE)));
+        }
+        if let Some((member, times)) = trigger
+            && count(member) != times
+        {
+            failures.push(format!("{name}: {member} counted {}", count(member)));
+        }
+        let exact =
+            matches!(&answer, Ok(horizon_native_java::Value::Ref(Some(text))) if text == java);
+        if answer.is_err() || (!read_counts && !exact) {
+            failures.push(format!("{name}: Java={java}, Decaf={answer:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

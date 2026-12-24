@@ -1,0 +1,12 @@
+getStatic=0
+putStatic=0
+putThenGet=5
+newObject=0
+superClass=0
+invokeStatic=0
+secondGet=1
+secondPut=1
+constant=1
+jdkStatic=1
+libraryStatic=1
+inheritedThenOwn=0
