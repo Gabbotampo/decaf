@@ -14461,8 +14461,11 @@ impl Host for StdHost {
                     self.mutable_collections
                         .entry(marker.to_owned())
                         .or_default();
-                    if matches!(owner, "java/util/ArrayList" | "java/util/Vector") {
-                        let vector = owner == "java/util/Vector";
+                    if matches!(
+                        owner,
+                        "java/util/ArrayList" | "java/util/Vector" | "java/util/Stack"
+                    ) {
+                        let vector = owner != "java/util/ArrayList";
                         let capacity = if descriptor == "()V" {
                             if vector { 10 } else { 0 }
                         } else if descriptor == "(I)V" {
@@ -14720,6 +14723,9 @@ impl Host for StdHost {
                 }
                 (owner, "remove", "(I)Ljava/lang/Object;") if is_list_like_owner(owner) => {
                     let at = expect_int(r, Self::argument(r, args, 0)?)?;
+                    if let Some(out) = self.vector_remove_out_of_range(r, marker, at) {
+                        return out;
+                    }
                     let cow_sub = self.is_cow_sub_list_marker(marker);
                     let values = self
                         .mutable_collections
