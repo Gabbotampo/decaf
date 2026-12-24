@@ -228,3 +228,15 @@ the last one names no other file, so `./x` is answered as `x` (`np.fw.dot*` rows
 `java.version` is known only from the launch; `OutputStreamWriter(OutputStream, CharsetEncoder)` is counted, and so
 is the stream's content; `InputStreamReader(InputStream, CharsetDecoder)` reads in the charset of a decoder
 `Charset.newDecoder` made and counts any other decoder.
+
+## The second review of the writer family (`R5_ROUTES`)
+
+The rows from 4727 on, appended so every earlier line is unchanged.
+
+- `r5.u8.*`: every reader of a file (`Files.readString`, `readAllLines`, `lines`, `newBufferedReader`, `FileReader`,
+  `InputStreamReader`, Commons IO `readFileToString` in `fixture_commons_io`) reads the bytes the file holds, not the
+  text the writers were given: `UTF-16`, `ISO-8859-1`, an append in another charset, raw bytes, a copy and a move.
+  Over malformed bytes the `Files` readers answer only the byte strings the model has an exception for and count the
+  rest; the `InputStreamReader` family replaces them.
+- `r5.dec.*`: a reader given a `CharsetDecoder` is answered only over bytes that are UTF-8. Over any others it is
+  counted, whatever the decoder's action (a jar resource shows them as U+FFFD, so a real U+FFFD in one counts too).

@@ -4725,3 +4725,111 @@ r4.spill.small.utf16|UTF-8|ascii=512 602
 r4.spill.under.utf8|UTF-8|ascii=0 340
 r4.skip.utf8.split.bais|UTF-8|ascii=1 169,98,-1
 r4.skip.utf8.whole.bais|UTF-8|ascii=2 98,-1
+r5.u8.be.rs|UTF-8|ascii=0000 0041
+r5.u8.be.ral|UTF-8|ascii=1: 0000 0041
+r5.u8.be.lines|UTF-8|ascii=0000 0041
+r5.u8.be.nbr|UTF-8|ascii=0 65
+r5.u8.be.fr|UTF-8|ascii=0 65
+r5.u8.be.fru|UTF-8|ascii=0 65
+r5.u8.be.isr|UTF-8|ascii=0 65
+r5.u8.be.isn|UTF-8|ascii=0 65
+r5.u8.be.br|UTF-8|ascii=0000 0041
+r5.u8.le.rs|UTF-8|ascii=0041 0000
+r5.u8.le.ral|UTF-8|ascii=1: 0041 0000
+r5.u8.le.lines|UTF-8|ascii=0041 0000
+r5.u8.le.nbr|UTF-8|ascii=65 0
+r5.u8.le.fr|UTF-8|ascii=65 0
+r5.u8.le.fru|UTF-8|ascii=65 0
+r5.u8.le.isr|UTF-8|ascii=65 0
+r5.u8.le.isn|UTF-8|ascii=65 0
+r5.u8.le.br|UTF-8|ascii=0041 0000
+r5.u8.bom.rs|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.bom.ral|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.bom.lines|UTF-8|ascii=EXC java.io.UncheckedIOException: java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.bom.nbr|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.bom.fr|UTF-8|ascii=65533 65533 0 65
+r5.u8.bom.fru|UTF-8|ascii=65533 65533 0 65
+r5.u8.bom.isr|UTF-8|ascii=65533 65533 0 65
+r5.u8.bom.isn|UTF-8|ascii=65533 65533 0 65
+r5.u8.bom.br|UTF-8|ascii=fffd fffd 0000 0041
+r5.u8.latin.rs|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.latin.ral|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.latin.lines|UTF-8|ascii=EXC java.io.UncheckedIOException: java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.latin.nbr|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.latin.fr|UTF-8|ascii=65533
+r5.u8.latin.fru|UTF-8|ascii=65533
+r5.u8.latin.isr|UTF-8|ascii=65533
+r5.u8.latin.isn|UTF-8|ascii=65533
+r5.u8.latin.br|UTF-8|ascii=fffd
+r5.u8.mix.rs|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.mix.ral|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.mix.lines|UTF-8|ascii=EXC java.io.UncheckedIOException: java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.mix.nbr|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.u8.mix.fr|UTF-8|ascii=97 65533 65533 0 98
+r5.u8.mix.fru|UTF-8|ascii=97 65533 65533 0 98
+r5.u8.mix.isr|UTF-8|ascii=97 65533 65533 0 98
+r5.u8.mix.isn|UTF-8|ascii=97 65533 65533 0 98
+r5.u8.mix.br|UTF-8|ascii=0061 fffd fffd 0000 0062
+r5.u8.surr.rs|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 3
+r5.u8.surr.ral|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 3
+r5.u8.surr.lines|UTF-8|ascii=EXC java.io.UncheckedIOException: java.nio.charset.MalformedInputException: Input length = 3
+r5.u8.surr.nbr|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 3
+r5.u8.surr.fr|UTF-8|ascii=65533
+r5.u8.surr.fru|UTF-8|ascii=65533
+r5.u8.surr.isr|UTF-8|ascii=65533
+r5.u8.surr.isn|UTF-8|ascii=65533
+r5.u8.surr.br|UTF-8|ascii=fffd
+r5.u8.list.rs|UTF-8|ascii=0000 0041 0000 000a
+r5.u8.list.ral|UTF-8|ascii=1: 0000 0041 0000
+r5.u8.list.lines|UTF-8|ascii=0000 0041 0000
+r5.u8.list.nbr|UTF-8|ascii=0 65 0 10
+r5.u8.list.fr|UTF-8|ascii=0 65 0 10
+r5.u8.list.fru|UTF-8|ascii=0 65 0 10
+r5.u8.list.isr|UTF-8|ascii=0 65 0 10
+r5.u8.list.isn|UTF-8|ascii=0 65 0 10
+r5.u8.list.br|UTF-8|ascii=0000 0041 0000
+r5.u8.fos.rs|UTF-8|ascii=0000 0041 00e9
+r5.u8.fos.ral|UTF-8|ascii=1: 0000 0041 00e9
+r5.u8.fos.lines|UTF-8|ascii=0000 0041 00e9
+r5.u8.fos.nbr|UTF-8|ascii=0 65 233
+r5.u8.fos.fr|UTF-8|ascii=0 65 233
+r5.u8.fos.fru|UTF-8|ascii=0 65 233
+r5.u8.fos.isr|UTF-8|ascii=0 65 233
+r5.u8.fos.isn|UTF-8|ascii=0 65 233
+r5.u8.fos.br|UTF-8|ascii=0000 0041 00e9
+r5.u8.ok.rs|UTF-8|ascii=0061 00e9 4e2d
+r5.u8.ok.ral|UTF-8|ascii=1: 0061 00e9 4e2d
+r5.u8.ok.lines|UTF-8|ascii=0061 00e9 4e2d
+r5.u8.ok.nbr|UTF-8|ascii=97 233 20013
+r5.u8.ok.fr|UTF-8|ascii=97 233 20013
+r5.u8.ok.fru|UTF-8|ascii=97 233 20013
+r5.u8.ok.isr|UTF-8|ascii=97 233 20013
+r5.u8.ok.isn|UTF-8|ascii=97 233 20013
+r5.u8.ok.br|UTF-8|ascii=0061 00e9 4e2d
+r5.u8.mv.fr|UTF-8|ascii=0 65
+r5.u8.cp.rs|UTF-8|ascii=0000 0041
+r5.u8.mv.rs|UTF-8|ascii=0000 0041
+r5.dec.report.ff|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.dec.report.ascii|UTF-8|ascii=65 -1 -1 -1
+r5.dec.report.e9|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.dec.report.bom|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.dec.report.utf16be|UTF-8|ascii=0 65 -1 -1
+r5.dec.report.res|UTF-8|ascii=EXC java.nio.charset.MalformedInputException: Input length = 1
+r5.dec.ignore.ff|UTF-8|ascii=-1 -1 -1 -1
+r5.dec.ignore.ascii|UTF-8|ascii=65 -1 -1 -1
+r5.dec.ignore.e9|UTF-8|ascii=-1 -1 -1 -1
+r5.dec.ignore.bom|UTF-8|ascii=0 65 -1 -1
+r5.dec.ignore.utf16be|UTF-8|ascii=0 65 -1 -1
+r5.dec.ignore.res|UTF-8|ascii=0 0 0 65
+r5.dec.replace.ff|UTF-8|ascii=65533 -1 -1 -1
+r5.dec.replace.ascii|UTF-8|ascii=65 -1 -1 -1
+r5.dec.replace.e9|UTF-8|ascii=65533 -1 -1 -1
+r5.dec.replace.bom|UTF-8|ascii=65533 65533 0 65
+r5.dec.replace.utf16be|UTF-8|ascii=0 65 -1 -1
+r5.dec.replace.res|UTF-8|ascii=65533 65533 65533 65533
+r5.dec.replaceq.ff|UTF-8|ascii=63 -1 -1 -1
+r5.dec.replaceq.ascii|UTF-8|ascii=65 -1 -1 -1
+r5.dec.replaceq.e9|UTF-8|ascii=63 -1 -1 -1
+r5.dec.replaceq.bom|UTF-8|ascii=63 63 0 65
+r5.dec.replaceq.utf16be|UTF-8|ascii=0 65 -1 -1
+r5.dec.replaceq.res|UTF-8|ascii=63 63 63 63

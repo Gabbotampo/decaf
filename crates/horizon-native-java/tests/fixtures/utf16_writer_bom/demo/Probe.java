@@ -286,6 +286,36 @@ public final class Probe {
         return all.toArray(new String[0]);
     }
 
+    /**
+     * The maintainer's second review of the writer family: UTF-8 readers over files whose bytes are
+     * not the UTF-8 of the text written (`r5.u8.*`), a decoder's error actions (`r5.dec.*`), writers
+     * that hold text back and interleaved writes (`r5.wr.*`), a print stream's byte-order mark
+     * (`r5.ps.*`), calls on closed writers and streams (`r5.cl.*`), the path in a missing file's
+     * message (`r5.path.*`), `Files.writeString` of a builder (`r5.ws.*`) and negative sizes
+     * (`r5.neg.*`). Appended after the other rows so their lines stay as they were.
+     */
+    static final String[] R5_ROUTES = {
+        "r5.u8.be.rs", "r5.u8.be.ral", "r5.u8.be.lines", "r5.u8.be.nbr", "r5.u8.be.fr", "r5.u8.be.fru",
+        "r5.u8.be.isr", "r5.u8.be.isn", "r5.u8.be.br", "r5.u8.le.rs", "r5.u8.le.ral", "r5.u8.le.lines",
+        "r5.u8.le.nbr", "r5.u8.le.fr", "r5.u8.le.fru", "r5.u8.le.isr", "r5.u8.le.isn", "r5.u8.le.br", "r5.u8.bom.rs",
+        "r5.u8.bom.ral", "r5.u8.bom.lines", "r5.u8.bom.nbr", "r5.u8.bom.fr", "r5.u8.bom.fru", "r5.u8.bom.isr",
+        "r5.u8.bom.isn", "r5.u8.bom.br", "r5.u8.latin.rs", "r5.u8.latin.ral", "r5.u8.latin.lines", "r5.u8.latin.nbr",
+        "r5.u8.latin.fr", "r5.u8.latin.fru", "r5.u8.latin.isr", "r5.u8.latin.isn", "r5.u8.latin.br", "r5.u8.mix.rs",
+        "r5.u8.mix.ral", "r5.u8.mix.lines", "r5.u8.mix.nbr", "r5.u8.mix.fr", "r5.u8.mix.fru", "r5.u8.mix.isr",
+        "r5.u8.mix.isn", "r5.u8.mix.br", "r5.u8.surr.rs", "r5.u8.surr.ral", "r5.u8.surr.lines", "r5.u8.surr.nbr",
+        "r5.u8.surr.fr", "r5.u8.surr.fru", "r5.u8.surr.isr", "r5.u8.surr.isn", "r5.u8.surr.br", "r5.u8.list.rs",
+        "r5.u8.list.ral", "r5.u8.list.lines", "r5.u8.list.nbr", "r5.u8.list.fr", "r5.u8.list.fru", "r5.u8.list.isr",
+        "r5.u8.list.isn", "r5.u8.list.br", "r5.u8.fos.rs", "r5.u8.fos.ral", "r5.u8.fos.lines", "r5.u8.fos.nbr",
+        "r5.u8.fos.fr", "r5.u8.fos.fru", "r5.u8.fos.isr", "r5.u8.fos.isn", "r5.u8.fos.br", "r5.u8.ok.rs",
+        "r5.u8.ok.ral", "r5.u8.ok.lines", "r5.u8.ok.nbr", "r5.u8.ok.fr", "r5.u8.ok.fru", "r5.u8.ok.isr",
+        "r5.u8.ok.isn", "r5.u8.ok.br", "r5.u8.mv.fr", "r5.u8.cp.rs", "r5.u8.mv.rs", "r5.dec.report.ff",
+        "r5.dec.report.ascii", "r5.dec.report.e9", "r5.dec.report.bom", "r5.dec.report.utf16be", "r5.dec.report.res",
+        "r5.dec.ignore.ff", "r5.dec.ignore.ascii", "r5.dec.ignore.e9", "r5.dec.ignore.bom", "r5.dec.ignore.utf16be",
+        "r5.dec.ignore.res", "r5.dec.replace.ff", "r5.dec.replace.ascii", "r5.dec.replace.e9", "r5.dec.replace.bom",
+        "r5.dec.replace.utf16be", "r5.dec.replace.res", "r5.dec.replaceq.ff", "r5.dec.replaceq.ascii",
+        "r5.dec.replaceq.e9", "r5.dec.replaceq.bom", "r5.dec.replaceq.utf16be", "r5.dec.replaceq.res",
+    };
+
     static int files;
 
     static String text(String key) {
@@ -400,6 +430,7 @@ public final class Probe {
             {LINE_ROUTES, LINE_CHARSETS, LINE_TEXTS},
             {CS_ROUTES, CS_NAMES, ascii},
             {R4_ROUTES, R4_CHARSETS, ascii},
+            {R5_ROUTES, R4_CHARSETS, ascii},
         };
         return blocks;
     }
@@ -3295,6 +3326,9 @@ public final class Probe {
             default:
                 break;
         }
+        if (route.startsWith("r5.")) {
+            return r5(route);
+        }
         if (route.startsWith("u8.mal.")) {
             String[] part = route.split("\\.");
             byte[] bytes = malformed(part[3]);
@@ -4015,6 +4049,562 @@ public final class Probe {
             return said + " " + hex(Files.readAllBytes(file));
         } finally {
             Files.deleteIfExists(file);
+        }
+    }
+
+    // ---- The second review of the writer family (`R5_ROUTES`). ----
+
+    static String r5(String route) throws Exception {
+        String[] part = route.split("\\.");
+        switch (part[1]) {
+            case "u8": return r5utf8(part[2], part[3]);
+            case "dec": return r5decoder(part[2], part[3]);
+            case "wr": return r5writers(route.substring("r5.wr.".length()));
+            case "ps": return r5print(part[2], part[3]);
+            case "cl": return r5closed(part[2], part[3]);
+            case "path": return r5path(route.substring("r5.path.".length()));
+            case "ws": return r5writeString(route.substring("r5.ws.".length()));
+            default: return r5size(part[2]);
+        }
+    }
+
+    static void r5put(Path path, byte[] bytes) throws IOException {
+        FileOutputStream out = new FileOutputStream(path.toFile());
+        out.write(bytes);
+        out.close();
+    }
+
+    static String r5utf8(String source, String reader) throws Exception {
+        Path path = path();
+        String read = source;
+        switch (source) {
+            case "be": Files.writeString(path, "A", StandardCharsets.UTF_16BE); break;
+            case "le": Files.writeString(path, "A", StandardCharsets.UTF_16LE); break;
+            case "bom": Files.writeString(path, "A", StandardCharsets.UTF_16); break;
+            case "latin": Files.writeString(path, "\u00e9", StandardCharsets.ISO_8859_1); break;
+            case "mix":
+                Files.writeString(path, "a", StandardCharsets.UTF_8);
+                Files.writeString(path, "b", StandardCharsets.UTF_16, StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND);
+                break;
+            case "surr": r5put(path, new byte[] {(byte) 0xed, (byte) 0xa0, (byte) 0x80}); break;
+            case "list": Files.write(path, List.of("A"), StandardCharsets.UTF_16BE); break;
+            case "fos": r5put(path, new byte[] {0, 0x41, (byte) 0xc3, (byte) 0xa9}); break;
+            case "ok": Files.writeString(path, "a\u00e9\u4e2d"); break;
+            default: {
+                Path from = path();
+                Files.writeString(from, "A", StandardCharsets.UTF_16BE);
+                if (source.equals("mv")) {
+                    Files.move(from, path);
+                } else {
+                    Files.copy(from, path);
+                }
+            }
+        }
+        switch (reader) {
+            case "rs": return units(Files.readString(path));
+            case "ral": {
+                List<String> lines = Files.readAllLines(path);
+                return lines.size() + ": " + units(String.join("|", lines));
+            }
+            case "lines": return units(String.join("|", Files.lines(path).toList()));
+            case "nbr": {
+                try (BufferedReader in = Files.newBufferedReader(path)) {
+                    return r5drain(in);
+                }
+            }
+            case "fr": {
+                try (Reader in = new FileReader(path.toFile())) {
+                    return r5drain(in);
+                }
+            }
+            case "fru": {
+                try (Reader in = new FileReader(path.toFile(), StandardCharsets.UTF_8)) {
+                    return r5drain(in);
+                }
+            }
+            case "isr": {
+                try (Reader in = new InputStreamReader(new FileInputStream(path.toFile()),
+                        StandardCharsets.UTF_8)) {
+                    return r5drain(in);
+                }
+            }
+            case "isn": {
+                try (Reader in = new InputStreamReader(Files.newInputStream(path))) {
+                    return r5drain(in);
+                }
+            }
+            default: {
+                try (BufferedReader in = new BufferedReader(new FileReader(path.toFile()))) {
+                    return units(String.valueOf(in.readLine()));
+                }
+            }
+        }
+    }
+
+    static String r5drain(Reader in) throws IOException {
+        StringBuilder out = new StringBuilder();
+        for (int unit = in.read(); unit != -1; unit = in.read()) {
+            out.append(unit).append(' ');
+        }
+        return out.length() == 0 ? "-" : out.toString().trim();
+    }
+
+    static String r5decoder(String action, String source) throws Exception {
+        java.nio.charset.CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder();
+        if (action.equals("ignore")) {
+            decoder.onMalformedInput(java.nio.charset.CodingErrorAction.IGNORE);
+        } else if (action.startsWith("replace")) {
+            decoder.onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE);
+            if (action.equals("replaceq")) {
+                decoder.replaceWith("?");
+            }
+        }
+        InputStream stream;
+        if (source.equals("res")) {
+            stream = Probe.class.getResourceAsStream("/demo/Probe.class");
+        } else {
+            Path path = path();
+            switch (source) {
+                case "ff": r5put(path, new byte[] {(byte) 0xff}); break;
+                case "ascii": r5put(path, new byte[] {0x41}); break;
+                case "e9": Files.writeString(path, "\u00e9", StandardCharsets.ISO_8859_1); break;
+                case "bom": Files.writeString(path, "A", StandardCharsets.UTF_16); break;
+                default: Files.writeString(path, "A", StandardCharsets.UTF_16BE); break;
+            }
+            stream = new FileInputStream(path.toFile());
+        }
+        try (Reader in = new InputStreamReader(stream, decoder)) {
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < 4; i++) {
+                out.append(in.read()).append(' ');
+            }
+            return out.toString().trim();
+        }
+    }
+
+    static String r5text(Object text) {
+        String value = String.valueOf(text);
+        return value.length() == 0 ? "-" : value.replace("\n", "\\n");
+    }
+
+    static String r5writers(String shape) throws Exception {
+        StringWriter sw = new StringWriter();
+        switch (shape) {
+            case "sw.pw": {
+                PrintWriter pw = new PrintWriter(sw);
+                pw.print("hello");
+                return r5text(sw.toString());
+            }
+            case "sw.pw.lines": {
+                PrintWriter pw = new PrintWriter(sw);
+                pw.println("a");
+                pw.printf("%d;", 7);
+                pw.write(66);
+                pw.append('c').append("de");
+                pw.print(new char[] {'f'});
+                return r5text(sw);
+            }
+            case "sw.pw.object": {
+                new PrintWriter(sw).println(new IOException("boom"));
+                return r5text(sw.toString());
+            }
+            case "sw.pw.stack": {
+                PrintWriter pw = new PrintWriter(sw);
+                new IOException("boom").printStackTrace(pw);
+                return r5text(sw.toString().startsWith("java.io.IOException: boom"));
+            }
+            case "sw.pw.buffer": {
+                new PrintWriter(sw).write("hi");
+                return r5text(sw.getBuffer().toString());
+            }
+            case "sw.pw.valueof": {
+                new PrintWriter(sw).write("hi");
+                return r5text(String.valueOf(sw));
+            }
+            case "sw.pw.concat": {
+                new PrintWriter(sw, false).print("hi");
+                return r5text("<" + sw + ">");
+            }
+            case "sw.bw.unflushed": {
+                new BufferedWriter(sw).write("hello");
+                return r5text(sw.toString());
+            }
+            case "sw.bw.buffer": {
+                new BufferedWriter(sw).write("hello");
+                return r5text(sw.getBuffer().toString());
+            }
+            case "sw.bw.valueof": {
+                new BufferedWriter(sw).write("hello");
+                return r5text(String.valueOf(sw));
+            }
+            case "sw.bw.flushed": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("hello");
+                bw.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.bw.closed": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("hello");
+                bw.close();
+                return r5text(sw.toString());
+            }
+            case "sw.bw.empty": {
+                new BufferedWriter(sw).write("");
+                return r5text(sw.toString());
+            }
+            case "sw.bw.newline": {
+                BufferedWriter bw = new BufferedWriter(sw, 4);
+                bw.write('a');
+                bw.newLine();
+                bw.append("b");
+                bw.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.pwbw.unflushed": {
+                new PrintWriter(new BufferedWriter(sw)).println("hello");
+                return r5text(sw.toString());
+            }
+            case "sw.pwbw.flushed": {
+                PrintWriter pw = new PrintWriter(new BufferedWriter(sw));
+                pw.println("hello");
+                pw.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.pwbw.closed": {
+                try (PrintWriter pw = new PrintWriter(new BufferedWriter(sw))) {
+                    pw.print("hello");
+                }
+                return r5text(sw.toString());
+            }
+            case "sw.pwbw.autoflush": {
+                new PrintWriter(new BufferedWriter(sw), true).println("hello");
+                return r5text(sw.toString());
+            }
+            case "sw.bw.flush.then": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("1");
+                bw.flush();
+                sw.write("2");
+                return r5text(sw.toString());
+            }
+            case "sw.bw.close.then": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("1");
+                bw.close();
+                sw.write("2");
+                return r5text(sw.toString());
+            }
+            case "sw.il.bw.sw": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("1");
+                sw.write("2");
+                bw.close();
+                return r5text(sw.toString());
+            }
+            case "sw.il.bw.sw.after": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("1");
+                sw.write("2");
+                bw.flush();
+                sw.write("3");
+                return r5text(sw.getBuffer().toString());
+            }
+            case "sw.il.printf": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("1");
+                new PrintWriter(sw).printf("%d", 2);
+                bw.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.il.append": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("1");
+                sw.append('2');
+                bw.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.il.bw.pw": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                PrintWriter pw = new PrintWriter(sw);
+                bw.write("a");
+                pw.write("b");
+                bw.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.il.sw.bw": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                sw.write("a");
+                bw.write("b");
+                bw.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.il.bw.bw": {
+                BufferedWriter one = new BufferedWriter(sw);
+                BufferedWriter two = new BufferedWriter(sw);
+                one.write("a");
+                two.write("b");
+                two.flush();
+                one.flush();
+                return r5text(sw.toString());
+            }
+            case "sw.il.bw.under": {
+                BufferedWriter under = new BufferedWriter(sw);
+                BufferedWriter over = new BufferedWriter(under);
+                under.write("a");
+                over.write("b");
+                over.flush();
+                return r5text(sw.toString());
+            }
+            case "baos.il.bw.osw": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OutputStreamWriter osw = new OutputStreamWriter(bytes, StandardCharsets.UTF_8);
+                BufferedWriter bw = new BufferedWriter(osw);
+                bw.write("1");
+                osw.write("2");
+                bw.close();
+                return hex(bytes.toByteArray());
+            }
+            case "baos.il.osw.bw": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OutputStreamWriter osw = new OutputStreamWriter(bytes, StandardCharsets.UTF_8);
+                BufferedWriter bw = new BufferedWriter(osw);
+                osw.write("2");
+                bw.write("1");
+                bw.close();
+                return hex(bytes.toByteArray());
+            }
+            case "baos.il.pw.osw": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OutputStreamWriter osw = new OutputStreamWriter(bytes, StandardCharsets.UTF_8);
+                PrintWriter pw = new PrintWriter(osw);
+                pw.print("a");
+                osw.write("b");
+                pw.print("c");
+                osw.close();
+                return hex(bytes.toByteArray());
+            }
+            case "baos.il.osw.ps": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream ps = new PrintStream(bytes);
+                OutputStreamWriter osw = new OutputStreamWriter(ps, StandardCharsets.UTF_8);
+                osw.write("a");
+                ps.print("b");
+                osw.close();
+                return hex(bytes.toByteArray());
+            }
+            case "file.il.bw.fw": {
+                Path path = path();
+                FileWriter fw = new FileWriter(path.toFile());
+                BufferedWriter bw = new BufferedWriter(fw);
+                bw.write("1");
+                fw.write("2");
+                bw.close();
+                return fileHex(path);
+            }
+            case "file.il.bw.osw": {
+                Path path = path();
+                OutputStreamWriter osw = new OutputStreamWriter(new FileOutputStream(path.toFile()));
+                BufferedWriter bw = new BufferedWriter(osw);
+                bw.write("1");
+                osw.write("2");
+                bw.close();
+                return fileHex(path);
+            }
+            case "file.il.fw.bw": {
+                Path path = path();
+                FileWriter fw = new FileWriter(path.toFile());
+                BufferedWriter bw = new BufferedWriter(fw);
+                fw.write("2");
+                bw.write("1");
+                bw.close();
+                return fileHex(path);
+            }
+            default: {
+                Path path = path();
+                FileWriter fw = new FileWriter(path.toFile());
+                PrintWriter pw = new PrintWriter(fw);
+                pw.print("a");
+                fw.write("b");
+                pw.close();
+                return fileHex(path);
+            }
+        }
+    }
+
+    static String r5print(String shape, String name) throws Exception {
+        Charset charset = name.equals("utf16") ? StandardCharsets.UTF_16
+            : name.equals("utf16be") ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_8;
+        Path path = path();
+        PrintStream ps = new PrintStream(new FileOutputStream(path.toFile()), false, charset);
+        switch (shape) {
+            case "print": ps.print(""); ps.print("A"); break;
+            case "chars": ps.print(new char[0]); ps.print(new char[] {'A'}); break;
+            case "printf": ps.printf(""); ps.printf("%s", "A"); break;
+            case "append": ps.append(""); ps.append('A'); break;
+            case "writestr": ps.print(""); ps.print(""); ps.print('A'); break;
+            case "flush": ps.print(""); ps.flush(); ps.print("A"); break;
+            case "close": ps.print(""); break;
+            case "mid": ps.print("A"); ps.print(""); ps.print("B"); break;
+            case "println": ps.print(""); ps.println("A"); ps.print(""); break;
+            default: ps.print("A"); ps.print("B"); break;
+        }
+        ps.close();
+        return fileHex(path);
+    }
+
+    static String r5closed(String target, String op) throws Exception {
+        Path path = path();
+        Object sink;
+        switch (target) {
+            case "fos": sink = new FileOutputStream(path.toFile()); break;
+            case "nos": sink = Files.newOutputStream(path); break;
+            case "osfos": sink = (OutputStream) new FileOutputStream(path.toFile()); break;
+            case "ps": sink = new PrintStream(new FileOutputStream(path.toFile())); break;
+            case "fw": sink = new FileWriter(path.toFile()); break;
+            case "osw": sink = new OutputStreamWriter(new FileOutputStream(path.toFile())); break;
+            case "bw": sink = new BufferedWriter(new FileWriter(path.toFile())); break;
+            case "bwsw": sink = new BufferedWriter(new StringWriter()); break;
+            case "pw": sink = new PrintWriter(path.toFile()); break;
+            case "pwsw": sink = new PrintWriter(new StringWriter()); break;
+            default: sink = new StringWriter(); break;
+        }
+        if (sink instanceof OutputStream) {
+            OutputStream out = (OutputStream) sink;
+            out.close();
+            r5bytes(out, op);
+        } else {
+            Writer out = (Writer) sink;
+            out.close();
+            r5chars(out, op);
+        }
+        return "ok";
+    }
+
+    static void r5bytes(OutputStream out, String op) throws IOException {
+        byte[] none = null;
+        switch (op) {
+            case "wint": out.write(65); break;
+            case "wempty": out.write(new byte[0]); break;
+            case "wnullb": out.write(none); break;
+            case "wbii0": out.write(new byte[2], 0, 0); break;
+            case "wbii0off": out.write(new byte[2], 2, 0); break;
+            case "wbiibad": out.write(new byte[2], 3, 0); break;
+            case "wbiineg": out.write(new byte[2], -1, 1); break;
+            case "wbiinull": out.write(none, 0, 0); break;
+            case "wb": out.write(new byte[] {1}); break;
+            case "flush": out.flush(); break;
+            default: out.close(); break;
+        }
+    }
+
+    static void r5chars(Writer out, String op) throws IOException {
+        String none = null;
+        char[] no = null;
+        CharSequence nothing = null;
+        switch (op) {
+            case "wint": out.write(65); break;
+            case "wstr": out.write("a"); break;
+            case "wstrempty": out.write(""); break;
+            case "wstrnull": out.write(none); break;
+            case "wstrii": out.write("abc", 0, 1); break;
+            case "wstrii0": out.write("abc", 0, 0); break;
+            case "wstriibad": out.write("abc", -1, 1); break;
+            case "wstriiover": out.write("abc", 2, 5); break;
+            case "wstriinull": out.write(none, 0, 1); break;
+            case "wstriineg": out.write("abc", 0, -1); break;
+            case "wchars": out.write(new char[] {'a'}); break;
+            case "wcharsempty": out.write(new char[0]); break;
+            case "wcharsnull": out.write(no); break;
+            case "wcharsii": out.write(new char[] {'a'}, 0, 1); break;
+            case "wcharsii0": out.write(new char[] {'a'}, 0, 0); break;
+            case "wcharsiibad": out.write(new char[] {'a'}, -1, 1); break;
+            case "wcharsiinull": out.write(no, 0, 1); break;
+            case "appendc": out.append('a'); break;
+            case "appendcs": out.append("a"); break;
+            case "appendnull": out.append(nothing); break;
+            case "appendcsii": out.append("abc", 0, 1); break;
+            case "appendcsiibad": out.append("abc", -1, 1); break;
+            case "appendnullii": out.append(nothing, 0, 1); break;
+            case "appendnulliibad": out.append(nothing, -1, 1); break;
+            case "flush": out.flush(); break;
+            case "newline": ((BufferedWriter) out).newLine(); break;
+            default: out.close(); break;
+        }
+    }
+
+    static String r5path(String shape) throws Exception {
+        switch (shape) {
+            case "scanner.dot": new Scanner(new File("./u1-missing.txt")); return "ok";
+            case "scanner.plain": new Scanner(new File("u1-missing.txt")); return "ok";
+            case "scanner.deep": new Scanner(new File("./u1-nodir/./x.txt")); return "ok";
+            case "scanner.dir.dot": new Scanner(new File(new File("."), "u1-missing.txt")); return "ok";
+            case "fr.dot": new FileReader("./u1-missing.txt"); return "ok";
+            case "fr.cs": new FileReader(new File("./u1-missing.txt"), StandardCharsets.UTF_8); return "ok";
+            case "fis.dot": new FileInputStream("./u1-missing.txt"); return "ok";
+            case "walk.dot": Files.walk(Path.of("./u1-nodir")); return "ok";
+            case "walk.plain": Files.walk(Path.of("u1-nodir")); return "ok";
+            case "list.dot": Files.list(Path.of("./u1-nodir")); return "ok";
+            case "rs.dot": return Files.readString(Path.of("./u1-missing.txt"));
+            case "nbr.dot": Files.newBufferedReader(Path.of("./u1-missing.txt")); return "ok";
+            default: Files.newInputStream(Path.of("./u1-missing.txt")); return "ok";
+        }
+    }
+
+    static final class Chars implements CharSequence {
+        public int length() { return 2; }
+        public char charAt(int index) { return index == 0 ? 'o' : 'k'; }
+        public CharSequence subSequence(int start, int end) { return toString().substring(start, end); }
+        public String toString() { return "ok"; }
+    }
+
+    static String r5writeString(String shape) throws Exception {
+        Path path = path();
+        switch (shape) {
+            case "sb": Files.writeString(path, new StringBuilder("hello")); break;
+            case "sbuf": Files.writeString(path, new StringBuffer("hello")); break;
+            case "own": Files.writeString(path, new Chars()); break;
+            case "sb.utf16": Files.writeString(path, new StringBuilder("hi"), StandardCharsets.UTF_16); break;
+            case "sb.append":
+                Files.writeString(path, "a");
+                Files.writeString(path, new StringBuilder("b"), StandardOpenOption.APPEND);
+                break;
+            case "sb.cs":
+                Files.writeString(path, new StringBuffer("\u00e9"), StandardCharsets.ISO_8859_1,
+                    StandardOpenOption.CREATE);
+                break;
+            case "null": {
+                CharSequence none = null;
+                Files.writeString(path, none);
+                break;
+            }
+            case "list.sb": Files.write(path, List.of(new StringBuilder("x"))); break;
+            case "list.sbuf": Files.write(path, List.of(new StringBuffer("x"), "y")); break;
+            case "surrogate": Files.writeString(path, new StringBuilder().append('\ud800')); break;
+            default: Files.writeString(path, new StringBuilder()); break;
+        }
+        return fileHex(path);
+    }
+
+    static String r5size(String shape) throws Exception {
+        switch (shape) {
+            case "sw": new StringWriter(-1); return "ok";
+            case "sw0": new StringWriter(0).write("a"); return "ok";
+            case "sw5": {
+                StringWriter sw = new StringWriter(5);
+                sw.write("abc");
+                return sw.toString();
+            }
+            case "swmin": new StringWriter(Integer.MIN_VALUE); return "ok";
+            case "baos": new ByteArrayOutputStream(-1); return "ok";
+            case "baos0": new ByteArrayOutputStream(0).write(1); return "ok";
+            case "baos5": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream(5);
+                new OutputStreamWriter(bytes).close();
+                return String.valueOf(bytes.size());
+            }
+            default: new ByteArrayOutputStream(Integer.MIN_VALUE); return "ok";
         }
     }
 }

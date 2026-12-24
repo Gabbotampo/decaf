@@ -36339,6 +36339,17 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// What reading the file `path` as UTF-8 gives: the bytes it holds, each malformed sequence
+    /// one U+FFFD, in whatever charset they were written. Every reader of a file goes through
+    /// here: `io_files` keeps the text the writers were given, which is not what a reader sees
+    /// after a `UTF-16` or `ISO-8859-1` write, an append in another charset or raw bytes.
+    pub(crate) fn io_file_text(&self, path: &str) -> Option<String> {
+        self.io_file_bytes
+            .get(path)
+            .map(|bytes| Self::io_utf8_lossy(bytes))
+            .or_else(|| self.io_files.get(path).cloned())
+    }
+
     /// Open a reader marker over a virtual file, or report the exception Java
     /// raises for a file that does not exist. A config loader guards its read
     /// with `exists` or catches the `IOException` and writes defaults.
@@ -36355,11 +36366,7 @@ impl<H: Host> Runtime<'_, H> {
             // already be in the file: the committed text is not what this reader would read.
             self.host.unknown_operand_call(r)?;
         }
-        let Some(text) = self.io_files.get(path).cloned().or_else(|| {
-            self.io_file_bytes
-                .get(path)
-                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-        }) else {
+        let Some(text) = self.io_file_text(path) else {
             if !required {
                 return Err(NativeError::UncaughtException {
                     class: "java/nio/file/NoSuchFileException".into(),
@@ -36386,7 +36393,10 @@ impl<H: Host> Runtime<'_, H> {
         };
         self.io_paths.insert(marker.to_owned(), path.to_owned());
         self.string_readers.insert(marker.to_owned(), text);
+        // `newInputStream` is a stream of bytes: a reader built over it replaces, as any
+        // `InputStreamReader` does.
         if r.owner == "java/nio/file/Files"
+            && r.name != "newInputStream"
             && let Some(bytes) = self.io_file_bytes.get(path)
             && let Some(length) = Self::io_reader_malformed_utf8_len(bytes)
         {
@@ -36874,7 +36884,7 @@ impl<H: Host> Runtime<'_, H> {
                             }
                             return Err(Self::io_malformed_error(length));
                         }
-                        let Some(text) = self.io_files.get(&path).cloned() else {
+                        let Some(text) = self.io_file_text(&path) else {
                             return Ok(None);
                         };
                         let lines = java_file_lines(&text)
@@ -36901,7 +36911,7 @@ impl<H: Host> Runtime<'_, H> {
                                 frame: None,
                             });
                         }
-                        let Some(text) = self.io_files.get(&path).cloned() else {
+                        let Some(text) = self.io_file_text(&path) else {
                             return Ok(None);
                         };
                         let lines = java_file_lines(&text)
@@ -36921,8 +36931,8 @@ impl<H: Host> Runtime<'_, H> {
                             }
                             return Err(Self::io_malformed_error(length));
                         }
-                        match self.io_files.get(&path) {
-                            Some(text) => Value::Ref(Some(text.clone())),
+                        match self.io_file_text(&path) {
+                            Some(text) => Value::Ref(Some(text)),
                             None => {
                                 return Err(NativeError::UncaughtException {
                                     class: "java/nio/file/NoSuchFileException".into(),
@@ -37593,6 +37603,25 @@ impl<H: Host> Runtime<'_, H> {
                 // the file's bytes (exactly, or the read is counted).
                 let text = match Self::io_reader_charset(r, args).as_deref() {
                     Some("UTF-8") if self.io_stream_bytes_malformed(&stream) => {
+                        self.host.unknown_operand_call(r)?;
+                        return Ok(Some(Value::Void));
+                    }
+                    // A `CharsetDecoder` has its own actions for malformed bytes (the default
+                    // throws, others drop or substitute), which this model does not read: it is
+                    // answered only over bytes that are UTF-8, where no action applies. A stream
+                    // of no file (a jar resource) shows malformed bytes as U+FFFD here.
+                    Some("UTF-8")
+                        if r.descriptor
+                            .ends_with("Ljava/nio/charset/CharsetDecoder;)V")
+                            && self
+                                .io_stream_paths
+                                .get(&stream)
+                                .and_then(|path| self.io_file_bytes.get(path))
+                                .map_or_else(
+                                    || text.contains('\u{fffd}'),
+                                    |bytes| std::str::from_utf8(bytes).is_err(),
+                                ) =>
+                    {
                         self.host.unknown_operand_call(r)?;
                         return Ok(Some(Value::Void));
                     }
