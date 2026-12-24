@@ -25,3 +25,5 @@ superInterfaceField=0
 interfaceWithoutDefault=1
 knownInterfaces=1
 loaderStatic=1
+inheritedPut=5
+inheritedPutTaints=0

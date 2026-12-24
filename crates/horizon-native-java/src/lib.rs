@@ -31173,16 +31173,17 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         // A judged write that does not go through a shadow is a merged slot's.
-        self.initialize_for_static(&init, &target, write.is_some() && !through_shadow)?;
+        let omitted =
+            self.initialize_for_static(&init, &target, write.is_some() && !through_shadow)?;
         let outcome =
             self.dispatch_field_anchor(&target, true, Some(&value), class, method, desc, at)?;
         if outcome != AnchorOutcome::Normal {
             return Ok(());
         }
-        // A write to an omitted class's static is counted as a read of it is; the
-        // value is kept, so a later read still answers it. A shadow or a merged slot
-        // (`write` set) is not such a write.
-        if write.is_none() && self.is_omitted_class(&target.owner) {
+        // A write to an omitted class's static, also through a jar class that inherits
+        // it, is counted as a read of it is; the value is kept, so a later read still
+        // answers it. A shadow or a merged slot (`write` set) is not such a write.
+        if write.is_none() && omitted {
             self.host.unknown_operand_call(&target)?;
         }
         if !through_shadow || self.has_class(&target.owner) {

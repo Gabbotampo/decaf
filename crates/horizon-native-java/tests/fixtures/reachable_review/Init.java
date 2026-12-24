@@ -17,6 +17,8 @@ public class Init {
     public static class Child extends Parent { public static int C; static { demo.Probe.fresh.clear(); } }
     public static class Constant { public static final int K = 3; static { clear(); } }
 
+    public static class PutBase { public static int X; static { clear(); } }
+
     // Constructor and method references initialize when the reference is invoked.
     public static class Ref { static { clear(); } }
     public static class RefArg { static { clear(); } public RefArg(int size) {} }

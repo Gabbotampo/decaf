@@ -412,6 +412,12 @@ fn an_omitted_class_initializer_taints_what_it_can_reach_once() {
         ("interfaceWithoutDefault", true, None),
         ("knownInterfaces", false, None),
         ("loaderStatic", false, None),
+        ("inheritedPut", false, Some(("demo/Probe$PutSub#XI", 1))),
+        (
+            "inheritedPutTaints",
+            true,
+            Some(("demo/Probe$PutSub#XI", 1)),
+        ),
     ];
     let oracle: std::collections::BTreeMap<&str, &str> = CLINIT_ORACLE
         .lines()

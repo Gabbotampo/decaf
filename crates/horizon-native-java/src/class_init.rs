@@ -249,41 +249,45 @@ impl<H: Host> Runtime<'_, H> {
         if self.initialized_classes.contains(&record) {
             return Ok(());
         }
-        std::sync::Arc::make_mut(&mut self.initialized_classes).insert(record);
         let clinit = class_initializer(class);
-        self.post_dispatch_counted_taint(&clinit, false, true, None, &[], &Value::Void);
+        // A host may refuse the count: nothing is recorded as run then.
         if member.is_empty() {
             self.host.unknown_operand_call(&clinit)?;
         }
+        std::sync::Arc::make_mut(&mut self.initialized_classes).insert(record);
+        self.post_dispatch_counted_taint(&clinit, false, true, None, &[], &Value::Void);
         Ok(())
     }
 
     /// The initialization a `getstatic` or `putstatic` of `field` triggers. Which
     /// class of an omitted hierarchy declares a field is not known, so the first access
     /// of each field counts as a first trigger. `merged` is the runtime's own slot for
-    /// a mixin's static, which no supertype declares.
+    /// a mixin's static, which no supertype declares. Answers whether an omitted class
+    /// is, or may be, the field's declarer.
     pub(super) fn initialize_for_static(
         &mut self,
         class: &str,
         field: &MethodRef,
         merged: bool,
-    ) -> Result<(), NativeError> {
+    ) -> Result<bool, NativeError> {
         let declarers = if self.has_class(class) {
             self.ensure_initialized(class)?;
             if merged {
-                return Ok(());
+                return Ok(false);
             }
             self.outside_field_supertypes(class, field)
         } else if self.is_omitted_class(class) {
             vec![class.to_owned()]
         } else {
-            return Ok(());
+            return Ok(false);
         };
+        let mut omitted = false;
         for declarer in declarers {
+            omitted |= self.is_omitted_class(&declarer);
             let member = format!("{}:{}", field.name, field.descriptor);
             self.trigger_omitted_initializer(&declarer, &member)?;
         }
-        Ok(())
+        Ok(omitted)
     }
 
     /// The supertypes outside every jar that jar class `class` could inherit `field`
@@ -450,8 +454,9 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// JVMS §5.5 step 7: the superclass, then the superinterfaces that declare
-    /// a default method (or are outside the jar, where that is not known), in the order of the recursive enumeration of the
-    /// class's `interfaces` table. Nothing for an interface.
+    /// a default method (or are outside the jar, where that is not known), in the
+    /// order of the recursive enumeration of the class's `interfaces` table. Nothing
+    /// for an interface.
     fn initialize_supertypes(&mut self, class: &str) -> Result<(), NativeError> {
         let Some(file) = self.class(class) else {
             return Ok(());

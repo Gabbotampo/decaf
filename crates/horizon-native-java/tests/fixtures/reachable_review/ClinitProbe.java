@@ -14,6 +14,7 @@ public class Probe {
         static void poke() {}
     }
 
+    static class PutSub extends lib.Init.PutBase {}
     static class RefSub extends lib.Init.RefBase {}
     static class NewImpl implements lib.Init.Defaulted {}
     static class PingImpl implements lib.Init.Defaulted {
@@ -209,6 +210,18 @@ public class Probe {
     public static String knownInterfaces() {
         global.add("a");
         new KnownImpl();
+        return "" + global.size();
+    }
+
+    // The write goes to the omitted superclass's field.
+    public static String inheritedPut() {
+        PutSub.X = 5;
+        return "" + PutSub.X;
+    }
+
+    public static String inheritedPutTaints() {
+        global.add("a");
+        PutSub.X = 5;
         return "" + global.size();
     }
 
