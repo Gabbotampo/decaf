@@ -43,6 +43,7 @@ fn settled_lookups_report_the_class_they_found_the_method_in() {
         "jdkValueTypes",
         "jdkNoSuchMethod",
         "jdkDeclared",
+        "programParameterTypes",
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         assert_eq!(fixture.text_on(&mut host, row), expected(row), "{row}");
@@ -121,6 +122,31 @@ fn unsettled_lookups_count_the_name_they_would_have_read() {
                 !matches!(text.as_str(), "getClass" | "valueOf"),
                 "{row} answered a name Java never hands out: {text}"
             );
+        }
+    }
+}
+
+// #741: the lookup itself is counted when the runtime cannot tell whether the
+// method exists, so a mod's `catch (NoSuchMethodException e)` branch is never
+// skipped in a run that looks clean. Java takes that branch in both rows.
+#[test]
+fn unsettled_lookups_are_counted_even_when_the_handle_is_never_read() {
+    let fixture = fixture();
+    for (row, lookup) in [
+        ("jdkUnsettledUnread", "getDeclaredMethod"),
+        ("jdkUnsettledNullUnread", "getMethod"),
+        ("jdkUnsettledKeepsIdentity", "getDeclaredMethod"),
+    ] {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let text = fixture.text_on(&mut host, row);
+        let call = format!(
+            "java/lang/Class#{lookup}<unsettled>\
+             (Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"
+        );
+        assert_eq!(host.unknown_host_calls(), vec![(call, 1)], "{row}");
+        // Only the lookup is counted: the identity map is still known.
+        if row == "jdkUnsettledKeepsIdentity" {
+            assert_eq!(text, "kept");
         }
     }
 }

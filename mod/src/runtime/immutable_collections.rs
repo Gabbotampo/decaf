@@ -283,6 +283,13 @@ impl<H: Host> Runtime<'_, H> {
         ) {
             return true;
         }
+        // A reflective method lookup (#741) reads class metadata: it runs no
+        // jar code and changes no collection.
+        if r.owner == "java/lang/Class"
+            && matches!(r.name.as_str(), "getMethod" | "getDeclaredMethod")
+        {
+            return true;
+        }
         let is_inert_operand = |value: &Value| self.pure_jdk_operand(value);
         if !(receiver.is_none_or(is_inert_operand) && args.iter().all(is_inert_operand)) {
             return false;

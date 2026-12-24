@@ -34025,8 +34025,17 @@ impl<H: Host> Runtime<'_, H> {
                     host_reflect::MethodLookup::Unknown => {}
                 }
             }
-            // The lookup could not settle the declaring class: `class` is only
-            // the class it was asked on.
+            // The lookup could not settle whether the method exists, or which
+            // class declares it: Java may throw `NoSuchMethodException` here, so
+            // the lookup itself is counted (#741), whether or not the handle is
+            // ever read. It is counted under its own name, so the handle is
+            // kept (its reads are counted one by one). `class` is only the
+            // class it was asked on.
+            self.host.unknown_operand_call(&MethodRef {
+                owner: r.owner.clone(),
+                name: format!("{}<unsettled>", r.name),
+                descriptor: r.descriptor.clone(),
+            })?;
             return Ok(Some(self.reflected_method_unsettled(
                 class,
                 name,
