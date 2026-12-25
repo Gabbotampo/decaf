@@ -18184,6 +18184,19 @@ fn expect_string(value: &Value) -> &str {
     expect_ref(value).map_or("", String::as_str)
 }
 
+/// The name a reflective member lookup was asked for: `null` is Java's
+/// `NullPointerException`.
+fn member_name(value: &Value) -> Result<&str, NativeError> {
+    if matches!(value, Value::Ref(None)) {
+        return Err(NativeError::UncaughtException {
+            class: "java/lang/NullPointerException".into(),
+            message: None,
+            frame: None,
+        });
+    }
+    Ok(expect_string(value))
+}
+
 /// Whether the process default locale can change the case mapping of an ASCII
 /// `text`: under `tr`/`az` the lowercase of `I` is `\u0131` and the uppercase of
 /// `i` is `\u0130`. No other ASCII letter maps differently in any locale Java
@@ -33914,7 +33927,7 @@ impl<H: Host> Runtime<'_, H> {
             && r.descriptor == "(Ljava/lang/String;)Ljava/lang/reflect/Field;"
         {
             let class = reflection_class_name(receiver, r)?.to_owned();
-            let name = expect_string(StdHost::argument(r, args, 0)?).to_owned();
+            let name = member_name(StdHost::argument(r, args, 0)?)?.to_owned();
             // The field is what the class files say; a name no held class
             // declares throws as on the JVM, and a search that reaches a
             // class the runtime does not hold hands out a field it did not
@@ -33980,7 +33993,7 @@ impl<H: Host> Runtime<'_, H> {
             && r.descriptor.ends_with(")Ljava/lang/reflect/Method;")
         {
             let class = reflection_class_name(receiver, r)?;
-            let name = expect_string(StdHost::argument(r, args, 0)?);
+            let name = member_name(StdHost::argument(r, args, 0)?)?;
             let parameter_types = self.parameter_types(args);
             let descriptor = self.reflected_descriptor(class, name, &parameter_types);
             // `getMethod` searches the public methods of the class, its
@@ -34338,6 +34351,11 @@ impl<H: Host> Runtime<'_, H> {
             let method = receiver.and_then(host_reflect::method_of).ok_or_else(|| {
                 NativeError::Metadata("malformed java/lang/reflect/Method handle".into())
             })?;
+            // Java may never have made this handle (`<unsettled>` lookup): no
+            // body runs for it.
+            if method.unsettled {
+                return self.host.unknown_operand_call(r).map(Some);
+            }
             let (owner, name, descriptor) = (
                 method.class.as_str(),
                 method.name.as_str(),

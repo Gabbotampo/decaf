@@ -274,6 +274,31 @@ public final class Probe {
     return map.get(key);
   }
 
+  // A `null` member name is refused before any search.
+  interface Lookup { Object run() throws ReflectiveOperationException; }
+  static String refused(Lookup lookup) {
+    try { lookup.run(); return "found"; }
+    catch (NullPointerException | ReflectiveOperationException e) { return e.getClass().getSimpleName(); }
+  }
+  public static String nullMemberNames() {
+    return refused(() -> Probe.class.getMethod(null)) + "," + refused(() -> Probe.class.getDeclaredMethod(null))
+        + "," + refused(() -> String.class.getMethod(null)) + "," + refused(() -> String.class.getDeclaredMethod(null))
+        + "," + refused(() -> Probe.class.getField(null)) + "," + refused(() -> Probe.class.getDeclaredField(null));
+  }
+
+  static final StringBuilder ran = new StringBuilder();
+  static final class Getter extends java.util.ArrayList<Object> {
+    public String get(String s) { ran.append("ran"); return s; }
+  }
+
+  // No method takes a `null` parameter type: nothing is there to invoke.
+  public static String jdkUnsettledInvoke() {
+    ran.setLength(0);
+    try { Getter.class.getMethod("get", (Class<?>) null).invoke(new Getter(), "s"); }
+    catch (ReflectiveOperationException e) { }
+    return "<" + ran + ">";
+  }
+
   public static void main(String[] args) throws Exception {
     System.out.println("viaGetMethod=" + viaGetMethod());
     System.out.println("covariant=" + covariant());
@@ -295,5 +320,7 @@ public final class Probe {
     System.out.println("jdkClassMethod=" + jdkClassMethod());
     System.out.println("jdkSuperclassMethod=" + jdkSuperclassMethod());
     System.out.println("programParameterTypes=" + programParameterTypes());
+    System.out.println("nullMemberNames=" + nullMemberNames());
+    System.out.println("jdkUnsettledInvoke=" + jdkUnsettledInvoke());
   }
 }

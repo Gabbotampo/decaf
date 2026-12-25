@@ -18,3 +18,5 @@ jdkNoSuchMethod=java.lang.NoSuchMethodException|java.lang.Boolean.nope()
 jdkClassMethod=java.util.Collections#emptyList
 jdkSuperclassMethod=java.util.ArrayList#size
 programParameterTypes=demo.Probe$Takes#take|demo.Probe$Takes#take|no-public|not-declared
+nullMemberNames=NullPointerException,NullPointerException,NullPointerException,NullPointerException,NullPointerException,NullPointerException
+jdkUnsettledInvoke=<>

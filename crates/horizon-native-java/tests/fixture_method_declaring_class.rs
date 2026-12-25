@@ -44,6 +44,7 @@ fn settled_lookups_report_the_class_they_found_the_method_in() {
         "jdkNoSuchMethod",
         "jdkDeclared",
         "programParameterTypes",
+        "nullMemberNames",
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         assert_eq!(fixture.text_on(&mut host, row), expected(row), "{row}");
@@ -149,4 +150,23 @@ fn unsettled_lookups_are_counted_even_when_the_handle_is_never_read() {
             assert_eq!(text, "kept");
         }
     }
+}
+
+// A handle from an unsettled lookup may be one Java never made: `invoke`
+// runs no body through it and is counted.
+#[test]
+fn unsettled_method_handles_invoke_nothing() {
+    let fixture = fixture();
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    assert_eq!(
+        fixture.text_on(&mut host, "jdkUnsettledInvoke"),
+        expected("jdkUnsettledInvoke")
+    );
+    let counted = host.unknown_host_calls();
+    assert!(
+        counted.iter().any(
+            |(call, count)| call.starts_with("java/lang/reflect/Method#invoke") && *count == 1
+        ),
+        "{counted:?}"
+    );
 }
