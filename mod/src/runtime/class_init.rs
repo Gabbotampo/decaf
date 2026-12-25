@@ -63,11 +63,17 @@
 //!   opaque call initialized earlier was tainted by that call. A static access counts
 //!   itself and `invokestatic` counts its call; `new` and a superclass count the
 //!   `<clinit>` (an omitted class's constructor is not itself counted). A constructor
-//!   reference triggers it as `new` does. A field a jar class inherits from a supertype
-//!   outside the jar triggers that supertype on its first access. An omitted
-//!   superinterface taints when a jar class is initialized, whether or not Java runs its
-//!   initializer (that it declares no default method cannot be known), and counts
-//!   nothing by itself.
+//!   reference triggers it as `new` does, before its arguments are checked or unboxed. A
+//!   field a jar class inherits from a supertype outside the jar triggers that supertype
+//!   on its first access. An omitted superinterface of a jar class, a lambda or a proxy
+//!   counts its `<clinit>` and taints: that it declares no default method cannot be
+//!   known. A static access the host refuses to count records nothing as run.
+//! * No value is read back from an omitted class's static: which field of an omitted
+//!   hierarchy a write names, and what its code did since, cannot be known. The stored
+//!   value only stays reachable for later taint. Likewise a jar superclass's field that
+//!   the accessing class does not inherit (private, or package-private across packages),
+//!   behind an omitted superinterface: the name can then only mean that interface's
+//!   field. An inherited one is the field, since `javac` rejects the ambiguity.
 //!
 //! The state lives in the runtime's initialized-class set, which the host
 //! persists between entrypoints and callbacks. An erroneous class is recorded
@@ -87,8 +93,6 @@ pub(crate) fn is_erroneous_record(entry: &str) -> bool {
 /// Prefix of the record that an omitted class's initializer was already triggered:
 /// `\0omitted\0<internal name>\0<member>`.
 const OMITTED_PREFIX: &str = "\u{0}omitted\u{0}";
-/// The member of an omitted superinterface's trigger record.
-const SUPERINTERFACE: &str = "<superinterface>";
 /// Libraries and JDK packages outside `host_models_class` that some model answers
 /// members of. None of them can name a mod's classes, so their initializers reach no
 /// mod state.
@@ -108,6 +112,16 @@ const MODELLED_LIBRARY_ROOTS: &[&str] = &[
     "org/w3c/",
     "org/xml/",
 ];
+/// What a static access of an omitted class, or of a jar class that may inherit the
+/// field from one, triggered ([`Runtime::initialize_for_static`]).
+#[derive(Default)]
+pub(super) struct StaticTrigger {
+    /// Whether an omitted class is, or may be, the field's declarer.
+    pub(super) omitted: bool,
+    /// The trigger records this access added.
+    records: Vec<String>,
+}
+
 /// The cause tag of a class whose `<clinit>` threw a Java exception.
 const JAVA_FAILURE: &str = "java";
 /// The cause tag prefix of a class whose `<clinit>` the interpreter refused.
@@ -233,65 +247,134 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// Taint what an omitted class's `<clinit>` can reach, on the first trigger only
-    /// (module docs). `member` is the static field accessed (`name:descriptor`),
-    /// [`SUPERINTERFACE`], or empty for `new` and a superclass, which have no access
-    /// to count, so the `<clinit>` is counted here.
+    /// (module docs). `member` is the static field accessed (`name:descriptor`), or
+    /// empty for `new` and a supertype, which have no access to count, so the
+    /// `<clinit>` is counted here. Answers the record this trigger added.
     #[inline(never)]
     fn trigger_omitted_initializer(
         &mut self,
         class: &str,
         member: &str,
-    ) -> Result<(), NativeError> {
+    ) -> Result<Option<String>, NativeError> {
         if !self.is_omitted_class(class) {
-            return Ok(());
+            return Ok(None);
         }
         let record = format!("{OMITTED_PREFIX}{class}\u{0}{member}");
         if self.initialized_classes.contains(&record) {
-            return Ok(());
+            return Ok(None);
         }
         let clinit = class_initializer(class);
         // A host may refuse the count: nothing is recorded as run then.
         if member.is_empty() {
             self.host.unknown_operand_call(&clinit)?;
         }
-        std::sync::Arc::make_mut(&mut self.initialized_classes).insert(record);
+        std::sync::Arc::make_mut(&mut self.initialized_classes).insert(record.clone());
         self.post_dispatch_counted_taint(&clinit, false, true, None, &[], &Value::Void);
-        Ok(())
+        Ok(Some(record))
     }
 
     /// The initialization a `getstatic` or `putstatic` of `field` triggers. Which
     /// class of an omitted hierarchy declares a field is not known, so the first access
     /// of each field counts as a first trigger. `merged` is the runtime's own slot for
-    /// a mixin's static, which no supertype declares. Answers whether an omitted class
-    /// is, or may be, the field's declarer.
+    /// a mixin's static, which no supertype declares. The access that follows counts
+    /// itself: pass its result to [`Self::settle_static_access`].
     pub(super) fn initialize_for_static(
         &mut self,
         class: &str,
         field: &MethodRef,
         merged: bool,
-    ) -> Result<bool, NativeError> {
+    ) -> Result<StaticTrigger, NativeError> {
+        let mut trigger = StaticTrigger::default();
         let declarers = if self.has_class(class) {
             self.ensure_initialized(class)?;
             if merged {
-                return Ok(false);
+                return Ok(trigger);
             }
             self.outside_field_supertypes(class, field)
         } else if self.is_omitted_class(class) {
             vec![class.to_owned()]
         } else {
-            return Ok(false);
+            return Ok(trigger);
         };
-        let mut omitted = false;
         for declarer in declarers {
-            omitted |= self.is_omitted_class(&declarer);
+            trigger.omitted |= self.is_omitted_class(&declarer);
             let member = format!("{}:{}", field.name, field.descriptor);
-            self.trigger_omitted_initializer(&declarer, &member)?;
+            trigger
+                .records
+                .extend(self.trigger_omitted_initializer(&declarer, &member)?);
         }
-        Ok(omitted)
+        Ok(trigger)
     }
 
-    /// The supertypes outside every jar that jar class `class` could inherit `field`
-    /// from; empty when it declares the field itself.
+    /// A static access the host refused to count never happened: forget its triggers, so
+    /// a later run on a host that counts taints again.
+    pub(super) fn settle_static_access<T>(
+        &mut self,
+        trigger: &StaticTrigger,
+        access: Result<T, NativeError>,
+    ) -> Result<T, NativeError> {
+        if matches!(access, Err(NativeError::UnknownHostCall(_))) {
+            let initialized = std::sync::Arc::make_mut(&mut self.initialized_classes);
+            for record in &trigger.records {
+                initialized.remove(record);
+            }
+        }
+        access
+    }
+
+    /// The class a `getstatic` or `putstatic` of `symbolic` names. A jar superclass's
+    /// field the named class does not inherit, searched after an omitted superinterface,
+    /// stays the symbolic class's: the interface may declare the one Java finds (module
+    /// docs).
+    pub(super) fn static_field_owner(&self, symbolic: &MethodRef) -> String {
+        let owner = self.field_owner(symbolic);
+        if owner != symbolic.owner
+            && !self.inherits_field(&symbolic.owner, &owner, symbolic)
+            && self
+                .outside_field_supertypes(&symbolic.owner, symbolic)
+                .iter()
+                .any(|supertype| self.is_omitted_class(supertype))
+        {
+            return symbolic.owner.clone();
+        }
+        owner
+    }
+
+    /// Whether `class` inherits `field` of its ancestor `declarer`: public or protected,
+    /// or package-private with the whole chain in the declarer's package.
+    fn inherits_field(&self, class: &str, declarer: &str, field: &MethodRef) -> bool {
+        let Some(declared) = self.class(declarer).and_then(|file| {
+            file.fields.iter().find(|declared| {
+                declared.name == field.name && declared.descriptor == field.descriptor
+            })
+        }) else {
+            return true;
+        };
+        if declared.access & 0x0005 != 0 {
+            return true;
+        }
+        if declared.access & 0x0002 != 0 {
+            return false;
+        }
+        let package = |name: &str| name.rsplit_once('/').map(|(package, _)| package.to_owned());
+        let mut current = class.to_owned();
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            if current == declarer {
+                return true;
+            }
+            if package(&current) != package(declarer) {
+                return false;
+            }
+            let Some(file) = self.class(&current) else {
+                break;
+            };
+            current = file.super_name.clone();
+        }
+        true
+    }
+
+    /// The supertypes outside every jar that JVMS §5.4.3.2 searches for `field` from
+    /// jar class `class` before a jar class declares it; empty when `class` does.
     fn outside_field_supertypes(&self, class: &str, field: &MethodRef) -> Vec<String> {
         let mut outside = Vec::new();
         let Some(mut file) = self.class(class) else {
@@ -320,6 +403,9 @@ impl<H: Host> Runtime<'_, H> {
                 outside.push(file.super_name.clone());
                 break;
             };
+            if declares_field(above, field) {
+                break;
+            }
             file = above;
         }
         outside
@@ -331,7 +417,8 @@ impl<H: Host> Runtime<'_, H> {
     /// its initializer can reach.
     pub(super) fn ensure_initialized(&mut self, class: &str) -> Result<(), NativeError> {
         if !self.has_class(class) {
-            return self.trigger_omitted_initializer(class, "");
+            self.trigger_omitted_initializer(class, "")?;
+            return Ok(());
         }
         // An applied mixin's statics are its jar target's (module docs).
         if let Some(target) = self.merged_initializer_owner(class) {
@@ -453,10 +540,8 @@ impl<H: Host> Runtime<'_, H> {
             .map(str::to_owned)
     }
 
-    /// JVMS §5.5 step 7: the superclass, then the superinterfaces that declare
-    /// a default method (or are outside the jar, where that is not known), in the
-    /// order of the recursive enumeration of the class's `interfaces` table. Nothing
-    /// for an interface.
+    /// JVMS §5.5 step 7: the superclass, then the superinterfaces
+    /// ([`Self::initialize_superinterfaces`]). Nothing for an interface.
     fn initialize_supertypes(&mut self, class: &str) -> Result<(), NativeError> {
         let Some(file) = self.class(class) else {
             return Ok(());
@@ -465,30 +550,73 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(());
         }
         let super_name = file.super_name.clone();
-        let mut pending: Vec<String> = file.interface_names().into_iter().rev().collect();
+        let interfaces = file.interface_names();
         if !super_name.is_empty() && super_name != class {
             self.ensure_initialized(&super_name)?;
         }
+        self.initialize_superinterfaces(interfaces)
+    }
+
+    /// The initialization of the class Java makes for a lambda or method reference:
+    /// `interfaces` is its comma-separated list (`callback_marker.rs`). Java throws what
+    /// fails here as the cause of an `InternalError`.
+    #[inline(never)]
+    pub(super) fn initialize_lambda_interfaces(
+        &mut self,
+        interfaces: &str,
+    ) -> Result<(), NativeError> {
+        let interfaces = interfaces.split(',').filter(|name| !name.is_empty());
+        self.initialize_superinterfaces(interfaces.map(str::to_owned).collect())
+            .map_err(|error| match error {
+                NativeError::UncaughtException {
+                    class,
+                    message,
+                    frame,
+                } => {
+                    let mut cause = binary_name(&class);
+                    if let Some(message) = message {
+                        cause.push_str(": ");
+                        cause.push_str(&message);
+                    }
+                    NativeError::UncaughtException {
+                        class: "java/lang/InternalError".into(),
+                        message: Some(cause),
+                        frame,
+                    }
+                }
+                other => other,
+            })
+    }
+
+    /// Initialize, of `direct` and everything they extend, the interfaces that declare a
+    /// default method (or are outside the jar, where that is not known): each one's
+    /// superinterfaces before itself, left to right (JVMS §5.5 step 7). `direct` are the
+    /// interfaces of a class, or of the class Java makes for a lambda or a proxy.
+    pub(super) fn initialize_superinterfaces(
+        &mut self,
+        direct: Vec<String>,
+    ) -> Result<(), NativeError> {
+        // `true`: the interface's own superinterfaces are done.
+        let mut pending: Vec<(String, bool)> =
+            direct.into_iter().rev().map(|name| (name, false)).collect();
         let mut seen = std::collections::BTreeSet::new();
-        while let Some(interface) = pending.pop() {
-            if seen.len() >= MAX_INITIALIZED_SUPERINTERFACES {
-                break;
+        while let Some((interface, expanded)) = pending.pop() {
+            if expanded {
+                self.ensure_initialized(&interface)?;
+                continue;
             }
-            if !seen.insert(interface.clone()) {
+            if seen.len() >= MAX_INITIALIZED_SUPERINTERFACES || !seen.insert(interface.clone()) {
                 continue;
             }
             let Some(file) = self.class(&interface) else {
-                // Whether an omitted interface declares a default method cannot be
-                // known: taint as if Java ran its initializer, without counting a
-                // `<clinit>` it may well not run.
-                self.trigger_omitted_initializer(&interface, SUPERINTERFACE)?;
+                self.ensure_initialized(&interface)?;
                 continue;
             };
-            let defaults = declares_default_method(file);
-            pending.extend(file.interface_names().into_iter().rev());
-            if defaults {
-                self.ensure_initialized(&interface)?;
+            let extended = file.interface_names();
+            if declares_default_method(file) {
+                pending.push((interface, true));
             }
+            pending.extend(extended.into_iter().rev().map(|name| (name, false)));
         }
         Ok(())
     }

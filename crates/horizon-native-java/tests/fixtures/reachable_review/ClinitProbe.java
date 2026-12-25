@@ -230,4 +230,309 @@ public class Probe {
         Object event = net.fabricmc.api.Events.EVENT;
         return "" + global.size();
     }
+
+    public static int mark;
+    public static String log = "";
+
+    static int note(String text) {
+        log += text;
+        return 0;
+    }
+
+    static class MarksImpl implements lib.Init.Marks {}
+    static class FailsImpl implements lib.Init.Fails {}
+    interface Sized extends lib.Init.Ordered {
+        int SIZE = global.size();
+        default int sized() { return 2; }
+    }
+    static class SizedImpl implements Sized {}
+    interface First {
+        int X = note("A");
+        default void first() {}
+    }
+    interface Second extends First {
+        int Y = note("B");
+        default void second() {}
+    }
+    interface Between extends Second {}
+    static class SecondImpl implements Between {}
+    interface Lambda extends Second {
+        int Z = note("C");
+        int get();
+    }
+    interface Broken {
+        int X = Integer.parseInt("x");
+        default void broken() {}
+    }
+    interface BrokenLambda extends Broken {
+        int get();
+    }
+
+    static class NullJar {
+        static { note("J"); }
+        NullJar(int size) {}
+        static void take(int size) {}
+    }
+    static class NullSub extends lib.Init.NullBase {
+        NullSub(int size) {}
+    }
+
+    static class JarParent {
+        private static Object F = "private";
+    }
+    static class Hiding extends JarParent implements lib.Init.Hides {}
+    static class Middle extends JarParent implements lib.Init.Hides {}
+    static class Leaf extends Middle {}
+    interface JarHides extends lib.Init.Hides {}
+    static class Deep extends JarParent implements JarHides {}
+    static class ForeignHiding extends demo.other.Base implements lib.Init.Hides {}
+    static class PublicParent {
+        public static Object G = "public";
+        protected static Object H = "protected";
+        static Object I = "package";
+    }
+    static class PublicChild extends PublicParent implements lib.Init.Hides {}
+
+    static class AliasSub extends lib.Init.AliasBase {}
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Tag {
+        lib.Init.Color value();
+    }
+    @Tag(lib.Init.Color.RED) static class Tagged {}
+
+    static class FieldGet extends lib.Init.FieldBase {
+        static int Z = note("Z");
+    }
+    static class FieldSet extends lib.Init.FieldBase {
+        static int Z = note("Y");
+    }
+    interface Get { Object get(Object target) throws Exception; }
+    interface Set { void set(Object target, Object value) throws Exception; }
+
+    public static String interfaceScalar() {
+        new MarksImpl();
+        return "" + mark;
+    }
+
+    public static String interfaceThrows() {
+        try {
+            new FailsImpl();
+            return "ok";
+        } catch (ExceptionInInitializerError e) {
+            return "error";
+        }
+    }
+
+    public static String interfaceOrder() {
+        global.add("a");
+        new SizedImpl();
+        return "" + Sized.SIZE;
+    }
+
+    public static String jarOrder() {
+        new SecondImpl();
+        return log;
+    }
+
+    public static String jarLambdaOrder() {
+        Lambda make = () -> 1;
+        return log;
+    }
+
+    public static String jarLambdaFails() {
+        int captured = log.length();
+        try {
+            BrokenLambda make = () -> captured;
+            return "ok";
+        } catch (InternalError e) {
+            return e.getMessage();
+        }
+    }
+
+    public static String lambda() {
+        global.add("a");
+        lib.Init.Supplied make = () -> 1;
+        return "" + global.size();
+    }
+
+    public static String methodRefLambda() {
+        global.add("a");
+        lib.Init.Supplied make = "ab"::length;
+        return "" + global.size();
+    }
+
+    public static String proxy() {
+        global.add("a");
+        java.lang.reflect.Proxy.newProxyInstance(Probe.class.getClassLoader(),
+                new Class<?>[] {lib.Init.Proxied.class}, (self, method, args) -> null);
+        return "" + global.size();
+    }
+
+    public static String ctorRefNull() {
+        global.add("a");
+        java.util.function.Function<Integer, Object> make = lib.Init.NullRef::new;
+        try {
+            make.apply(null);
+        } catch (NullPointerException ignored) {
+        }
+        return "" + global.size();
+    }
+
+    public static String subCtorRefNull() {
+        global.add("a");
+        java.util.function.Function<Integer, Object> make = NullSub::new;
+        try {
+            make.apply(null);
+        } catch (NullPointerException ignored) {
+        }
+        return "" + global.size();
+    }
+
+    public static String jarCtorRefNull() {
+        java.util.function.Function<Integer, Object> make = NullJar::new;
+        try {
+            make.apply(null);
+        } catch (NullPointerException e) {
+            log += "N";
+        }
+        return log;
+    }
+
+    public static String staticRefNull() {
+        global.add("a");
+        java.util.function.Consumer<Integer> take = lib.Init.NullCall::take;
+        try {
+            take.accept(null);
+        } catch (NullPointerException ignored) {
+        }
+        return "" + global.size();
+    }
+
+    public static String hiddenField() {
+        global.add("a");
+        Object found = Hiding.F;
+        return "" + global.size();
+    }
+
+    public static String hiddenThroughSuper() {
+        global.add("a");
+        Object found = Leaf.F;
+        return "" + global.size();
+    }
+
+    public static String hiddenThroughInterface() {
+        global.add("a");
+        Object found = Deep.F;
+        return "" + global.size();
+    }
+
+    public static String hiddenForeignPackage() {
+        global.add("a");
+        Object found = ForeignHiding.F;
+        return "" + global.size();
+    }
+
+    // Inherited fields: no interface of these names could have compiled.
+    public static String inheritedFields() {
+        global.add("a");
+        return "" + PublicChild.G + PublicChild.H + PublicChild.I + global.size();
+    }
+
+    public static String putAlias() {
+        lib.Init.AliasBase.X = 5;
+        AliasSub.X = 6;
+        return "" + lib.Init.AliasBase.X;
+    }
+
+    public static String putAliasOmitted() {
+        lib.Init.AliasBase.X = 5;
+        lib.Init.AliasChild.X = 6;
+        return "" + lib.Init.AliasBase.X;
+    }
+
+    public static String putMutated() {
+        lib.Init.Mutated.Y = 5;
+        lib.Init.Mutated.bump();
+        return "" + lib.Init.Mutated.Y;
+    }
+
+    // A value stored in an omitted static stays within its code's reach.
+    public static String putEscapes() {
+        lib.Init.Keeper.kept = null;
+        java.util.List<String> mine = new ArrayList<>();
+        mine.add("a");
+        lib.Init.Keeper.kept = mine;
+        lib.Init.Keeper.empty();
+        return "" + mine.size();
+    }
+
+    public static String annotationValue() {
+        global.add("a");
+        Object color = Tagged.class.getAnnotation(Tag.class).value();
+        return "" + global.size();
+    }
+
+    public static String fieldRefGet() throws Exception {
+        java.lang.reflect.Field field = FieldGet.class.getDeclaredField("Z");
+        Get get = field::get;
+        get.get(null);
+        return log;
+    }
+
+    public static String fieldRefSet() throws Exception {
+        java.lang.reflect.Field field = FieldSet.class.getDeclaredField("Z");
+        Set set = field::set;
+        set.set(null, 3);
+        return log;
+    }
+
+    public static String accessorGet() {
+        global.add("a");
+        int x = lib.Init.AccGet.x;
+        return "" + global.size();
+    }
+
+    public static String accessorSet() {
+        global.add("a");
+        lib.Init.AccSet.x = 3;
+        return "" + global.size();
+    }
+
+    public static String invoker() {
+        global.add("a");
+        lib.Init.AccCall.poke();
+        return "" + global.size();
+    }
+
+    public static String invokerTwice() {
+        lib.Init.AccTwice.poke();
+        fresh = new ArrayList<>();
+        fresh.add("b");
+        lib.Init.AccTwice.poke();
+        return "" + fresh.size();
+    }
+
+    public static String invokerInstance() {
+        lib.Init.AccInstance made = new lib.Init.AccInstance();
+        fresh = new ArrayList<>();
+        fresh.add("b");
+        made.poke();
+        return "" + fresh.size();
+    }
+
+    // Not oracle rows: the second run of `a_refused_static_access_records_no_initializer`.
+    static String freshThenGet() {
+        fresh = new ArrayList<>();
+        fresh.add("b");
+        int x = lib.Init.Get.X;
+        return "" + fresh.size();
+    }
+
+    static String freshThenPut() {
+        fresh = new ArrayList<>();
+        fresh.add("b");
+        lib.Init.Put.Y = 5;
+        return "" + fresh.size();
+    }
 }

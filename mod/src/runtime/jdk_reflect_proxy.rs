@@ -140,6 +140,7 @@ impl<H: Host> Runtime<'_, H> {
             )));
         }
         let mut names = Vec::with_capacity(interfaces.len());
+        let mut implemented = Vec::with_capacity(interfaces.len());
         for interface in &interfaces {
             let Some(name) = crate::runtime::host_class::class_name(interface) else {
                 return Err(npe(None));
@@ -162,7 +163,10 @@ impl<H: Host> Runtime<'_, H> {
             // table here, but the proxy needs none to exist: a call on it
             // names its own method, which `invoke_on_proxy` hands the handler.
             names.push(crate::runtime::host_class::class_value(&name));
+            implemented.push(name);
         }
+        // The proxy's class is initialized like any class implementing these.
+        self.initialize_superinterfaces(implemented)?;
         let proxy = self.new_object(PROXY_CLASS);
         let marker = expect_ref(&proxy).cloned().unwrap_or_default();
         let list = self.new_array_value("[Ljava/lang/Class;", names);

@@ -36,4 +36,47 @@ public class Init {
     public interface Fields { Object F = cleared(); }
     public interface Held { Object F = cleared(); }
     public static class Holder implements Held {}
+
+    // Superinterfaces: Java runs their initializers, superinterfaces first, also
+    // for the class of a lambda or a proxy.
+    static Object marked() { demo.Probe.mark = 42; return ""; }
+    static Object failed() { throw new IllegalStateException("omitted"); }
+    public interface Marks { Object F = marked(); default int d() { return 1; } }
+    public interface Fails { Object F = failed(); default int d() { return 1; } }
+    public interface Ordered { Object F = cleared(); default int d() { return 1; } }
+    public interface Supplied { Object F = cleared(); int get(); default int d() { return 1; } }
+    public interface Proxied { Object F = cleared(); void run(); default int d() { return 1; } }
+
+    // A reference initializes before its argument is unboxed; a static one does not.
+    public static class NullRef { static { clear(); } public NullRef(int size) {} }
+    public static class NullBase { static { clear(); } }
+    public static class NullCall { static { clear(); } public static void take(int size) {} }
+
+    // `F` hides a jar superclass's private field of the same name.
+    public interface Hides { Object F = cleared(); }
+
+    public static class AliasBase { public static int X; static { clear(); } }
+    public static class AliasChild extends AliasBase {}
+    public static class Mutated { public static int Y; static { clear(); } public static void bump() { Y = 99; } }
+    public static class Keeper {
+        public static java.util.List<String> kept;
+        static { clear(); }
+        public static void empty() { kept.clear(); }
+    }
+
+    public enum Color { RED; static { clear(); } }
+    public static class FieldBase { static { clear(); } }
+
+    // Targets of generated accessors and invokers.
+    public static class AccGet { public static int x; static { clear(); } }
+    public static class AccSet { public static int x; static { clear(); } }
+    public static class AccCall { static { clear(); } public static void poke() {} }
+    public static class AccTwice {
+        static { clear(); }
+        public static void poke() { if (demo.Probe.fresh != null) demo.Probe.fresh.clear(); }
+    }
+    public static class AccInstance {
+        static { clear(); }
+        public void poke() { if (demo.Probe.fresh != null) demo.Probe.fresh.clear(); }
+    }
 }

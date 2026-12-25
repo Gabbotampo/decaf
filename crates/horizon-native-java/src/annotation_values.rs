@@ -127,8 +127,9 @@ impl<H: Host> Runtime<'_, H> {
             (AnnotationValue::String(constant), object) if object.starts_with('L') => {
                 let (owner, name) = constant.rsplit_once(";.").ok_or_else(outside)?;
                 let owner = owner.strip_prefix('L').unwrap_or(owner);
+                // Reading a constant initializes its enum, also one outside every jar.
+                self.ensure_initialized(owner)?;
                 if self.has_class(owner) {
-                    self.ensure_initialized(owner)?;
                     let field = MethodRef {
                         owner: owner.to_owned(),
                         name: name.to_owned(),
