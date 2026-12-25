@@ -50,7 +50,11 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 /// - `nums*` and `typedCountNums*` rows listed below: a program class that extends
 ///   `ArrayList<Number>`, so Gson writes its elements with the `Number` adapter, not the one of
 ///   their runtime class. `typedOkNums*` (declared `List`/`Collection`) are answered.
+/// - `decl*`, `excl*`, `adapt*` rows listed below: a `@JsonAdapter` (of the class, the enum, the
+///   field or the declared type) that Java runs; a value under a declared local class or `Number`
+///   type, whose adapter Java keeps over the value's own.
 /// - `badNumber*`: a number Gson rejects after it has written a name or an element.
+/// - `markerCharset`: a `Charset`, which the runtime holds as text.
 /// - `attack*` rows listed below: attack rows a reviewer added (NaN through the
 ///   `Object`/`Appendable` paths, typed writes, a null tree).
 const COUNTED: &[&str] = &[
@@ -107,17 +111,38 @@ const COUNTED: &[&str] = &[
     "numsThroughGeneric",
     "typedCountNumsSelf",
     "typedCountNumsObject",
-    "elemInterfaceAnonymous",
-    "elemBaseAnonymous",
-    "elemInterfaceLocalClass",
     "elemAdapterInterface",
     "elemAdapterSuperclass",
     "elemAdapterOwn",
     "elemThread",
+    "declLocalElement",
+    "declLocalElementAnonymousList",
+    "exclLocalFieldSub",
+    "exclLocalFieldList",
+    "adaptNullElement",
+    "adaptNullClassElement",
+    "adaptEnumElement",
+    "adaptEnumNullElement",
+    "adaptEnumRoot",
+    "adaptEnumInList",
+    "adaptClassRoot",
+    "adaptClassInList",
+    "adaptFieldNull",
+    "adaptFieldValue",
+    "adaptFieldPrimitive",
+    "adaptTypedFieldNull",
+    "adaptTypedFieldSub",
+    "adaptFieldListNull",
+    "adaptFieldMapNull",
+    "adaptFieldArrayNull",
+    "declFieldListNumber",
+    "declFieldNestedNumber",
+    "declFieldNumber",
     "badNumberArrayToWriter",
     "badNumberAfterName",
     "badNumberArrayToAppendable",
     "badNumberListToAppendable",
+    "markerCharset",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -220,6 +245,19 @@ public interface JsonSerializer<T> {
 "#,
     ),
     (
+        "com/google/gson/JsonDeserializer.java",
+        r#"package com.google.gson;
+import java.lang.reflect.Type;
+public interface JsonDeserializer<T> {
+    T deserialize(JsonElement json, Type typeOfT, JsonDeserializationContext context);
+}
+"#,
+    ),
+    (
+        "com/google/gson/JsonDeserializationContext.java",
+        "package com.google.gson;\npublic interface JsonDeserializationContext {}\n",
+    ),
+    (
         "com/google/gson/JsonSerializationContext.java",
         "package com.google.gson;\npublic interface JsonSerializationContext {}\n",
     ),
@@ -290,6 +328,7 @@ public class FormattingStyle {
 @java.lang.annotation.Target({java.lang.annotation.ElementType.TYPE, java.lang.annotation.ElementType.FIELD})
 public @interface JsonAdapter {
     Class<?> value();
+    boolean nullSafe() default true;
 }
 "#,
     ),
@@ -554,4 +593,111 @@ fn a_writer_of_a_foreign_gson_counts_get_formatting_style() {
                 .starts_with("com/google/gson/stream/JsonWriter#getFormattingStyle()")),
         "expected a counted getFormattingStyle, got {unknown:?}"
     );
+}
+
+/// An object the runtime spells as one fixed text is not a `String`: Java writes its fields or
+/// throws, so the write is counted.
+#[test]
+fn objects_held_as_text_are_counted() {
+    let fixture = fixture();
+    for marker in [
+        "charset/UTF-8",
+        "charset/UTF-16LE",
+        "org/apache/commons/lang3/tuple/ImmutablePair#nullPair",
+        "classloader/bootstrap",
+        "runtime/bootstrap",
+        "file-system/default",
+        "container-level-access/null",
+    ] {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let _ = fixture.jar.invoke_method_with_args(
+            "demo/Probe",
+            "plain",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
+            None,
+            &[Value::Ref(Some(marker.into()))],
+            &mut host,
+        );
+        let unknown = host.unknown_host_calls();
+        assert!(
+            !unknown.is_empty()
+                && unknown
+                    .iter()
+                    .all(|(call, _)| call.starts_with("com/google/gson/Gson#toJson(")),
+            "{marker}: {unknown:?}"
+        );
+    }
+}
+
+/// Two classes made each other's superclass by patching `Cycle$First`'s `super_class` (no JVM
+/// loads them): the walk for the element type argument ends.
+#[test]
+fn a_cyclic_superclass_chain_ends() {
+    const CYCLE: &str = r#"package demo;
+import com.google.gson.Gson;
+import java.util.ArrayList;
+public class Cycle {
+    static class First extends ArrayList<Object> {
+        Object second() { return (Object) (Second) this; }
+    }
+    static class Second extends First {}
+    public static String write() { return new Gson().toJson(new First()); }
+}
+"#;
+    let mut sources: Vec<(&str, &str)> = STUBS.to_vec();
+    sources.push(("demo/Cycle.java", CYCLE));
+    let fixture = Fixture::build_with_patches(
+        "gson-tojson-cycle",
+        &sources,
+        &[("demo/Cycle$First.class", extend_second)],
+    );
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    let text = fixture.jar.invoke_method_with_args(
+        "demo/Cycle",
+        "write",
+        "()Ljava/lang/String;",
+        None,
+        &[],
+        &mut host,
+    );
+    assert!(
+        matches!(&text, Ok(Value::Ref(Some(text))) if text == "[]"),
+        "{text:?}"
+    );
+}
+
+/// Point `super_class` at the class file's own `Class` entry for `demo/Cycle$Second`.
+fn extend_second(class: &mut [u8]) {
+    let u2 = |at: usize, class: &[u8]| usize::from(u16::from_be_bytes([class[at], class[at + 1]]));
+    let count = u2(8, class);
+    let mut at = 10;
+    let mut utf8 = vec![None; count];
+    let mut classes = Vec::new();
+    let mut index = 1;
+    while index < count {
+        let tag = class[at];
+        let size = match tag {
+            1 => {
+                let length = u2(at + 1, class);
+                utf8[index] = Some(class[at + 3..at + 3 + length].to_vec());
+                3 + length
+            }
+            7 => {
+                classes.push((index, u2(at + 1, class)));
+                3
+            }
+            8 | 16 | 19 | 20 => 3,
+            15 => 4,
+            5 | 6 => 9,
+            _ => 5,
+        };
+        at += size;
+        index += if matches!(tag, 5 | 6) { 2 } else { 1 };
+    }
+    let (second, _) = classes
+        .iter()
+        .find(|(_, name)| utf8[*name].as_deref() == Some(b"demo/Cycle$Second"))
+        .expect("First names Second");
+    // access_flags, this_class, super_class
+    class[at + 4..at + 6].copy_from_slice(&(*second as u16).to_be_bytes());
 }

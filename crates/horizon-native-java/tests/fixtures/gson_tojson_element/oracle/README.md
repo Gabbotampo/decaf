@@ -107,3 +107,16 @@ adapter (`7`), not the reflective one of its class (`{"n":1}`): counted, also ne
 generic superclass. Answered: `typedOkNums*` (declared as the raw `List`/`Collection`, the elements are `Object`),
 `numsBoxes`, `wordsStrings` (boxes and strings keep their own adapters), `objsSeven`, `openSeven` (the type argument is
 `Object` or an unbound variable) and `basesSubElements` (both adapters reflective).
+
+`unclosed*`: a writer whose `close` threw `Incomplete document` over a `StringWriter` is as it was: it holds the pending
+name, `toJson(JsonNull.INSTANCE, writer)` drops it (or writes it with `null` under `serializeNulls`) and writing goes on.
+`writerNullNumber`: `value((Number) null)` is `nullValue()`.
+
+`badNumber*`: a number Gson rejects after it has written a name or an element. `JsonWriter.value` is answered (the name,
+then the exception); `toJson` into a `JsonWriter` or an `Appendable` is counted unless nothing was written before.
+
+`decl*`, `excl*`, `adapt*`: Gson writes `null` for an anonymous or local class that is not static (not for a collection
+or map), keeps a declared type's adapter for a `null` and over a reflective runtime one when it is not reflective (a
+local class's, a `@JsonAdapter`'s, `Number`'s), and runs a `@JsonAdapter` of a class, an enum or a field. The runtime
+answers `null` for an excluded value and counts what a `@JsonAdapter` or such a declared type would write. A
+`@JsonAdapter` that only deserializes changes nothing on the way out. `markerCharset`: a `Charset`, counted.

@@ -8,6 +8,8 @@ import com.google.gson.FormattingStyle;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonDeserializationContext;
+import com.google.gson.JsonDeserializer;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
@@ -30,6 +32,7 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -2339,6 +2342,508 @@ public final class Probe {
     return "ok|" + w;
   }
 
+  /* ---------------- excluded classes, `@JsonAdapter`, and the declared type's adapter ---------------- */
+
+  static final class NullSer implements JsonSerializer<Object> {
+    public JsonElement serialize(Object src, Type type, JsonSerializationContext context) {
+      return new JsonPrimitive(src == null ? "CUSTOM_NULL" : "tag");
+    }
+  }
+
+  @JsonAdapter(value = NullSer.class, nullSafe = false)
+  interface NullTagged {}
+
+  @JsonAdapter(NullSer.class)
+  interface SafeTagged {}
+
+  @JsonAdapter(value = NullSer.class, nullSafe = false)
+  static class NullTaggedClass {}
+
+  static final class NullTaggedSub extends NullTaggedClass {
+    int u = 1;
+  }
+
+  static final class Impl implements NullTagged {
+    int g = 1;
+  }
+
+  @JsonAdapter(value = NullSer.class, nullSafe = false)
+  enum Adapted {
+    A,
+    B {
+      int q;
+    }
+  }
+
+  enum TaggedEnum implements NullTagged {
+    X
+  }
+
+  static final class NullTags extends ArrayList<NullTagged> {}
+
+  static final class SafeTags extends ArrayList<SafeTagged> {}
+
+  static final class NullClasses extends ArrayList<NullTaggedClass> {}
+
+  static final class Adapteds extends ArrayList<Adapted> {}
+
+  static final class TaggedEnums extends ArrayList<TaggedEnum> {}
+
+  static class Bounded<T extends NullTagged> extends ArrayList<T> {}
+
+  @JsonAdapter(value = NullSer.class, nullSafe = false)
+  static final class AdaptedList extends ArrayList<Object> {}
+
+  static class Seven2Base extends Number {
+    int n = 1;
+
+    public int intValue() {
+      return 7;
+    }
+
+    public long longValue() {
+      return 7;
+    }
+
+    public float floatValue() {
+      return 7;
+    }
+
+    public double doubleValue() {
+      return 7;
+    }
+
+    public String toString() {
+      return "7";
+    }
+  }
+
+  static final class Seven2 extends Number {
+    int n = 1;
+
+    public int intValue() {
+      return 7;
+    }
+
+    public long longValue() {
+      return 7;
+    }
+
+    public float floatValue() {
+      return 7;
+    }
+
+    public double doubleValue() {
+      return 7;
+    }
+
+    public String toString() {
+      return "7";
+    }
+  }
+
+  static String plain(Object src) {
+    return new Gson().toJson(src);
+  }
+
+  static String nulls(Object src) {
+    return new GsonBuilder().serializeNulls().create().toJson(src);
+  }
+
+  public static String declLocalElement() {
+    class LocalBase {
+      int a = 1;
+
+      static class StaticSub extends LocalBase {
+        int b = 2;
+      }
+    }
+    class LocalList extends ArrayList<LocalBase> {}
+    return plain(with(new LocalList(), new LocalBase.StaticSub()));
+  }
+
+  public static String declLocalElementAnonymousList() {
+    class LocalBase {
+      static class StaticSub extends LocalBase {
+        int b = 2;
+      }
+    }
+    return plain(with(new ArrayList<LocalBase>() {}, new LocalBase.StaticSub()));
+  }
+
+  public static String declLocalElementNull() {
+    class LocalBase {}
+    class LocalList extends ArrayList<LocalBase> {}
+    return plain(with(new LocalList(), null));
+  }
+
+  public static String exclLocalRoot() {
+    class Local {
+      int a = 1;
+    }
+    return plain(new Local()) + "|" + bothUntyped(new Local());
+  }
+
+  public static String exclAnonymousRoot() {
+    return plain(
+        new Object() {
+          int q = 1;
+        });
+  }
+
+  public static String exclAnonymousNumber() {
+    return plain(new Seven2Base() {});
+  }
+
+  public static String exclInList() {
+    class Local {
+      int a = 1;
+    }
+    return plain(with(new ArrayList<Object>(), new Local()));
+  }
+
+  public static String exclInMap() {
+    class Local {
+      int a = 1;
+    }
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("a", new Local());
+    m.put("b", 1);
+    return plain(m) + "|" + nulls(m);
+  }
+
+  public static String exclAnonymousList() {
+    return plain(with(new ArrayList<Object>() {}, 1));
+  }
+
+  public static String exclLocalList() {
+    class LocalList extends ArrayList<Object> {}
+    return plain(with(new LocalList(), 1));
+  }
+
+  static final class ObjectHolder {
+    Object z = anonymous();
+    int k = 1;
+  }
+
+  static Object anonymous() {
+    return new Object() {
+      int q = 1;
+    };
+  }
+
+  public static String exclObjectField() {
+    return plain(new ObjectHolder()) + "|" + nulls(new ObjectHolder());
+  }
+
+  public static String exclLocalFieldNull() {
+    class Local {
+      static class Holder {
+        Local y;
+        int k = 1;
+      }
+    }
+    return plain(new Local.Holder()) + "|" + nulls(new Local.Holder());
+  }
+
+  public static String exclLocalFieldSub() {
+    class Local {
+      static class Sub2 extends Local {
+        int b = 2;
+      }
+
+      static class Holder {
+        Local x = new Sub2();
+        int k = 1;
+      }
+    }
+    return plain(new Local.Holder());
+  }
+
+  public static String exclLocalFieldList() {
+    class Local {
+      static class Sub2 extends Local {
+        int b = 2;
+      }
+
+      static class Holder {
+        List<Local> list = with(new ArrayList<>(), new Sub2());
+      }
+    }
+    return plain(new Local.Holder());
+  }
+
+  public static String exclListField() {
+    class Holder {}
+    return plain(new ListHolder());
+  }
+
+  static final class ListHolder {
+    List<Object> list = with(new ArrayList<>(), anonymous());
+  }
+
+  public static String adaptNullElement() {
+    return bothUntyped(with(new NullTags(), null));
+  }
+
+  public static String adaptSafeNullElement() {
+    return bothUntyped(with(new SafeTags(), null));
+  }
+
+  public static String adaptNullClassElement() {
+    return bothUntyped(with(new NullClasses(), null));
+  }
+
+  public static String adaptBoundedNullElement() {
+    return bothUntyped(with(new Bounded<NullTagged>(), null));
+  }
+
+  public static String adaptEnumElement() {
+    return bothUntyped(with(new Adapteds(), Adapted.A));
+  }
+
+  public static String adaptEnumNullElement() {
+    return bothUntyped(with(new Adapteds(), null));
+  }
+
+  public static String adaptEnumBodyElement() {
+    return bothUntyped(with(new Adapteds(), Adapted.B));
+  }
+
+  public static String adaptEnumRoot() {
+    return plain(Adapted.A);
+  }
+
+  public static String adaptEnumInList() {
+    return plain(with(new ArrayList<Object>(), Adapted.A));
+  }
+
+  public static String adaptEnumBodyRoot() {
+    return plain(Adapted.B);
+  }
+
+  public static String adaptTaggedEnum() {
+    return plain(with(new TaggedEnums(), TaggedEnum.X)) + plain(with(new TaggedEnums(), null));
+  }
+
+  public static String adaptEnumInNullTags() {
+    return plain(with(new NullTags(), TaggedEnum.X));
+  }
+
+  public static String adaptNotInherited() {
+    return plain(new Impl()) + plain(new NullTaggedSub());
+  }
+
+  public static String adaptClassRoot() {
+    return plain(new NullTaggedClass());
+  }
+
+  public static String adaptClassInList() {
+    return plain(with(new ArrayList<Object>(), new NullTaggedClass()));
+  }
+
+  public static String adaptCollectionClass() {
+    return plain(with(new AdaptedList(), 1));
+  }
+
+  static final class AnnotatedNull {
+    @JsonAdapter(value = NullSer.class, nullSafe = false)
+    String a;
+  }
+
+  static final class AnnotatedSafeNull {
+    @JsonAdapter(NullSer.class)
+    String b;
+
+    int k = 1;
+  }
+
+  static final class AnnotatedValue {
+    @JsonAdapter(NullSer.class)
+    String c = "x";
+  }
+
+  static final class AnnotatedInt {
+    @JsonAdapter(NullSer.class)
+    int n = 3;
+  }
+
+  static final class TypedNull {
+    NullTaggedClass d;
+  }
+
+  static final class TypedSub {
+    NullTaggedClass e = new NullTaggedSub();
+  }
+
+  static final class TypedSafeNull {
+    SafeTagged k;
+    int i = 1;
+  }
+
+  static final class TypedEnumBody {
+    Adapted g = Adapted.B;
+  }
+
+  static final class ListNull {
+    List<NullTagged> l = with(new ArrayList<>(), null);
+  }
+
+  static final class MapNull {
+    Map<String, NullTagged> m = new LinkedHashMap<>();
+
+    MapNull() {
+      m.put("k", null);
+    }
+  }
+
+  static final class ArrayNull {
+    NullTagged[] arr = new NullTagged[] {null};
+  }
+
+  static final class ListNumber {
+    List<Number> nums = with(new ArrayList<>(), new Seven2());
+  }
+
+  static final class NestedNumber {
+    Map<String, List<Number>> nums = new LinkedHashMap<>();
+
+    NestedNumber() {
+      nums.put("k", with(new ArrayList<>(), new Seven2()));
+    }
+  }
+
+  static final class PlainNumber {
+    Number num = new Seven2();
+  }
+
+  static final class BoxedNumbers {
+    List<Number> nums = with(new ArrayList<>(), 1);
+    Number num = 2;
+    Map<String, List<Impl>> impls = new LinkedHashMap<>();
+    List<String> words = with(new ArrayList<>(), "w");
+    Impl none;
+
+    BoxedNumbers() {
+      impls.put("k", with(new ArrayList<>(), new Impl()));
+    }
+  }
+
+  public static String adaptFieldNull() {
+    return plain(new AnnotatedNull());
+  }
+
+  public static String adaptFieldSafeNull() {
+    return plain(new AnnotatedSafeNull()) + "|" + nulls(new AnnotatedSafeNull());
+  }
+
+  public static String adaptFieldValue() {
+    return plain(new AnnotatedValue());
+  }
+
+  public static String adaptFieldPrimitive() {
+    return plain(new AnnotatedInt());
+  }
+
+  public static String adaptTypedFieldNull() {
+    return plain(new TypedNull());
+  }
+
+  public static String adaptTypedFieldSub() {
+    return plain(new TypedSub());
+  }
+
+  public static String adaptTypedFieldSafeNull() {
+    return plain(new TypedSafeNull());
+  }
+
+  public static String adaptTypedFieldEnumBody() {
+    return plain(new TypedEnumBody());
+  }
+
+  public static String adaptFieldListNull() {
+    return plain(new ListNull());
+  }
+
+  public static String adaptFieldMapNull() {
+    return plain(new MapNull());
+  }
+
+  public static String adaptFieldArrayNull() {
+    return plain(new ArrayNull());
+  }
+
+  public static String declFieldListNumber() {
+    return plain(new ListNumber());
+  }
+
+  public static String declFieldNestedNumber() {
+    return plain(new NestedNumber());
+  }
+
+  public static String declFieldNumber() {
+    return plain(new PlainNumber());
+  }
+
+  public static String declFieldOrdinary() {
+    return plain(new BoxedNumbers());
+  }
+
+  /* ---------------- a `@JsonAdapter` that only reads ---------------- */
+
+  static final class ReadOnly implements JsonDeserializer<Object> {
+    public Object deserialize(JsonElement json, Type type, JsonDeserializationContext context) {
+      return null;
+    }
+  }
+
+  @JsonAdapter(value = ReadOnly.class, nullSafe = false)
+  static class Read {
+    int a = 1;
+  }
+
+  static final class ReadSub extends Read {
+    int b = 2;
+  }
+
+  @JsonAdapter(ReadOnly.class)
+  enum ReadEnum {
+    A
+  }
+
+  static final class Reads extends ArrayList<Read> {}
+
+  static final class ReadHolder {
+    Read c;
+    Read d = new ReadSub();
+
+    @JsonAdapter(value = ReadOnly.class, nullSafe = false)
+    String s;
+
+    @JsonAdapter(ReadOnly.class)
+    int n = 3;
+
+    ReadEnum e = ReadEnum.A;
+  }
+
+  public static String adaptReadOnlyRoot() {
+    return plain(new Read()) + plain(ReadEnum.A);
+  }
+
+  public static String adaptReadOnlyElements() {
+    return plain(with(with(new Reads(), new ReadSub()), null));
+  }
+
+  public static String adaptReadOnlyFields() {
+    return plain(new ReadHolder()) + "|" + nulls(new ReadHolder());
+  }
+
+  /* ---------------- objects held as text ---------------- */
+
+  public static String markerCharset() {
+    return plain(StandardCharsets.UTF_8);
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -2618,6 +3123,56 @@ public final class Probe {
     row(b, "badNumberListToAppendable", Probe::badNumberListToAppendable);
     row(b, "badNumberRootToWriter", Probe::badNumberRootToWriter);
     row(b, "badNumberRootToAppendable", Probe::badNumberRootToAppendable);
+    row(b, "declLocalElement", Probe::declLocalElement);
+    row(b, "declLocalElementAnonymousList", Probe::declLocalElementAnonymousList);
+    row(b, "declLocalElementNull", Probe::declLocalElementNull);
+    row(b, "exclLocalRoot", Probe::exclLocalRoot);
+    row(b, "exclAnonymousRoot", Probe::exclAnonymousRoot);
+    row(b, "exclAnonymousNumber", Probe::exclAnonymousNumber);
+    row(b, "exclInList", Probe::exclInList);
+    row(b, "exclInMap", Probe::exclInMap);
+    row(b, "exclAnonymousList", Probe::exclAnonymousList);
+    row(b, "exclLocalList", Probe::exclLocalList);
+    row(b, "exclObjectField", Probe::exclObjectField);
+    row(b, "exclLocalFieldNull", Probe::exclLocalFieldNull);
+    row(b, "exclLocalFieldSub", Probe::exclLocalFieldSub);
+    row(b, "exclLocalFieldList", Probe::exclLocalFieldList);
+    row(b, "exclListField", Probe::exclListField);
+    row(b, "adaptNullElement", Probe::adaptNullElement);
+    row(b, "adaptSafeNullElement", Probe::adaptSafeNullElement);
+    row(b, "adaptNullClassElement", Probe::adaptNullClassElement);
+    row(b, "adaptBoundedNullElement", Probe::adaptBoundedNullElement);
+    row(b, "adaptEnumElement", Probe::adaptEnumElement);
+    row(b, "adaptEnumNullElement", Probe::adaptEnumNullElement);
+    row(b, "adaptEnumBodyElement", Probe::adaptEnumBodyElement);
+    row(b, "adaptEnumRoot", Probe::adaptEnumRoot);
+    row(b, "adaptEnumInList", Probe::adaptEnumInList);
+    row(b, "adaptEnumBodyRoot", Probe::adaptEnumBodyRoot);
+    row(b, "adaptTaggedEnum", Probe::adaptTaggedEnum);
+    row(b, "adaptEnumInNullTags", Probe::adaptEnumInNullTags);
+    row(b, "adaptNotInherited", Probe::adaptNotInherited);
+    row(b, "adaptClassRoot", Probe::adaptClassRoot);
+    row(b, "adaptClassInList", Probe::adaptClassInList);
+    row(b, "adaptCollectionClass", Probe::adaptCollectionClass);
+    row(b, "adaptFieldNull", Probe::adaptFieldNull);
+    row(b, "adaptFieldSafeNull", Probe::adaptFieldSafeNull);
+    row(b, "adaptFieldValue", Probe::adaptFieldValue);
+    row(b, "adaptFieldPrimitive", Probe::adaptFieldPrimitive);
+    row(b, "adaptTypedFieldNull", Probe::adaptTypedFieldNull);
+    row(b, "adaptTypedFieldSub", Probe::adaptTypedFieldSub);
+    row(b, "adaptTypedFieldSafeNull", Probe::adaptTypedFieldSafeNull);
+    row(b, "adaptTypedFieldEnumBody", Probe::adaptTypedFieldEnumBody);
+    row(b, "adaptFieldListNull", Probe::adaptFieldListNull);
+    row(b, "adaptFieldMapNull", Probe::adaptFieldMapNull);
+    row(b, "adaptFieldArrayNull", Probe::adaptFieldArrayNull);
+    row(b, "declFieldListNumber", Probe::declFieldListNumber);
+    row(b, "declFieldNestedNumber", Probe::declFieldNestedNumber);
+    row(b, "declFieldNumber", Probe::declFieldNumber);
+    row(b, "declFieldOrdinary", Probe::declFieldOrdinary);
+    row(b, "markerCharset", Probe::markerCharset);
+    row(b, "adaptReadOnlyRoot", Probe::adaptReadOnlyRoot);
+    row(b, "adaptReadOnlyElements", Probe::adaptReadOnlyElements);
+    row(b, "adaptReadOnlyFields", Probe::adaptReadOnlyFields);
     return b.toString();
   }
 
