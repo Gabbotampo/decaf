@@ -535,4 +535,271 @@ public class Probe {
         lib.Init.Put.Y = 5;
         return "" + fresh.size();
     }
+
+    // #760: a lambda's failed initialization keeps its cause.
+    interface FailsLazily {
+        Object Z = fail();
+        int get();
+        default void d() {}
+    }
+    static Object fail() { throw new IllegalStateException("boomF"); }
+    static final AssertionError ASSERTED = new AssertionError("errH");
+    static Object asserts() { throw ASSERTED; }
+    interface FailsWithError {
+        Object Z = asserts();
+        int get();
+        default void d() {}
+    }
+    static class Worded extends Error {
+        @Override
+        public String toString() { log += "T"; return "worded"; }
+    }
+    static final Worded WORDED = new Worded();
+    static Object words() { throw WORDED; }
+    interface FailsWithWords {
+        Object Z = words();
+        int get();
+        default void d() {}
+    }
+    static class Unready {
+        static int X = Integer.parseInt("x");
+    }
+
+    public static String lambdaCause() {
+        try {
+            FailsLazily make = () -> 1;
+            return "made";
+        } catch (InternalError e) {
+            Throwable cause = e.getCause();
+            return (cause instanceof ExceptionInInitializerError) + " " + cause.getClass().getName()
+                    + " " + cause.getMessage() + " " + (cause == e.getCause()) + " " + e.getMessage();
+        }
+    }
+
+    public static String lambdaRootCause() {
+        try {
+            FailsLazily make = () -> 1;
+            return "made";
+        } catch (Throwable thrown) {
+            Throwable root = thrown;
+            while (root.getCause() != null) root = root.getCause();
+            return root.getClass().getName() + " " + root.getMessage();
+        }
+    }
+
+    public static String methodRefCause() {
+        try {
+            FailsLazily make = "ab"::length;
+            return "made";
+        } catch (InternalError e) {
+            return e.getCause().getClass().getName();
+        }
+    }
+
+    public static String lambdaErrorCause() {
+        try {
+            FailsWithError make = () -> 1;
+            return "made";
+        } catch (InternalError e) {
+            return (e.getCause() == ASSERTED) + " " + e.getMessage() + " " + e;
+        }
+    }
+
+    public static String lambdaWordedCause() {
+        try {
+            FailsWithWords make = () -> 1;
+            return "made";
+        } catch (InternalError e) {
+            return (e.getCause() == WORDED) + " " + e.getMessage() + " " + log;
+        }
+    }
+
+    public static String lambdaAgain() {
+        String seen = "";
+        for (int i = 0; i < 2; i++) {
+            try {
+                FailsLazily make = () -> 1;
+                return "made";
+            } catch (InternalError e) {
+                seen += e.getCause().getClass().getName() + " " + e.getMessage() + ";";
+            }
+        }
+        return seen;
+    }
+
+    public static String lambdaAgainCause() {
+        for (int i = 0; ; i++) {
+            try {
+                FailsLazily make = () -> 1;
+                return "made";
+            } catch (InternalError e) {
+                if (i == 1) return "" + (e.getCause().getCause() != null);
+            }
+        }
+    }
+
+    public static String erroneousCause() {
+        for (int i = 0; ; i++) {
+            try {
+                return "" + Unready.X;
+            } catch (ExceptionInInitializerError e) {
+                if (i != 0) return "again";
+            } catch (NoClassDefFoundError e) {
+                return "" + (e.getCause() != null);
+            }
+        }
+    }
+
+    // #760: the first reflective read of an element's annotations initializes
+    // every enum they name, whichever annotation is asked for.
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Leveled {
+        lib.Init.Level value();
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Defaulted {
+        lib.Init.Fallback value() default lib.Init.Fallback.A;
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Absent {}
+    @Leveled(lib.Init.Level.A) static class LeveledHolder {}
+    @Defaulted static class DefaultedHolder {}
+
+    enum First1 { A; static { note("1"); } }
+    enum First2 { A; static { note("2"); } }
+    enum First3 { A; static { note("3"); } }
+    enum First4 { A; static { note("4"); } }
+    enum First5 { A; static { note("5"); } }
+    static class Named { static { note("N"); } }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Inner {
+        First3 value();
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Mixed {
+        First1 fallback() default First1.A;
+        First2 written();
+        Inner[] nested() default {};
+        Class<?> type() default Named.class;
+        First4[] array() default {};
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Later {
+        First5 value();
+    }
+    @Mixed(written = First2.A, nested = {@Inner(First3.A)}, array = {First4.A})
+    @Later(First5.A)
+    static class MixedHolder {}
+
+    enum Own { A; static { note("o"); } }
+    enum Above { A; static { note("a"); } }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OwnTag {
+        Own value();
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface AboveTag {
+        Above value();
+    }
+    @AboveTag(Above.A) static class TaggedParent {}
+    @OwnTag(Own.A) static class TaggedChild extends TaggedParent {}
+
+    enum OnField { A; static { note("f"); } }
+    enum OnOther { A; static { note("g"); } }
+    enum OnMethod { A; static { note("m"); } }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface FieldTag {
+        OnField value();
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OtherTag {
+        OnOther value();
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface MethodTag {
+        OnMethod value();
+    }
+    static class Members {
+        @FieldTag(OnField.A) int f;
+        @OtherTag(OnOther.A) int g;
+        @MethodTag(OnMethod.A) void m() {}
+    }
+
+    enum Broke { A; static { if (note("b") == 0) throw new IllegalStateException("broke"); } }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface Breaks {
+        Broke value() default Broke.A;
+    }
+    @Breaks static class BreaksHolder {}
+
+    public static String annotationEager() {
+        global.add("a");
+        LeveledHolder.class.getAnnotation(Leveled.class);
+        return "" + global.size();
+    }
+
+    public static String annotationEagerAbsent() {
+        global.add("a");
+        boolean present = LeveledHolder.class.isAnnotationPresent(Absent.class);
+        return present + " " + global.size();
+    }
+
+    public static String annotationEagerDefault() {
+        global.add("a");
+        DefaultedHolder.class.getDeclaredAnnotations();
+        return "" + global.size();
+    }
+
+    public static String annotationEagerOrder() {
+        String before = log;
+        Object later = MixedHolder.class.getAnnotation(Later.class);
+        return before + "|" + log;
+    }
+
+    public static String annotationEagerSuper() {
+        TaggedChild.class.getDeclaredAnnotation(Absent.class);
+        return log;
+    }
+
+    public static String annotationEagerInherited() {
+        TaggedChild.class.getAnnotations();
+        return log;
+    }
+
+    public static String annotationEagerByType() {
+        TaggedChild.class.getAnnotationsByType(Absent.class);
+        return log;
+    }
+
+    public static String annotationEagerField() throws Exception {
+        java.lang.reflect.Field field = Members.class.getDeclaredField("f");
+        String before = log;
+        field.getAnnotation(Absent.class);
+        return before + "|" + log;
+    }
+
+    public static String annotationEagerMethod() throws Exception {
+        java.lang.reflect.Method method = Members.class.getDeclaredMethod("m");
+        String before = log;
+        method.isAnnotationPresent(Absent.class);
+        return before + "|" + log;
+    }
+
+    public static String annotationEagerThrows() {
+        String seen = "";
+        for (int i = 0; i < 2; i++) {
+            try {
+                BreaksHolder.class.getAnnotation(Breaks.class);
+                return "read";
+            } catch (Error e) {
+                seen += e.getClass().getName() + " ";
+            }
+        }
+        return seen + log;
+    }
+
+    public static String annotationNotRead() {
+        MixedHolder.class.getSimpleName();
+        return "<" + log + ">";
+    }
 }

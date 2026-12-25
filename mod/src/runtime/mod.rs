@@ -10995,9 +10995,9 @@ impl Host for StdHost {
 
     fn record_throwable(&mut self, marker: &str, message: Option<String>) {
         // A throw the runtime raised carries no cause (its `getCause()` is
-        // `null`), except the initializer error that wraps the `<clinit>`
-        // throw, whose cause this host never held: left unrecorded, counted.
-        if !marker.starts_with("java/lang/ExceptionInInitializerError#") {
+        // `null`), except those whose cause this host never held
+        // ([`has_unheld_cause`]): left unrecorded, counted.
+        if !has_unheld_cause(marker) {
             // The message row alone establishes that default; only an
             // explicit cause needs another copy of the allocation key.
             self.throwable_causes.remove(marker);
@@ -13791,12 +13791,11 @@ impl Host for StdHost {
                 return self.unknown_host_call(r);
             }
             // The cause is its own record: a throw the runtime raised has its
-            // message but, for an `ExceptionInInitializerError`, a cause the
-            // host never held (#257's review), so that one is counted.
+            // message but may have a cause the host never held
+            // (`has_unheld_cause`), so that one is counted.
             if (r.name.as_str(), r.descriptor.as_str()) == ("getCause", "()Ljava/lang/Throwable;")
                 && !self.throwable_causes.contains_key(&marker)
-                && (!self.throwable_messages.contains_key(&marker)
-                    || marker.starts_with("java/lang/ExceptionInInitializerError#"))
+                && (!self.throwable_messages.contains_key(&marker) || has_unheld_cause(&marker))
             {
                 return self.unknown_host_call(r);
             }
@@ -19443,6 +19442,15 @@ fn is_throwable_owner(owner: &str) -> bool {
 
 fn is_throwable_marker(marker: &str) -> bool {
     jar_object::marker_class(marker).is_some_and(is_throwable_owner)
+}
+
+/// Whether a throw the runtime raised has a cause in Java that the host does not
+/// hold: the `<clinit>` throw an `ExceptionInInitializerError` wraps (#257's
+/// review), and the `ExceptionInInitializerError` or `ClassNotFoundException`
+/// behind a `NoClassDefFoundError`. A constructor the jar calls records its own.
+fn has_unheld_cause(marker: &str) -> bool {
+    marker.starts_with("java/lang/ExceptionInInitializerError#")
+        || marker.starts_with("java/lang/NoClassDefFoundError#")
 }
 
 fn wrapped_cause_key(class: &str, message: &Option<String>) -> String {
@@ -34110,6 +34118,13 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(Some(
                 self.reflected_constructor(class, descriptor.as_deref()),
             ));
+        }
+        // Java parses all of an element's annotations on the first reflective
+        // read, whichever it asks for (`annotation_values.rs`).
+        if let Some(receiver) = receiver
+            && annotation_values::is_annotation_read(r)
+        {
+            self.initialize_reflected_annotations(receiver)?;
         }
         // Reflection arrays and repeatable annotations are answered from the
         // held class file. Unknown JDK/game classes fall through and remain counted.

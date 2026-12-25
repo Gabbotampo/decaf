@@ -508,7 +508,14 @@ fn an_omitted_class_initializer_taints_what_it_can_reach_once() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The row is refused: it used the answer of the counted call.
+const REFUSED: &str = "<refused>";
+const ERRONEOUS_GET_CAUSE: (&str, usize) = (
+    "java/lang/NoClassDefFoundError#getCause()Ljava/lang/Throwable;",
+    1,
+);
 const SIZE_CALL: (&str, usize) = ("java/util/List#size()I", 1);
+const GET_CAUSE: (&str, usize) = ("java/lang/Throwable#getCause()Ljava/lang/Throwable;", 1);
 
 /// `(row, the answer when it is not Java's, every counted call)`.
 type Row = (
@@ -518,8 +525,9 @@ type Row = (
 );
 
 /// The review of #760: superinterfaces (also of lambdas and proxies), the order of
-/// `new` and a null argument, field resolution past an omitted superinterface, and
-/// statics of omitted classes read back.
+/// `new` and a null argument, field resolution past an omitted superinterface,
+/// statics of omitted classes read back, the cause chain of a failed lambda class and
+/// the enums a reflective annotation read initializes.
 const SUPERTYPE_ROWS: &[Row] = &[
     // Java runs the initializer; what it stores or throws is only counted here.
     (
@@ -668,6 +676,37 @@ const SUPERTYPE_ROWS: &[Row] = &[
             ("lib/Init$AccInstance#poke()V", 1),
         ],
     ),
+    ("lambdaCause", None, &[]),
+    ("lambdaRootCause", Some(REFUSED), &[GET_CAUSE]),
+    ("methodRefCause", None, &[]),
+    ("lambdaErrorCause", None, &[]),
+    ("lambdaWordedCause", None, &[]),
+    ("lambdaAgain", None, &[]),
+    ("lambdaAgainCause", Some(REFUSED), &[GET_CAUSE]),
+    ("erroneousCause", Some(REFUSED), &[ERRONEOUS_GET_CAUSE]),
+    (
+        "annotationEager",
+        None,
+        &[SIZE_CALL, ("lib/Init$Level#<clinit>()V", 1)],
+    ),
+    (
+        "annotationEagerAbsent",
+        None,
+        &[SIZE_CALL, ("lib/Init$Level#<clinit>()V", 1)],
+    ),
+    (
+        "annotationEagerDefault",
+        None,
+        &[SIZE_CALL, ("lib/Init$Fallback#<clinit>()V", 1)],
+    ),
+    ("annotationEagerOrder", None, &[]),
+    ("annotationEagerSuper", None, &[]),
+    ("annotationEagerInherited", None, &[]),
+    ("annotationEagerByType", None, &[]),
+    ("annotationEagerField", None, &[]),
+    ("annotationEagerMethod", None, &[]),
+    ("annotationEagerThrows", None, &[]),
+    ("annotationNotRead", None, &[]),
 ];
 
 /// The rows `Generated.java` also runs through generated accessors and invokers,
@@ -709,9 +748,15 @@ fn supertypes_references_and_omitted_statics_count_like_java() {
             .map(|&(call, times)| (call.to_owned(), times))
             .collect();
         let text = other.unwrap_or(java);
-        if !matches!(&answer, Ok(horizon_native_java::Value::Ref(Some(found))) if found == text)
-            || calls != expected
-        {
+        let answered = if text == REFUSED {
+            matches!(
+                &answer,
+                Err(horizon_native_java::NativeError::UnknownValueUsed { .. })
+            )
+        } else {
+            matches!(&answer, Ok(horizon_native_java::Value::Ref(Some(found))) if found == text)
+        };
+        if !answered || calls != expected {
             failures.push(format!(
                 "{class} {row}: Java={java}, Decaf={answer:?}, calls={calls:?}"
             ));

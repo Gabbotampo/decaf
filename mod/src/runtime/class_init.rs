@@ -559,7 +559,8 @@ impl<H: Host> Runtime<'_, H> {
 
     /// The initialization of the class Java makes for a lambda or method reference:
     /// `interfaces` is its comma-separated list (`callback_marker.rs`). Java throws what
-    /// fails here as the cause of an `InternalError`.
+    /// fails here as the cause of an `InternalError`
+    /// ([`Self::lambda_initialization_error`]).
     #[inline(never)]
     pub(super) fn initialize_lambda_interfaces(
         &mut self,
@@ -567,25 +568,49 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<(), NativeError> {
         let interfaces = interfaces.split(',').filter(|name| !name.is_empty());
         self.initialize_superinterfaces(interfaces.map(str::to_owned).collect())
-            .map_err(|error| match error {
+            .or_else(|error| match error {
                 NativeError::UncaughtException {
                     class,
                     message,
                     frame,
-                } => {
-                    let mut cause = binary_name(&class);
-                    if let Some(message) = message {
-                        cause.push_str(": ");
-                        cause.push_str(&message);
-                    }
-                    NativeError::UncaughtException {
-                        class: "java/lang/InternalError".into(),
-                        message: Some(cause),
-                        frame,
-                    }
-                }
-                other => other,
+                } => Err(self.lambda_initialization_error(&class, message, frame.as_deref())?),
+                other => Err(other),
             })
+    }
+
+    /// The `InternalError` Java throws for a lambda class whose initialization threw
+    /// `class`: its cause is that throwable (the thrown object itself when the jar
+    /// threw it), and its message the cause's `toString()`, which a jar throwable
+    /// may override (`Throwable(Throwable)`).
+    fn lambda_initialization_error(
+        &mut self,
+        class: &str,
+        message: Option<String>,
+        frame: Option<&str>,
+    ) -> Result<NativeError, NativeError> {
+        let cause = self.caught_throwable(class, message.clone(), frame);
+        let jar =
+            crate::runtime::jar_object::object_class(&cause).is_some_and(|class| self.jar_throwable(class));
+        let text = if jar {
+            match self.throwable_member(&cause, "toString")? {
+                Value::Ref(text) => text,
+                _ => None,
+            }
+        } else {
+            let mut text = binary_name(class);
+            if let Some(message) = message {
+                text.push_str(": ");
+                text.push_str(&message);
+            }
+            Some(text)
+        };
+        let error = self.new_object("java/lang/InternalError");
+        if let Some(marker) = expect_ref(&error) {
+            self.host.record_throwable(marker, text.clone());
+            self.host.record_throwable_cause(marker, cause);
+        }
+        let origin = frame.map(|frame| jar_throwables::printed_frame(frame).to_owned());
+        Ok(self.throw_filed(&error, text, origin))
     }
 
     /// Initialize, of `direct` and everything they extend, the interfaces that declare a

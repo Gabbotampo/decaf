@@ -66,6 +66,8 @@ public class Init {
 
     public enum Color { RED; static { clear(); } }
     public static class FieldBase { static { clear(); } }
+    public enum Level { A; static { clear(); } }
+    public enum Fallback { A; static { clear(); } }
 
     // Targets of generated accessors and invokers.
     public static class AccGet { public static int x; static { clear(); } }
