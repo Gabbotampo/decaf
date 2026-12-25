@@ -247,3 +247,15 @@ The rows from 4727 on, appended so every earlier line is unchanged.
   read, are answered. `printStackTrace(PrintWriter)`, `String.valueOf(sw)` and `"" + sw` were counted before and stay
   counted. Gson's writes follow the same rules (`fixture_gson_appendable`).
 - `r5.ps.*`: an empty print publishes nothing, so a `UTF-16` print stream's byte-order mark comes with its first text.
+- `r5.cl.*`, `r5.nul.*`: calls on closed and open writers and file streams. An empty array or range writes nothing and
+  a `null` or out-of-range operand throws Java's exception before the stream is looked at. A closed `OutputStreamWriter`,
+  `FileWriter` or `BufferedWriter` throws the `NullPointerException` of a `null` string or array; a range outside its
+  text is counted. A closed `PrintWriter` or `PrintStream` stays counted.
+- `r5.path.*`: a missing file or directory is named as the program spelt it (`Scanner(File)`, `Files.walk` and `list`
+  named the canonical path).
+- `r5.ws.*`, `r5.neg.*`: `Files.writeString` writes the `toString` of a `StringBuilder` or `StringBuffer` (another
+  `CharSequence` of the program's is counted), and a negative size of a `StringWriter` or `ByteArrayOutputStream`
+  throws.
+
+`String.length()` of a `null` string in an open writer is not a row: HotSpot drops the message once `Writer.write` is
+compiled, so the oracle's line would depend on the rows before it.

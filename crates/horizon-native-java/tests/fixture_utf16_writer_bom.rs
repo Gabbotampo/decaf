@@ -1037,8 +1037,8 @@ fn a_write_to_a_closed_nio_stream_throws_the_channel_exception() {
         "r4.fos.zero",
         "r4.fos.flush",
         "r4.fos.close2",
+        "r4.os.range.offset",
     ]);
-    runner.r4_counted(&["r4.os.range.offset"]);
 }
 
 #[test]

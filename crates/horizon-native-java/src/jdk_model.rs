@@ -1453,6 +1453,7 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         &mut self,
         r: &MethodRef,
         path: &str,
+        shown: &str,
         class: &str,
         method: &str,
     ) -> Result<Value, NativeError> {
@@ -1478,7 +1479,8 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         {
             return Err(NativeError::UncaughtException {
                 class: "java/nio/file/NoSuchFileException".into(),
-                message: Some(path.to_owned()),
+                // The path as the program spelt it, never the canonical one.
+                message: Some(shown.to_owned()),
                 frame: None,
             });
         }

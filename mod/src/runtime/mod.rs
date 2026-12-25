@@ -36383,6 +36383,76 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// A `write`, `append` or `flush` on a closed `OutputStreamWriter`, `FileWriter` or
+    /// `BufferedWriter` (`class`). Operands Java looks at before the stream throw their own
+    /// exception: a `null` string or array is the `NullPointerException` an open writer throws,
+    /// and a range outside its text is counted (the classes differ in what they throw). Every
+    /// other call finds the stream closed.
+    fn io_closed_writer_call(
+        &mut self,
+        r: &MethodRef,
+        class: &str,
+        args: &[Value],
+    ) -> Result<Value, NativeError> {
+        let null = matches!(args.first(), Some(Value::Ref(None)));
+        let int = |index: usize| args.get(index).and_then(|value| expect_int(r, value).ok());
+        let units = match args.first() {
+            Some(Value::Ref(Some(text)))
+                if crate::runtime::value_class::is_plain_string(text)
+                    && !self.is_counted_string(&args[0]) =>
+            {
+                Some(text.encode_utf16().count() as i64)
+            }
+            // `append` writes a `null` sequence as "null".
+            Some(Value::Ref(None)) if r.name == "append" => Some(4),
+            _ => None,
+        };
+        let missing = |expression: &str| {
+            Err(NativeError::UncaughtException {
+                class: "java/lang/NullPointerException".into(),
+                message: Some(expression.into()),
+                frame: None,
+            })
+        };
+        match (r.name.as_str(), r.descriptor.as_str()) {
+            ("write", "(Ljava/lang/String;)V") if null => {
+                return missing("Cannot invoke \"String.length()\" because \"str\" is null");
+            }
+            ("write", "([C)V") if null => {
+                return missing("Cannot read the array length because \"cbuf\" is null");
+            }
+            // `BufferedWriter` looks at the stream first; the encoder's writers at the range.
+            ("write", "(Ljava/lang/String;II)V") if class != "java/io/BufferedWriter" => {
+                let inside = units
+                    .zip(int(1))
+                    .zip(int(2))
+                    .is_some_and(|((units, off), len)| {
+                        off >= 0 && len >= 0 && i64::from(off) + i64::from(len) <= units
+                    });
+                if !inside {
+                    return self.counted_unknown(r);
+                }
+            }
+            ("append", descriptor) if descriptor.starts_with("(Ljava/lang/CharSequence;II)") => {
+                let inside = units
+                    .zip(int(1))
+                    .zip(int(2))
+                    .is_some_and(|((units, start), end)| {
+                        start >= 0 && end >= start && i64::from(end) <= units
+                    });
+                if !inside {
+                    return self.counted_unknown(r);
+                }
+            }
+            _ => {}
+        }
+        Err(NativeError::UncaughtException {
+            class: "java/io/IOException".into(),
+            message: Some("Stream closed".into()),
+            frame: None,
+        })
+    }
+
     /// What reading the file `path` as UTF-8 gives: the bytes it holds, each malformed sequence
     /// one U+FFFD, in whatever charset they were written. Every reader of a file goes through
     /// here: `io_files` keeps the text the writers were given, which is not what a reader sees
@@ -36512,10 +36582,16 @@ impl<H: Host> Runtime<'_, H> {
                         if let Some(bytes) = self.io_file_bytes.get(&key).cloned() {
                             self.io_mem.snapshot(&marker, &key, bytes);
                         }
+                        // Java's message has the path as the program spelt it, never the
+                        // canonical one the model files it under.
+                        let shown = args
+                            .first()
+                            .and_then(|value| self.io_raw_path_of(value))
+                            .unwrap_or_else(|| host_path::sandbox_display(&path));
                         let Some(bytes) = self.io_file_bytes.get(&key) else {
                             return Err(NativeError::UncaughtException {
                                 class: "java/io/FileNotFoundException".into(),
-                                message: Some(format!("{} (No such file or directory)", path)),
+                                message: Some(format!("{shown} (No such file or directory)")),
                                 frame: None,
                             });
                         };
@@ -37008,6 +37084,23 @@ impl<H: Host> Runtime<'_, H> {
                             .any(|name| name.contains("/TRUNCATE_EXISTING"));
                         let create = option_names.iter().any(|name| name.ends_with("/CREATE"));
                         let write_only = option_names.iter().any(|name| name.ends_with("/WRITE"));
+                        // `writeString` takes the sequence's `toString` (a builder's contents)
+                        // before it looks at the file. A `null` operand is counted before this
+                        // (`open_options.rs`).
+                        let text = match args.get(1) {
+                            Some(value) => {
+                                match self.java_text(
+                                    value,
+                                    "Ljava/lang/CharSequence;",
+                                    class,
+                                    method,
+                                )? {
+                                    Some(text) => text,
+                                    None => return self.counted_unknown(r).map(Some),
+                                }
+                            }
+                            None => String::new(),
+                        };
                         // A path Java may refuse to open for a reason the model cannot say (a
                         // directory, a parent that is a file or not known) is counted before
                         // any option decides between its exceptions.
@@ -37043,13 +37136,6 @@ impl<H: Host> Runtime<'_, H> {
                         {
                             return self.host.unknown_operand_call(r).map(Some);
                         }
-                        if self.io_open_unknown(&path) {
-                            return self.host.unknown_operand_call(r).map(Some);
-                        }
-                        let text = args
-                            .get(1)
-                            .map(|value| expect_string(value).to_owned())
-                            .unwrap_or_default();
                         if append {
                             let held = self.io_files.get(&path).map_or(0, String::len);
                             self.watch_whole_write(&path, held == 0 && text.is_empty());
@@ -37152,7 +37238,9 @@ impl<H: Host> Runtime<'_, H> {
                         if descriptor.starts_with("(Ljava/nio/file/Path;")
                             && descriptor.ends_with(")Ljava/util/stream/Stream;") =>
                     {
-                        return self.files_tree(r, &path, class, method).map(Some);
+                        return self
+                            .files_tree(r, &path, &display_path, class, method)
+                            .map(Some);
                     }
                     // JDK 25: `delete` of a missing path throws
                     // `NoSuchFileException`, `deleteIfExists` answers false;
@@ -37431,6 +37519,13 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                if r.descriptor == "(I)V" && expect_int(r, StdHost::argument(r, args, 0)?)? < 0 {
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/IllegalArgumentException".into(),
+                        message: Some("Negative buffer size".into()),
+                        frame: None,
+                    });
+                }
                 self.io_open_writer(&marker, None, true)?;
                 Ok(Some(Value::Void))
             }
@@ -37438,6 +37533,16 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                if r.descriptor == "(I)V" {
+                    let size = expect_int(r, StdHost::argument(r, args, 0)?)?;
+                    if size < 0 {
+                        return Err(NativeError::UncaughtException {
+                            class: "java/lang/IllegalArgumentException".into(),
+                            message: Some(format!("Negative initial size: {size}")),
+                            frame: None,
+                        });
+                    }
+                }
                 self.io_open_writer(&marker, None, true)?;
                 Ok(Some(Value::Void))
             }
@@ -37759,7 +37864,9 @@ impl<H: Host> Runtime<'_, H> {
                 // The class of the stream or writer the call is on (`System.out`, which is no
                 // object, has none), not the class the call site names.
                 let marker_class = jar_object::key_class(&marker).unwrap_or_default();
-                let file_output_byte_array = r.owner == "java/io/FileOutputStream"
+                // The array writes of a file stream check their operands first, whatever class
+                // the call site names: they are answered below.
+                let file_output_byte_array = marker_class == "java/io/FileOutputStream"
                     && r.name == "write"
                     && matches!(r.descriptor.as_str(), "([B)V" | "([BII)V");
                 // A writer whose stream or inner writer was closed on its own (not through this
@@ -37799,26 +37906,10 @@ impl<H: Host> Runtime<'_, H> {
                         "java/io/OutputStreamWriter"
                         | "java/io/BufferedWriter"
                         | "java/io/FileWriter" => {
-                            return Err(NativeError::UncaughtException {
-                                class: "java/io/IOException".into(),
-                                message: Some("Stream closed".into()),
-                                frame: None,
-                            });
+                            return self.io_closed_writer_call(r, marker_class, args).map(Some);
                         }
                         _ if r.name == "flush" => {}
                         "java/io/FileOutputStream" | "java/io/OutputStream" => {
-                            // An empty range written to a closed stream throws nothing.
-                            if r.descriptor == "([BII)V"
-                                && matches!(args.get(2), Some(Value::Int(0)))
-                                && !matches!(args.first(), Some(Value::Ref(None)))
-                            {
-                                // Only the range at the start: any other offset may be one the
-                                // array does not have, which throws first.
-                                if matches!(args.get(1), Some(Value::Int(0))) {
-                                    return Ok(Some(Value::Void));
-                                }
-                                return self.counted_unknown(r).map(Some);
-                            }
                             return Err(closed_write_error);
                         }
                         // A closed `PrintWriter` or `PrintStream` swallows the error into
@@ -37910,10 +38001,15 @@ impl<H: Host> Runtime<'_, H> {
                         let Some(array) = args.first() else {
                             return self.host.unknown_operand_call(r).map(Some);
                         };
+                        // The stream `Files.newOutputStream` opens is a channel's: it checks the
+                        // array and the range in Java code, with messages of its own.
+                        let channel = self.io_channel_streams.contains(&marker);
                         if matches!(array, Value::Ref(None)) {
                             return Err(NativeError::UncaughtException {
                                 class: "java/lang/NullPointerException".into(),
-                                message: None,
+                                message: channel.then(|| {
+                                    "Cannot read the array length because \"bs\" is null".into()
+                                }),
                                 frame: None,
                             });
                         }
@@ -37923,12 +38019,17 @@ impl<H: Host> Runtime<'_, H> {
                         if off < 0 || len < 0 || off.saturating_add(len) > values.len() as i64 {
                             return Err(NativeError::UncaughtException {
                                 class: "java/lang/IndexOutOfBoundsException".into(),
-                                message: None,
+                                message: channel.then(|| {
+                                    format!(
+                                        "Range [{off}, {off} + {len}) out of bounds for length {}",
+                                        values.len()
+                                    )
+                                }),
                                 frame: None,
                             });
                         }
-                        // An empty range written to a closed stream throws nothing.
-                        if is_closed && len == 0 {
+                        // An empty range writes nothing and does not look at the stream.
+                        if len == 0 {
                             return Ok(Some(Value::Void));
                         }
                         if is_closed {
@@ -37944,21 +38045,26 @@ impl<H: Host> Runtime<'_, H> {
                         self.io_write_binary(&marker, &bytes);
                         Value::Void
                     }
-                    ("write", "([B)V") if r.owner == "java/io/FileOutputStream" => {
+                    ("write", "([B)V") if marker_class == "java/io/FileOutputStream" => {
                         let Some(array) = args.first() else {
                             return self.host.unknown_operand_call(r).map(Some);
                         };
                         if matches!(array, Value::Ref(None)) {
                             return Err(NativeError::UncaughtException {
                                 class: "java/lang/NullPointerException".into(),
-                                message: None,
+                                message: Some(
+                                    "Cannot read the array length because \"b\" is null".into(),
+                                ),
                                 frame: None,
                             });
+                        }
+                        let values = self.array(array).map(std::borrow::Cow::into_owned)?;
+                        if values.is_empty() {
+                            return Ok(Some(Value::Void));
                         }
                         if is_closed {
                             return Err(closed_write_error);
                         }
-                        let values = self.array(array).map(std::borrow::Cow::into_owned)?;
                         let bytes = values
                             .iter()
                             .map(|value| match value {
@@ -37973,6 +38079,30 @@ impl<H: Host> Runtime<'_, H> {
                     // range. An index outside the array (each writer class has
                     // its own exception text) and an unpaired surrogate, which
                     // the model's text cannot hold, are counted.
+                    ("write", "([C)V" | "([CII)V")
+                        if matches!(args.first(), Some(Value::Ref(None))) =>
+                    {
+                        // `write(char[])` reads the array's length first; which of the two
+                        // checks a `null` array meets in the ranged one is not modelled.
+                        let variable = match marker_class {
+                            "java/io/OutputStreamWriter"
+                            | "java/io/BufferedWriter"
+                            | "java/io/FileWriter"
+                            | "java/io/StringWriter" => "cbuf",
+                            "java/io/PrintWriter" => "buf",
+                            _ => return self.counted_unknown(r).map(Some),
+                        };
+                        if r.descriptor != "([C)V" {
+                            return self.counted_unknown(r).map(Some);
+                        }
+                        return Err(NativeError::UncaughtException {
+                            class: "java/lang/NullPointerException".into(),
+                            message: Some(format!(
+                                "Cannot read the array length because \"{variable}\" is null"
+                            )),
+                            frame: None,
+                        });
+                    }
                     ("write", "([C)V" | "([CII)V") => {
                         let units = args
                             .first()

@@ -331,6 +331,75 @@ public final class Probe {
         "r5.ps.println.utf8", "r5.ps.two.utf16", "r5.ps.two.utf16be", "r5.ps.two.utf8", "r5.wr.sw.bw.concat",
         "r5.wr.sw.bw.format", "r5.wr.sw.bw.sbappend", "r5.wr.sw.sw.close", "r5.wr.baos.sink.close",
         "r5.wr.file.il.ps.under", "r5.wr.baos.ps.shared",
+        "r5.cl.fos.wint", "r5.cl.fos.wempty", "r5.cl.fos.wnullb", "r5.cl.fos.wbii0", "r5.cl.fos.wbii0off",
+        "r5.cl.fos.wbiibad", "r5.cl.fos.wbiineg", "r5.cl.fos.wbiinull", "r5.cl.fos.wb", "r5.cl.fos.flush",
+        "r5.cl.fos.close", "r5.cl.nos.wint", "r5.cl.nos.wempty", "r5.cl.nos.wnullb", "r5.cl.nos.wbii0",
+        "r5.cl.nos.wbii0off", "r5.cl.nos.wbiibad", "r5.cl.nos.wbiineg", "r5.cl.nos.wbiinull", "r5.cl.nos.wb",
+        "r5.cl.nos.flush", "r5.cl.nos.close", "r5.cl.osfos.wint", "r5.cl.osfos.wempty", "r5.cl.osfos.wnullb",
+        "r5.cl.osfos.wbii0", "r5.cl.osfos.wbii0off", "r5.cl.osfos.wbiibad", "r5.cl.osfos.wbiineg",
+        "r5.cl.osfos.wbiinull", "r5.cl.osfos.wb", "r5.cl.osfos.flush", "r5.cl.osfos.close", "r5.cl.ps.wint",
+        "r5.cl.ps.wempty", "r5.cl.ps.wnullb", "r5.cl.ps.wbii0", "r5.cl.ps.wbii0off", "r5.cl.ps.wbiibad",
+        "r5.cl.ps.wbiineg", "r5.cl.ps.wbiinull", "r5.cl.ps.wb", "r5.cl.ps.flush", "r5.cl.ps.close", "r5.cl.fw.wint",
+        "r5.cl.fw.wstr", "r5.cl.fw.wstrempty", "r5.cl.fw.wstrnull", "r5.cl.fw.wstrii", "r5.cl.fw.wstrii0",
+        "r5.cl.fw.wstriibad", "r5.cl.fw.wstriiover", "r5.cl.fw.wstriinull", "r5.cl.fw.wstriineg", "r5.cl.fw.wchars",
+        "r5.cl.fw.wcharsempty", "r5.cl.fw.wcharsnull", "r5.cl.fw.wcharsii", "r5.cl.fw.wcharsii0",
+        "r5.cl.fw.wcharsiibad", "r5.cl.fw.wcharsiinull", "r5.cl.fw.appendc", "r5.cl.fw.appendcs",
+        "r5.cl.fw.appendnull", "r5.cl.fw.appendcsii", "r5.cl.fw.appendcsiibad", "r5.cl.fw.appendnullii",
+        "r5.cl.fw.appendnulliibad", "r5.cl.fw.flush", "r5.cl.fw.close", "r5.cl.fw.newline", "r5.cl.osw.wint",
+        "r5.cl.osw.wstr", "r5.cl.osw.wstrempty", "r5.cl.osw.wstrnull", "r5.cl.osw.wstrii", "r5.cl.osw.wstrii0",
+        "r5.cl.osw.wstriibad", "r5.cl.osw.wstriiover", "r5.cl.osw.wstriinull", "r5.cl.osw.wstriineg",
+        "r5.cl.osw.wchars", "r5.cl.osw.wcharsempty", "r5.cl.osw.wcharsnull", "r5.cl.osw.wcharsii",
+        "r5.cl.osw.wcharsii0", "r5.cl.osw.wcharsiibad", "r5.cl.osw.wcharsiinull", "r5.cl.osw.appendc",
+        "r5.cl.osw.appendcs", "r5.cl.osw.appendnull", "r5.cl.osw.appendcsii", "r5.cl.osw.appendcsiibad",
+        "r5.cl.osw.appendnullii", "r5.cl.osw.appendnulliibad", "r5.cl.osw.flush", "r5.cl.osw.close",
+        "r5.cl.osw.newline", "r5.cl.bw.wint", "r5.cl.bw.wstr", "r5.cl.bw.wstrempty", "r5.cl.bw.wstrnull",
+        "r5.cl.bw.wstrii", "r5.cl.bw.wstrii0", "r5.cl.bw.wstriibad", "r5.cl.bw.wstriiover", "r5.cl.bw.wstriinull",
+        "r5.cl.bw.wstriineg", "r5.cl.bw.wchars", "r5.cl.bw.wcharsempty", "r5.cl.bw.wcharsnull", "r5.cl.bw.wcharsii",
+        "r5.cl.bw.wcharsii0", "r5.cl.bw.wcharsiibad", "r5.cl.bw.wcharsiinull", "r5.cl.bw.appendc",
+        "r5.cl.bw.appendcs", "r5.cl.bw.appendnull", "r5.cl.bw.appendcsii", "r5.cl.bw.appendcsiibad",
+        "r5.cl.bw.appendnullii", "r5.cl.bw.appendnulliibad", "r5.cl.bw.flush", "r5.cl.bw.close", "r5.cl.bw.newline",
+        "r5.cl.bwsw.wint", "r5.cl.bwsw.wstr", "r5.cl.bwsw.wstrempty", "r5.cl.bwsw.wstrnull", "r5.cl.bwsw.wstrii",
+        "r5.cl.bwsw.wstrii0", "r5.cl.bwsw.wstriibad", "r5.cl.bwsw.wstriiover", "r5.cl.bwsw.wstriinull",
+        "r5.cl.bwsw.wstriineg", "r5.cl.bwsw.wchars", "r5.cl.bwsw.wcharsempty", "r5.cl.bwsw.wcharsnull",
+        "r5.cl.bwsw.wcharsii", "r5.cl.bwsw.wcharsii0", "r5.cl.bwsw.wcharsiibad", "r5.cl.bwsw.wcharsiinull",
+        "r5.cl.bwsw.appendc", "r5.cl.bwsw.appendcs", "r5.cl.bwsw.appendnull", "r5.cl.bwsw.appendcsii",
+        "r5.cl.bwsw.appendcsiibad", "r5.cl.bwsw.appendnullii", "r5.cl.bwsw.appendnulliibad", "r5.cl.bwsw.flush",
+        "r5.cl.bwsw.close", "r5.cl.bwsw.newline", "r5.cl.pw.wint", "r5.cl.pw.wstr", "r5.cl.pw.wstrempty",
+        "r5.cl.pw.wstrnull", "r5.cl.pw.wstrii", "r5.cl.pw.wstrii0", "r5.cl.pw.wstriibad", "r5.cl.pw.wstriiover",
+        "r5.cl.pw.wstriinull", "r5.cl.pw.wstriineg", "r5.cl.pw.wchars", "r5.cl.pw.wcharsempty", "r5.cl.pw.wcharsnull",
+        "r5.cl.pw.wcharsii", "r5.cl.pw.wcharsii0", "r5.cl.pw.wcharsiibad", "r5.cl.pw.wcharsiinull",
+        "r5.cl.pw.appendc", "r5.cl.pw.appendcs", "r5.cl.pw.appendnull", "r5.cl.pw.appendcsii",
+        "r5.cl.pw.appendcsiibad", "r5.cl.pw.appendnullii", "r5.cl.pw.appendnulliibad", "r5.cl.pw.flush",
+        "r5.cl.pw.close", "r5.cl.pw.newline", "r5.cl.pwsw.wint", "r5.cl.pwsw.wstr", "r5.cl.pwsw.wstrempty",
+        "r5.cl.pwsw.wstrnull", "r5.cl.pwsw.wstrii", "r5.cl.pwsw.wstrii0", "r5.cl.pwsw.wstriibad",
+        "r5.cl.pwsw.wstriiover", "r5.cl.pwsw.wstriinull", "r5.cl.pwsw.wstriineg", "r5.cl.pwsw.wchars",
+        "r5.cl.pwsw.wcharsempty", "r5.cl.pwsw.wcharsnull", "r5.cl.pwsw.wcharsii", "r5.cl.pwsw.wcharsii0",
+        "r5.cl.pwsw.wcharsiibad", "r5.cl.pwsw.wcharsiinull", "r5.cl.pwsw.appendc", "r5.cl.pwsw.appendcs",
+        "r5.cl.pwsw.appendnull", "r5.cl.pwsw.appendcsii", "r5.cl.pwsw.appendcsiibad", "r5.cl.pwsw.appendnullii",
+        "r5.cl.pwsw.appendnulliibad", "r5.cl.pwsw.flush", "r5.cl.pwsw.close", "r5.cl.pwsw.newline", "r5.cl.sw.wint",
+        "r5.cl.sw.wstr", "r5.cl.sw.wstrempty", "r5.cl.sw.wstrnull", "r5.cl.sw.wstrii", "r5.cl.sw.wstrii0",
+        "r5.cl.sw.wstriibad", "r5.cl.sw.wstriiover", "r5.cl.sw.wstriinull", "r5.cl.sw.wstriineg", "r5.cl.sw.wchars",
+        "r5.cl.sw.wcharsempty", "r5.cl.sw.wcharsnull", "r5.cl.sw.wcharsii", "r5.cl.sw.wcharsii0",
+        "r5.cl.sw.wcharsiibad", "r5.cl.sw.wcharsiinull", "r5.cl.sw.appendc", "r5.cl.sw.appendcs",
+        "r5.cl.sw.appendnull", "r5.cl.sw.appendcsii", "r5.cl.sw.appendcsiibad", "r5.cl.sw.appendnullii",
+        "r5.cl.sw.appendnulliibad", "r5.cl.sw.flush", "r5.cl.sw.close", "r5.cl.sw.newline", "r5.path.scanner.dot",
+        "r5.path.scanner.plain", "r5.path.scanner.deep", "r5.path.scanner.dir.dot", "r5.path.fr.dot", "r5.path.fr.cs",
+        "r5.path.fis.dot", "r5.path.walk.dot", "r5.path.walk.plain", "r5.path.list.dot", "r5.path.rs.dot",
+        "r5.path.nbr.dot", "r5.path.nis.dot", "r5.ws.sb", "r5.ws.sbuf", "r5.ws.own", "r5.ws.sb.utf16",
+        "r5.ws.sb.append", "r5.ws.sb.cs", "r5.ws.null", "r5.ws.list.sb", "r5.ws.list.sbuf", "r5.ws.surrogate",
+        "r5.ws.sbempty", "r5.neg.sw", "r5.neg.sw0", "r5.neg.sw5", "r5.neg.baos", "r5.neg.baos0", "r5.neg.baos5",
+        "r5.neg.swmin", "r5.neg.baosmin", "r5.cl.fost.wint", "r5.cl.fost.wempty", "r5.cl.fost.wnullb",
+        "r5.cl.fost.wbii0off", "r5.cl.fost.wb", "r5.nul.fos.wempty", "r5.nul.fos.wnullb", "r5.nul.fos.wbiinull",
+        "r5.nul.fos.wbiibad", "r5.nul.fos.wbiineg", "r5.nul.fos.wbii0off", "r5.nul.fos.wb", "r5.nul.nos.wempty",
+        "r5.nul.nos.wnullb", "r5.nul.nos.wbiinull", "r5.nul.nos.wbiibad", "r5.nul.nos.wbiineg", "r5.nul.nos.wbii0off",
+        "r5.nul.nos.wb", "r5.nul.fw.wcharsnull", "r5.nul.fw.wcharsiinull",
+        "r5.nul.fw.wcharsempty", "r5.nul.osw.wcharsnull", "r5.nul.osw.wcharsiinull",
+        "r5.nul.osw.wcharsempty", "r5.nul.bw.wcharsnull", "r5.nul.bw.wcharsiinull",
+        "r5.nul.bw.wcharsempty", "r5.nul.bwsw.wcharsnull", "r5.nul.bwsw.wcharsiinull",
+        "r5.nul.bwsw.wcharsempty", "r5.nul.pw.wcharsnull", "r5.nul.pw.wcharsiinull",
+        "r5.nul.pw.wcharsempty", "r5.nul.pwsw.wcharsnull", "r5.nul.pwsw.wcharsiinull",
+        "r5.nul.pwsw.wcharsempty", "r5.nul.sw.wcharsnull", "r5.nul.sw.wcharsiinull",
+        "r5.nul.sw.wcharsempty",
     };
 
     static int files;
@@ -4079,6 +4148,7 @@ public final class Probe {
             case "wr": return r5writers(route.substring("r5.wr.".length()));
             case "ps": return r5print(part[2], part[3]);
             case "cl": return r5closed(part[2], part[3]);
+            case "nul": return r5open(part[2], part[3]);
             case "path": return r5path(route.substring("r5.path.".length()));
             case "ws": return r5writeString(route.substring("r5.ws.".length()));
             default: return r5size(part[2]);
@@ -4520,10 +4590,10 @@ public final class Probe {
         return open + " " + fileHex(path);
     }
 
-    static String r5closed(String target, String op) throws Exception {
-        Path path = path();
+    static Object r5sink(String target, Path path) throws Exception {
         Object sink;
         switch (target) {
+            case "fost":
             case "fos": sink = new FileOutputStream(path.toFile()); break;
             case "nos": sink = Files.newOutputStream(path); break;
             case "osfos": sink = (OutputStream) new FileOutputStream(path.toFile()); break;
@@ -4535,6 +4605,48 @@ public final class Probe {
             case "pw": sink = new PrintWriter(path.toFile()); break;
             case "pwsw": sink = new PrintWriter(new StringWriter()); break;
             default: sink = new StringWriter(); break;
+        }
+        return sink;
+    }
+
+    /** The same operands on an open writer or stream, and what its file holds after. */
+    static String r5open(String target, String op) throws Exception {
+        Path path = path();
+        Object sink = r5sink(target, path);
+        String result = "ok";
+        try {
+            if (sink instanceof OutputStream) {
+                r5bytes((OutputStream) sink, op);
+            } else {
+                r5chars((Writer) sink, op);
+            }
+        } catch (Throwable error) {
+            result = exc(error);
+        }
+        if (sink instanceof OutputStream) {
+            ((OutputStream) sink).close();
+        } else {
+            ((Writer) sink).close();
+        }
+        return result;
+    }
+
+    static String r5closed(String target, String op) throws Exception {
+        Path path = path();
+        Object sink = r5sink(target, path);
+        if (target.equals("fost")) {
+            // The call sites name `FileOutputStream` itself.
+            FileOutputStream out = (FileOutputStream) sink;
+            out.close();
+            byte[] none = null;
+            switch (op) {
+                case "wint": out.write(65); break;
+                case "wempty": out.write(new byte[0]); break;
+                case "wnullb": out.write(none); break;
+                case "wbii0off": out.write(new byte[2], 2, 0); break;
+                default: out.write(new byte[] {1}); break;
+            }
+            return "ok";
         }
         if (sink instanceof OutputStream) {
             OutputStream out = (OutputStream) sink;
