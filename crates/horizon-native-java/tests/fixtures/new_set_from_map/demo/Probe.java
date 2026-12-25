@@ -426,6 +426,89 @@ public final class Probe {
     IdentityHashMap<String, String> m = new IdentityHashMap<>(); m.put("k", "v");
     return "counted-" + Collections.synchronizedSet(m.keySet()).contains(List.of("k").get(0));
   }
+  // A `Map.Entry` of the program's own: `entrySet().contains` calls its getters.
+  static final class BadEntry implements Map.Entry<Object, Object> {
+    public Object getKey() { throw new IllegalStateException("key"); }
+    public Object getValue() { throw new IllegalStateException("value"); }
+    public Object setValue(Object value) { return value; }
+  }
+  static final class BadEquals {
+    @Override public boolean equals(Object o) { throw new IllegalStateException("equals"); }
+    @Override public int hashCode() { return 1; }
+  }
+  static String answer(java.util.function.Supplier<Object> op) {
+    try { return String.valueOf(op.get()); }
+    catch (NullPointerException | IllegalStateException e) { return e.getClass().getSimpleName(); }
+  }
+  // An absent element before the program's entry: it is never asked.
+  public static String identityViewForeignElements() {
+    Tag a = new Tag(1), b = new Tag(2); var e = identityOne(a, b).entrySet();
+    return answer(() -> e.contains(new BadEquals())) + "," + answer(() -> e.contains("x")) + "," + answer(() -> e.contains(null))
+        + "," + answer(() -> e.containsAll(List.of("x", new BadEntry())))
+        + "," + answer(() -> e.containsAll(List.of(Map.entry(new Tag(1), b), new BadEntry())))
+        + "," + answer(() -> e.containsAll(Arrays.asList((Object) null)))
+        + "," + answer(() -> e.containsAll(List.of(Map.entry(a, b)))) + "," + answer(() -> e.containsAll(List.of()));
+  }
+  public static String identityViewContainsAllNull() {
+    var m = identityOne(new Tag(1), new Tag(2));
+    return answer(() -> m.keySet().containsAll(null)) + "," + answer(() -> m.values().containsAll(null))
+        + "," + answer(() -> m.entrySet().containsAll(null))
+        + "," + answer(() -> Collections.synchronizedSet(m.keySet()).containsAll(null))
+        + "," + answer(() -> Collections.unmodifiableSet(m.entrySet()).containsAll(null));
+  }
+  static String entryAll(Collection<?> wanted) {
+    var e = identityOne(new Tag(1), new Tag(2)).entrySet();
+    return "counted-" + answer(() -> e.containsAll(wanted));
+  }
+  public static String identityViewEntryFirst() {
+    return entryAll(List.of(new BadEntry(), Map.entry(new Tag(1), new Tag(2))));
+  }
+  public static String identityViewEntryThenOther() { return entryAll(List.of(new BadEntry(), "x")); }
+  public static String identityViewEntryThenNull() { return entryAll(Arrays.asList(new BadEntry(), null)); }
+  // The salted order of a `Set.of` may put the absent element first, or not.
+  public static String identityViewEntryInSetOf() {
+    return entryAll(Set.of(new BadEntry(), Map.entry(new Tag(1), new Tag(2))));
+  }
+  public static String identityViewEntryInHashSet() {
+    return entryAll(new HashSet<>(Arrays.asList(new BadEntry(), "x")));
+  }
+  // Lookups through `unmodifiableMap`, and references to them.
+  public static String identityUnmodifiableLookups() {
+    Tag a = new Tag(1), b = new Tag(2); Map<Tag, Tag> m = Collections.unmodifiableMap(identityOne(a, b));
+    return m.get(new Tag(1)) + "," + (m.get(a) == b) + "," + m.containsKey(new Tag(1)) + "," + m.containsKey(a)
+        + "," + m.containsValue(new Tag(2)) + "," + m.containsValue(b) + "," + m.getOrDefault(new Tag(1), null);
+  }
+  static String referenceLookups(Map<Tag, Tag> m, Tag a, Tag b) {
+    java.util.function.Function<Object, Tag> get = m::get;
+    java.util.function.Predicate<Object> key = m::containsKey, value = m::containsValue,
+        inKeys = m.keySet()::contains, inValues = m.values()::contains;
+    java.util.function.Predicate<Collection<?>> allKeys = m.keySet()::containsAll;
+    return get.apply(new Tag(1)) + "," + (get.apply(a) == b) + "," + key.test(new Tag(1)) + "," + key.test(a)
+        + "," + value.test(new Tag(2)) + "," + value.test(b) + "," + inKeys.test(new Tag(1)) + "," + inKeys.test(a)
+        + "," + inValues.test(new Tag(2)) + "," + inValues.test(b) + "," + allKeys.test(List.of(new Tag(1)))
+        + "," + allKeys.test(List.of(a)) + "," + answer(() -> allKeys.test(null));
+  }
+  public static String identityReferenceLookups() {
+    Tag a = new Tag(1), b = new Tag(2); var m = identityOne(a, b);
+    return referenceLookups(m, a, b) + "|" + referenceLookups(Collections.unmodifiableMap(m), a, b)
+        + "|" + referenceLookups(Collections.synchronizedMap(m), a, b);
+  }
+  // A new string is never the stored literal; a reference loses which one it was.
+  static IdentityHashMap<String, String> literals() {
+    IdentityHashMap<String, String> m = new IdentityHashMap<>(); m.put("k", "v"); return m;
+  }
+  public static String identityUnmodifiableString() {
+    return "" + Collections.unmodifiableMap(literals()).get(new String("k"))
+        + Collections.unmodifiableMap(literals()).containsKey(new String("k"));
+  }
+  public static String identityReferenceString() {
+    java.util.function.Function<Object, String> get = literals()::get;
+    return "counted-" + get.apply(new String("k"));
+  }
+  public static String identityReferenceStringKeySet() {
+    java.util.function.Predicate<Object> in = literals().keySet()::contains;
+    return "counted-" + in.test(new String("k"));
+  }
   public static void main(String[] args) {
     System.out.println("basic=" + basic());
     System.out.println("hashMapDifferential=" + hashMapDifferential());
@@ -471,5 +554,10 @@ public final class Probe {
     System.out.println("identityViewValues=" + identityViewValues());
     System.out.println("identityViewEntries=" + identityViewEntries());
     System.out.println("identityViewEqualsAndRefused=" + identityViewEqualsAndRefused());
+    System.out.println("identityViewForeignElements=" + identityViewForeignElements());
+    System.out.println("identityViewContainsAllNull=" + identityViewContainsAllNull());
+    System.out.println("identityUnmodifiableLookups=" + identityUnmodifiableLookups());
+    System.out.println("identityReferenceLookups=" + identityReferenceLookups());
+    System.out.println("identityUnmodifiableString=" + identityUnmodifiableString());
   }
 }

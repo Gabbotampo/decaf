@@ -46,6 +46,24 @@ const MAPS: &[&str] = &[
 const IDENTITY_MAP: &str = "java/util/IdentityHashMap";
 const IDENTITY_SET: &str = "java/util/Collections$SetFromMap";
 
+/// A read-only lookup of a `Collection`, `List` or `Map`.
+fn is_lookup(r: &MethodRef) -> bool {
+    matches!(
+        (r.name.as_str(), r.descriptor.as_str()),
+        ("get", "(Ljava/lang/Object;)Ljava/lang/Object;")
+            | (
+                "getOrDefault",
+                "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+            )
+            | (
+                "containsKey" | "containsValue" | "contains",
+                "(Ljava/lang/Object;)Z"
+            )
+            | ("containsAll", "(Ljava/util/Collection;)Z")
+            | ("indexOf" | "lastIndexOf", "(Ljava/lang/Object;)I")
+    )
+}
+
 /// A `SetN`/`MapN` probe table: each bucket's element (a map's key), the
 /// value itself, so a handle keeps the origin that says which object it is
 /// (`Set.of(h, h)` throws). `unknown`: an element with an identity hash sits
@@ -2308,7 +2326,7 @@ impl<H: Host> Runtime<'_, H> {
     /// The factories: `List.of`/`Set.of`/`Map.of` (fixed and varargs),
     /// `Map.ofEntries`, and the counted `Set.copyOf`/`Map.copyOf` of jar
     /// elements.
-    fn immutable_factory(
+    pub(crate) fn immutable_factory(
         &mut self,
         r: &MethodRef,
         args: &[Value],
@@ -2329,7 +2347,12 @@ impl<H: Host> Runtime<'_, H> {
                 if elements.contains(&Value::Ref(None)) {
                     return Err(thrown("java/lang/NullPointerException", None));
                 }
-                self.host_unmodifiable("List", &elements).map(Some)
+                self.host
+                    .immutable_collection_from("java/util/List", "of", "list", elements)
+                    .ok_or_else(|| {
+                        NativeError::Metadata("immutable collection host missing".into())
+                    })
+                    .map(Some)
             }
             ("java/util/Set", "of") => {
                 let elements = if varargs {
@@ -2430,35 +2453,95 @@ impl<H: Host> Runtime<'_, H> {
         random
     }
 
-    /// A method reference to a lookup (`map::get`, `set::contains`) on a
-    /// `List.of`/`Set.of`/`Map.of` collection runs the direct call's chain,
-    /// so it compares with `equals` or is counted as that call is (#752); the
-    /// host's own `Map#get` matches keys by object identity. `Ok(None)` for
-    /// every other member and receiver.
+    /// `null` looked up in a JDK `Set.of`/`Map.of`/`copyOf` collection, or in
+    /// a view of one, is a `NullPointerException`. A laid-out `Set.of`/`Map.of`
+    /// throws it from its own probe; this is for the `copyOf` and collector
+    /// ones, which have no table, and for the map views.
+    fn null_hostile_lookup(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let null = Value::Ref(None);
+        let looks_up_null = args.first() == Some(&null);
+        let may_walk_to_null = r.name == "containsAll"
+            && args.first().is_some_and(|other| {
+                self.host_collection_kind(other).is_some()
+                    && self
+                        .collection_elements(other)
+                        .is_ok_and(|elements| elements.contains(&null))
+            });
+        if !looks_up_null && !may_walk_to_null {
+            return Ok(None);
+        }
+        let looked_up = self.root_map_of_view(receiver.clone()).0;
+        let view = expect_ref(&looked_up).and_then(|view| {
+            let source = self.host.view_copy_source(view)?;
+            Some((source, self.host.view_copy_kind(view)))
+        });
+        let (source, entry_view) = match view {
+            Some((source, kind)) => (
+                crate::jar_object::stored_value(&source),
+                kind.as_deref() == Some("entrySet"),
+            ),
+            None => (looked_up, false),
+        };
+        let (set, unmodifiable) = self.root_map_of_view(source);
+        let Some(marker) = expect_ref(&set).cloned() else {
+            return Ok(None);
+        };
+        let jdk = self.host.is_jdk_list_of(&marker);
+        let laid_out = match self.probed_kind(&set) {
+            Some((_, table)) => {
+                self.host.store_probe_table(&marker, table);
+                true
+            }
+            None => false,
+        };
+        let class = self.host_collection_class(&set);
+        let hostile = (jdk || laid_out)
+            && class
+                .as_deref()
+                .is_some_and(|class| SETS.contains(&class) || MAPS.contains(&class));
+        // Of the entry sets only `Map1`'s (a `Set.of` of its one entry) throws:
+        // `MapN`'s and an unmodifiable map's answer `false` for `null`.
+        if !hostile || (entry_view && (unmodifiable || self.collection_elements(&set)?.len() != 2))
+        {
+            return Ok(None);
+        }
+        if looks_up_null {
+            Err(thrown("java/lang/NullPointerException", None))
+        } else if set == *receiver && laid_out {
+            Ok(None)
+        } else {
+            // Whether `containsAll` reaches the `null` depends on the elements
+            // before it.
+            self.host.unknown_operand_call(r).map(Some)
+        }
+    }
+
+    /// A method reference to a lookup (`map::get`, `set::contains`) on a JDK
+    /// immutable collection or an identity collection, also through the
+    /// synchronized and unmodifiable views over them, runs the direct call's
+    /// chain, so it compares as that call does or is counted (#752); the
+    /// host's own `Map#get` matches keys by object identity or equality alone.
+    /// `Ok(None)` for every other member and receiver.
     pub(crate) fn invoke_immutable_lookup_reference(
         &mut self,
         target: &MethodRef,
         receiver: &Value,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let lookup = matches!(
-            (target.name.as_str(), target.descriptor.as_str()),
-            ("get", "(Ljava/lang/Object;)Ljava/lang/Object;")
-                | (
-                    "getOrDefault",
-                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-                )
-                | (
-                    "containsKey" | "containsValue" | "contains",
-                    "(Ljava/lang/Object;)Z"
-                )
-        );
-        let immutable = lookup
-            && expect_ref(receiver).is_some_and(|marker| {
-                let class = marker.split_once('#').map_or("", |(class, _)| class);
-                SETS.contains(&class) || MAPS.contains(&class) || self.host.is_jdk_list_of(marker)
-            });
-        if !immutable {
+        if !is_lookup(target) {
+            return Ok(None);
+        }
+        let root = self.root_map_of_view(receiver.clone()).0;
+        let immutable = expect_ref(&root).is_some_and(|marker| {
+            marker.starts_with("java/util/ImmutableCollections$")
+                || self.host.is_jdk_list_of(marker)
+        });
+        if !immutable && !self.tracks_identity_args(receiver) {
             return Ok(None);
         }
         self.call_virtual(
@@ -2518,6 +2601,27 @@ impl<H: Host> Runtime<'_, H> {
         // A counted call may have changed this collection or its root (#464): its contents are unknown.
         if let Some(root) = self.uncertain_identity_root(receiver, r) {
             return self.count_identity_call(r, &root).map(Some);
+        }
+        if is_lookup(r) {
+            // A lookup through `unmodifiable*` views is the root's own.
+            let (root, unmodifiable) = self.root_map_of_view(receiver.clone());
+            let class = self.host_collection_class(&root);
+            if unmodifiable
+                && class.as_deref().is_some_and(|class| {
+                    class == IDENTITY_MAP || SETS.contains(&class) || MAPS.contains(&class)
+                })
+            {
+                return self.invoke_immutable_collection(
+                    r,
+                    opcode,
+                    Some(&root),
+                    args,
+                    identity_args,
+                );
+            }
+            if let Some(answer) = self.null_hostile_lookup(r, receiver, args)? {
+                return Ok(Some(answer));
+            }
         }
         // Exact identity `hashCode()` / `equals(Object)` for identity collections
         // and views at every size (including empty and single-entry maps/sets,
@@ -2954,7 +3058,8 @@ impl<H: Host> Runtime<'_, H> {
             return true;
         }
         if matches!(
-            self.host_collection_class(receiver).as_deref(),
+            self.host_collection_class(&self.root_map_of_view(receiver.clone()).0)
+                .as_deref(),
             Some(IDENTITY_MAP | IDENTITY_SET)
         ) {
             return true;
@@ -3350,6 +3455,16 @@ impl<H: Host> Runtime<'_, H> {
                 None => wanted.push((arg.clone(), identity_args.get(arg_index).cloned().flatten())),
             }
         }
+        // `AbstractCollection.containsAll` iterates its argument first.
+        if (r.name.as_str(), r.descriptor.as_str(), args)
+            == (
+                "containsAll",
+                "(Ljava/util/Collection;)Z",
+                &[Value::Ref(None)],
+            )
+        {
+            return Err(thrown("java/lang/NullPointerException", None));
+        }
         let kind = self.host.view_copy_kind(view);
         let unknown = |runtime: &Self, value: &Value, among: &[Value]| {
             among
@@ -3458,8 +3573,33 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 _ => return None,
             };
+        // An `entrySet` lookup calls `getKey`/`getValue` of a `Map.Entry` it
+        // doesn't know, which may throw or answer anything. `containsAll`
+        // stops at the first absent element, so such an entry is counted
+        // where Java meets it: in a list's order, or anywhere in a collection
+        // whose order may differ from the host's (a salted `Set.of`).
+        let parts = |element: &Value| {
+            self.host
+                .map_entry_parts(element)
+                .or_else(|| self.simple_entry_parts(element))
+        };
+        let runs_code = |element: &Value| {
+            kind == "entrySet"
+                && *element != Value::Ref(None)
+                && parts(element).is_none()
+                && self.known_instance_of(element, "java/util/Map$Entry") != Some(false)
+        };
+        if let [other] = args
+            && self.host_collection_kind(other) != Some(object_methods::CollectionKind::List)
+            && wanted.iter().any(|(element, _)| runs_code(element))
+        {
+            return Some(None);
+        }
         let mut all = Some(true);
         for (element, token) in &wanted {
+            if runs_code(element) {
+                return Some(None);
+            }
             let token = token.as_ref();
             let found = match kind {
                 "keySet" => self
@@ -3468,11 +3608,7 @@ impl<H: Host> Runtime<'_, H> {
                 "values" => self
                     .identity_position(values, value_tokens, element, token)
                     .map(|position| position.is_some()),
-                _ => match self
-                    .host
-                    .map_entry_parts(element)
-                    .or_else(|| self.simple_entry_parts(element))
-                {
+                _ => match parts(element) {
                     Some((key, value)) => {
                         let mut found = Some(false);
                         for (index, (stored_key, stored_value)) in
@@ -3494,14 +3630,8 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         found
                     }
-                    // A jar `Map.Entry` answers from its own `getKey`/`getValue`.
-                    None if *element != Value::Ref(None)
-                        && self.known_instance_of(element, "java/util/Map$Entry")
-                            != Some(false) =>
-                    {
-                        None
-                    }
-                    None => return None,
+                    // `null` or not a `Map.Entry`: never contained.
+                    None => Some(false),
                 },
             };
             match found {

@@ -221,6 +221,11 @@ fn identity_map_views_look_up_by_identity() {
         "identityViewValues",
         "identityViewEntries",
         "identityViewEqualsAndRefused",
+        "identityViewForeignElements",
+        "identityViewContainsAllNull",
+        "identityUnmodifiableLookups",
+        "identityUnmodifiableString",
+        "identityReferenceLookups",
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         assert_eq!(
@@ -246,6 +251,13 @@ fn identity_map_views_look_up_by_identity() {
             "java/util/Collections#unmodifiableCollection",
         ),
         ("identityViewUnknownString", "java/util/Set#contains"),
+        ("identityViewEntryFirst", "java/util/Set#containsAll"),
+        ("identityViewEntryThenOther", "java/util/Set#containsAll"),
+        ("identityViewEntryThenNull", "java/util/Set#containsAll"),
+        ("identityViewEntryInSetOf", "java/util/Set#containsAll"),
+        ("identityViewEntryInHashSet", "java/util/Set#containsAll"),
+        ("identityReferenceString", "java/util/IdentityHashMap#get"),
+        ("identityReferenceStringKeySet", "java/util/Set#contains"),
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         let result = fixture.jar.invoke_method_with_args(

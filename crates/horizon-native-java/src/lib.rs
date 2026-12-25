@@ -10713,7 +10713,11 @@ impl Host for StdHost {
         kind: &str,
         values: Vec<Value>,
     ) -> Option<Value> {
-        Some(self.unmodifiable_from(owner, name, kind, values))
+        let made = self.unmodifiable_from(owner, name, kind, values);
+        if (owner, name) == ("java/util/List", "of") {
+            self.jdk_list_of.extend(expect_ref(&made).cloned());
+        }
+        Some(made)
     }
 
     fn empty_mutable_collection(&mut self, kind: &str) -> Option<Value> {
@@ -15799,7 +15803,15 @@ impl Host for StdHost {
             (owner, "containsAll", "(Ljava/util/Collection;)Z")
                 if is_collection_owner(owner) && !is_map_owner(owner) =>
             {
-                let source = host_collection_values(self, Self::argument(r, args, 0)?)?;
+                let source = Self::argument(r, args, 0)?;
+                if matches!(source, Value::Ref(None)) {
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/NullPointerException".into(),
+                        message: None,
+                        frame: None,
+                    });
+                }
+                let source = host_collection_values(self, source)?;
                 let values = host_collection_values(self, receiver)?;
                 Ok(Value::Int(
                     source
@@ -31543,6 +31555,14 @@ impl<H: Host> Runtime<'_, H> {
                     None,
                     &values,
                 )? {
+                    return Ok(Some(value));
+                }
+                // `List::of`, `Set::of`, `Map::of`: the direct call's factory
+                // (a varargs array is its elements, duplicates and `null`
+                // are checked, `Set.of`/`Map.of` are laid out).
+                if matches!(callback.target.name.as_str(), "of" | "ofEntries" | "copyOf")
+                    && let Some(value) = self.immutable_factory(&callback.target, &values)?
+                {
                     return Ok(Some(value));
                 }
                 // A library the interpreter models (Guava, proxies, the JDK

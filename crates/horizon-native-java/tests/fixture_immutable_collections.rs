@@ -245,6 +245,114 @@ public final class Probe {
             + thrownBy(() -> listed.test(null)) + "," + empty.apply("x");
     }
 
+    static String att(Supplier<Object> op) {
+        try { return String.valueOf(op.get()); }
+        catch (NullPointerException e) { return "NPE"; }
+        catch (IllegalArgumentException e) { return e.getMessage(); }
+    }
+
+    static String mapRefs(Map<Object, Object> m) {
+        Function<Object, Object> get = m::get;
+        Predicate<Object> key = m::containsKey, value = m::containsValue;
+        BiFunction<Object, Object, Object> or = m::getOrDefault;
+        return att(() -> get.apply(new Key(1))) + "," + att(() -> get.apply(null)) + "," + att(() -> key.test(new Key(1)))
+            + "," + att(() -> key.test(null)) + "," + att(() -> or.apply(new Key(2), "d")) + "," + att(() -> or.apply(null, "d"))
+            + "," + att(() -> value.test("a")) + "," + att(() -> value.test(null));
+    }
+
+    static String inRefs(Collection<Object> c) {
+        Predicate<Object> in = c::contains;
+        return att(() -> in.test(new Key(1))) + "," + att(() -> in.test(new Key(5))) + "," + att(() -> in.test(null));
+    }
+
+    static String indexRefs(List<Object> list) {
+        Function<Object, Integer> first = list::indexOf, last = list::lastIndexOf;
+        return att(() -> first.apply(new Key(1))) + "," + att(() -> last.apply(new Key(1))) + ","
+            + att(() -> first.apply(new Key(9))) + "," + att(() -> first.apply(null)) + "," + att(() -> last.apply(null));
+    }
+
+    static List<Object> elevenKeys() {
+        return List.of(new Key(1), new Key(2), new Key(3), new Key(4), new Key(5), new Key(6), new Key(7),
+            new Key(8), new Key(9), new Key(10), new Key(11));
+    }
+
+    /// References through the synchronized and unmodifiable views.
+    public static String referenceViews() {
+        Map<Object, Object> map = Map.of(new Key(1), "a");
+        return mapRefs(Collections.synchronizedMap(map)) + "|" + mapRefs(Collections.unmodifiableMap(map))
+            + "|" + mapRefs(Collections.unmodifiableMap(Collections.synchronizedMap(map)))
+            + "|" + inRefs(Collections.synchronizedList(List.of(new Key(1))))
+            + "|" + inRefs(Collections.unmodifiableList(List.of(new Key(1))))
+            + "|" + inRefs(Collections.unmodifiableList(elevenKeys()));
+    }
+
+    /// Direct lookups through an unmodifiable view of a `Map.of`.
+    public static String unmodifiableLookups() {
+        Map<Object, Object> m = Collections.unmodifiableMap(Map.of(new Key(1), "a"));
+        return att(() -> m.get(new Key(1))) + "," + att(() -> m.get(null)) + "," + att(() -> m.containsKey(new Key(1)))
+            + "," + att(() -> m.containsKey(null)) + "," + att(() -> m.getOrDefault(new Key(3), "d"))
+            + "," + att(() -> m.containsValue("a")) + "," + att(() -> m.containsValue(null));
+    }
+
+    /// `indexOf`/`lastIndexOf` references on immutable lists.
+    public static String referenceIndexOf() {
+        List<Object> list = List.of(new Key(1), new Key(2), new Key(1));
+        return indexRefs(list) + "|" + indexRefs(Collections.synchronizedList(list)) + "|"
+            + indexRefs(Collections.unmodifiableList(list)) + "|" + indexRefs(elevenKeys()) + "|"
+            + indexRefs(Stream.of((Object) new Key(1)).toList()) + "|" + inRefs(Stream.of((Object) new Key(1)).toList());
+    }
+
+    /// The varargs `List.of` (eleven elements or an array) rejects `null`,
+    /// also when made through a factory reference, which passes the array's
+    /// elements on.
+    public static String varargsReferences() {
+        List<Object> eleven = elevenKeys();
+        Function<Object[], List<Object>> lists = List::of;
+        Function<Object[], Set<Object>> sets = Set::of;
+        BiFunction<Object, Object, Set<Object>> pair = Set::of;
+        BiFunction<Object, Object, Map<Object, Object>> one = Map::of;
+        List<Object> list = lists.apply(new Object[] {new Key(1), new Key(2), new Key(3)});
+        Set<Object> set = sets.apply(new Object[] {new Key(1)});
+        return inRefs(eleven) + "|" + att(() -> eleven.contains(null)) + "," + att(() -> eleven.indexOf(null))
+            + "|" + inRefs(List.of(new Object[0])) + "|" + list.size() + "," + inRefs(list) + "," + att(() -> list.contains(null))
+            + "|" + set.size() + "," + inRefs(set) + "," + att(() -> set.contains(null))
+            + "|" + att(() -> pair.apply(new Key(1), new Key(1))) + "|" + inRefs(pair.apply(new Key(1), new Key(2)))
+            + "|" + mapRefs(one.apply(new Key(1), "a"));
+    }
+
+    /// `copyOf` and collector sets and maps, and the map views, reject `null`
+    /// (all but the `entrySet` of the empty map).
+    public static String nullLookups() {
+        Map<Object, Object> copy = Map.copyOf(new HashMap<>(Map.of("k", "v")));
+        Set<Object> one = Set.copyOf(new ArrayList<>(List.of("a"))), three = Set.copyOf(new ArrayList<>(List.of("a", "b", "c")));
+        Set<Object> none = Set.copyOf(new ArrayList<>());
+        Map<Object, Object> empty = Map.copyOf(new HashMap<>());
+        Set<Object> collected = Stream.of((Object) "a", "b").collect(Collectors.toUnmodifiableSet());
+        Map<Object, Object> mapped = Stream.of((Object) "a").collect(Collectors.toUnmodifiableMap(x -> x, x -> x));
+        Map<Object, Object> single = Map.of("a", 1);
+        Predicate<Object> in = three::contains;
+        Function<Object, Object> get = copy::get;
+        return att(() -> copy.containsKey(null)) + att(() -> copy.get(null)) + att(() -> copy.containsValue(null))
+            + att(() -> copy.getOrDefault(null, "d")) + att(() -> copy.get("k")) + att(() -> one.contains(null))
+            + att(() -> three.contains(null)) + att(() -> three.contains("b")) + att(() -> none.contains(null))
+            + att(() -> empty.get(null)) + att(() -> empty.containsKey(null)) + att(() -> collected.contains(null))
+            + att(() -> mapped.get(null)) + att(() -> in.test(null)) + att(() -> in.test("a")) + att(() -> get.apply(null))
+            + att(() -> get.apply("k")) + att(() -> Collections.unmodifiableMap(copy).containsKey(null))
+            + att(() -> single.keySet().contains(null)) + att(() -> single.values().contains(null))
+            + att(() -> single.entrySet().contains(null)) + att(() -> copy.keySet().contains(null))
+            + att(() -> copy.values().contains(null)) + att(() -> copy.entrySet().contains(null))
+            + att(() -> Map.of().entrySet().contains(null))
+            + att(() -> Collections.unmodifiableMap(copy).entrySet().contains(null));
+    }
+
+    /// `containsAll(null)` is a `NullPointerException`, not a failure to run.
+    public static String containsAllNull() {
+        Predicate<Collection<?>> all = Set.of(new Key(1))::containsAll;
+        return att(() -> new ArrayList<>().containsAll(null)) + att(() -> new HashSet<>().containsAll(null))
+            + att(() -> Set.of(new Key(1)).containsAll(null)) + att(() -> List.of(new Key(1)).containsAll(null))
+            + att(() -> all.test(List.of(new Key(1)))) + att(() -> all.test(null));
+    }
+
     /// The `equals`/`hashCode` calls are the direct call's.
     public static String referenceCalls() {
         Map<Object, Object> map = Map.of(new T("a"), 1, new T("b"), 2);
@@ -605,6 +713,36 @@ fn immutable_lookup_references_use_equals() {
             ),
             ("referenceNulls", "NPENPENPENPENPENPENPE,null"),
             ("referenceCalls", "2truetrue|hbeb|eded|efef"),
+        ],
+    );
+}
+
+/// The same lookups through the synchronized and unmodifiable views, by
+/// `indexOf`/`lastIndexOf`, on the varargs and factory-reference
+/// collections, and `null` in every one that rejects it.
+#[test]
+fn immutable_lookups_through_views_and_factories() {
+    assert_exact(
+        "immutable-lookups-through-views-and-fact",
+        &[
+            (
+                "referenceViews",
+                "a,NPE,true,NPE,d,NPE,true,NPE|a,NPE,true,NPE,d,NPE,true,NPE|a,NPE,true,NPE,d,NPE,true,NPE|true,false,NPE|true,false,NPE|true,true,NPE",
+            ),
+            ("unmodifiableLookups", "a,NPE,true,NPE,d,true,NPE"),
+            (
+                "referenceIndexOf",
+                "0,2,-1,NPE,NPE|0,2,-1,NPE,NPE|0,2,-1,NPE,NPE|0,0,8,NPE,NPE|0,0,-1,-1,-1|true,false,false",
+            ),
+            (
+                "varargsReferences",
+                "true,true,NPE|NPE,NPE|false,false,NPE|3,true,false,NPE,NPE|1,true,false,NPE,NPE|duplicate element: Key[id=1]|true,false,NPE|a,NPE,true,NPE,d,NPE,true,NPE",
+            ),
+            (
+                "nullLookups",
+                "NPENPENPENPEvNPENPEtrueNPENPENPENPENPENPEtrueNPEvNPENPENPENPENPENPENPEfalsefalse",
+            ),
+            ("containsAllNull", "NPENPENPENPEtrueNPE"),
         ],
     );
 }
