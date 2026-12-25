@@ -116,7 +116,6 @@ const COUNTED: &[&str] = &[
     "elemThread",
     "badNumberArrayToWriter",
     "badNumberAfterName",
-    "badNumberValueAfterName",
     "badNumberArrayToAppendable",
     "badNumberListToAppendable",
 ];
@@ -497,9 +496,7 @@ fn every_probe_row_is_java_25_text_or_counted() {
 /// the runtime does not model; covers `typed*`, `typedCount*` and `attackTyped*`), or the plain
 /// tree write.
 fn counted_call_prefix(label: &str) -> &'static str {
-    if label == "badNumberValueAfterName" {
-        "com/google/gson/stream/JsonWriter#value("
-    } else if label.starts_with("typed") || label.starts_with("attackTyped") {
+    if label.starts_with("typed") || label.starts_with("attackTyped") {
         "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
     } else {
         "com/google/gson/Gson#toJson("

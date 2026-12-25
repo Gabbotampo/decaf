@@ -362,43 +362,36 @@ impl State {
             None => self.null_value(),
         }
     }
-    pub(crate) fn number_value(&mut self, v: &Value) -> Result<Option<String>, NativeError> {
-        // Gson's primitive and Number overloads call writeDeferredName before
-        // validating the value. A rejected number therefore consumes the name
-        // and leaves the object in its dangling-name state.
+    /// The text to write and, for a number Gson rejects, the exception to raise after writing
+    /// it: Gson writes a pending name before it looks at the number.
+    pub(crate) fn number_value(
+        &mut self,
+        v: &Value,
+    ) -> Result<Option<(String, Option<NativeError>)>, NativeError> {
         // `value((Number) null)` is `nullValue()`, which may drop the name instead.
         if matches!(v, Value::Ref(None)) {
-            return self.null_value().map(Some);
+            return Ok(Some((self.null_value()?, None)));
         }
         let Some(text) = number_text(v) else {
             return Ok(None);
         };
         let non_finite = matches!(text.as_str(), "NaN" | "Infinity" | "-Infinity");
-        let rejected = if non_finite {
-            !self.is_lenient()
-        } else {
-            !valid_number(&text)
-        };
-        // Gson writes a pending name before it rejects the number; an error here would
-        // lose that name, so such a call is counted.
-        if rejected && self.deferred_name.is_some() {
-            return Ok(None);
-        }
         let mut out = self.write_deferred_name()?;
-        if !self.is_lenient() && non_finite {
-            return Err(illegal_argument(&format!(
-                "Numeric values must be finite, but was {text}"
-            )));
+        if non_finite && !self.is_lenient() {
+            let refusal =
+                illegal_argument(&format!("Numeric values must be finite, but was {text}"));
+            return Ok(Some((out, Some(refusal))));
         }
         if !non_finite && !valid_number(&text) {
-            return Err(illegal_argument(&format!(
+            let refusal = illegal_argument(&format!(
                 "String created by {} is not a valid JSON number: {text}",
                 number_class(v)
-            )));
+            ));
+            return Ok(Some((out, Some(refusal))));
         }
         out.push_str(&self.before_value()?);
         out.push_str(&text);
-        Ok(Some(out))
+        Ok(Some((out, None)))
     }
     pub(crate) fn raw_tree(&mut self, text: String) -> Result<String, NativeError> {
         self.raw(&text)

@@ -37406,7 +37406,7 @@ impl<H: Host> Runtime<'_, H> {
                 } else {
                     value.clone()
                 };
-                let Some(fragment) = self
+                let Some((fragment, refusal)) = self
                     .gson_writers
                     .get_mut(&marker)
                     .expect("writer exists")
@@ -37416,6 +37416,9 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 let target = self.gson_writers[&marker].target.clone();
                 self.gson_write_target(&target, &fragment)?;
+                if let Some(refusal) = refusal {
+                    return Err(refusal);
+                }
                 Ok(Some(writer_value()))
             }
             ("nullValue", "()Lcom/google/gson/stream/JsonWriter;") => {
