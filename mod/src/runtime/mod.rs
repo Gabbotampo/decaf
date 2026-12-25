@@ -35523,17 +35523,15 @@ impl<H: Host> Runtime<'_, H> {
         // text and its own order of flushes, so the writer's held text and the stream's own
         // prints land in an order the model's one text per sink does not keep.
         if jar_object::key_class(wrapped) == Some("java/io/PrintStream")
-            && jar_object::key_class(marker).is_some_and(|class| {
-                matches!(
-                    class,
-                    "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
-                )
-            })
+            && matches!(
+                self.io_mem.class_of(marker),
+                "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
+            )
         {
             self.host.unknown_operand_call(r)?;
             return Ok(true);
         }
-        if !io_mem_sink::chains_over_file_stream(marker, wrapped) {
+        if !io_mem_sink::chains_over_file_stream(self.io_mem.class_of(marker), wrapped) {
             return Ok(false);
         }
         let written = self
@@ -35643,7 +35641,7 @@ impl<H: Host> Runtime<'_, H> {
                 && !self.io_closed.contains(other)
                 // Closing the stream a writer wraps closes the file, whichever writer is above it.
                 && !self.io_mem.wrapped_chain(other).iter().any(|inner| self.io_closed.contains(inner))
-                && jar_object::key_class(other).is_some_and(io_mem_sink::is_file_writer)
+                && io_mem_sink::is_file_writer(self.io_mem.class_of(other))
         })
     }
 
@@ -35677,6 +35675,7 @@ impl<H: Host> Runtime<'_, H> {
             return false;
         };
         if !jar_object::key_class(wrapped).is_some_and(io_mem_sink::is_chain_link) {
+            self.io_mark_unmodelled_wrap(wrapped);
             return false;
         }
         let Some(key) = self.io_sink_key(wrapped) else {
@@ -35688,19 +35687,17 @@ impl<H: Host> Runtime<'_, H> {
         }
         self.io_writer_sinks.insert(marker.to_owned(), key.clone());
         self.io_mem.wrap(marker, wrapped);
-        if io_mem_sink::chains_over_file_stream(marker, wrapped) {
+        if io_mem_sink::chains_over_file_stream(self.io_mem.class_of(marker), wrapped) {
             self.io_mem.chain_over_stream(wrapped);
         }
         // Each chain that encodes into a `ByteArrayOutputStream` keeps its own buffer and writes
         // its own byte-order mark, so the sink's text no longer says which bytes it holds once
         // a second chain opens over it: reads of it are counted.
         if io_mem_sink::is_byte_sink(&key)
-            && jar_object::key_class(marker).is_some_and(|class| {
-                matches!(
-                    class,
-                    "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
-                )
-            })
+            && matches!(
+                self.io_mem.class_of(marker),
+                "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
+            )
             && jar_object::key_class(wrapped).is_some_and(io_mem_sink::is_byte_stream)
             && self.io_mem.open_chain(&key) > 1
         {
@@ -35741,7 +35738,7 @@ impl<H: Host> Runtime<'_, H> {
         // A `PrintStream` passes every print straight to its stream.
         if holder.is_none()
             && key.starts_with("file:")
-            && jar_object::key_class(marker) == Some("java/io/PrintStream")
+            && self.io_mem.class_of(marker) == "java/io/PrintStream"
         {
             self.io_publish_print(marker, &key, text.len());
         }
@@ -35794,8 +35791,8 @@ impl<H: Host> Runtime<'_, H> {
         // `flush` and `close` of a `StringWriter` or `ByteArrayOutputStream` do nothing: what a
         // writer above holds stays held, and reads of the sink are counted until its own flush.
         if matches!(
-            jar_object::key_class(marker),
-            Some("java/io/StringWriter" | "java/io/ByteArrayOutputStream")
+            self.io_mem.class_of(marker),
+            "java/io/StringWriter" | "java/io/ByteArrayOutputStream"
         ) {
             return true;
         }
@@ -35861,15 +35858,30 @@ impl<H: Host> Runtime<'_, H> {
     /// model that class as a link of a writer chain (`BufferedOutputStream`, `DataOutputStream`,
     /// `GZIPOutputStream`, a program's own `OutputStream` or `Writer`): what the writer puts into
     /// it is not known, and the constructor is counted.
-    fn io_unmodelled_stream_argument(r: &MethodRef, args: &[Value]) -> bool {
+    fn io_unmodelled_stream_argument(&mut self, r: &MethodRef, args: &[Value]) -> bool {
         let parameters = descriptor_arguments(&r.descriptor);
-        matches!(
+        if !matches!(
             parameters.first().map(String::as_str),
             Some("Ljava/io/OutputStream;" | "Ljava/io/Writer;")
-        ) && args
-            .first()
-            .and_then(jar_object::object_key)
-            .is_some_and(|key| !jar_object::key_class(key).is_some_and(io_mem_sink::is_chain_link))
+        ) {
+            return false;
+        }
+        let Some(key) = args.first().and_then(jar_object::object_key) else {
+            return false;
+        };
+        if jar_object::key_class(key).is_some_and(io_mem_sink::is_chain_link) {
+            return false;
+        }
+        self.io_mark_unmodelled_wrap(key);
+        true
+    }
+
+    /// A writer over a program's own writer or stream is not modelled (it may override what the
+    /// writer calls): what that one holds is not known any more.
+    fn io_mark_unmodelled_wrap(&mut self, wrapped: &str) {
+        if io_mem_sink::is_chain_link(self.io_mem.class_of(wrapped)) {
+            self.mark_counted_io_sink(wrapped);
+        }
     }
 
     /// The charset argument of a writer constructor (`OutputStreamWriter(out, cs)`,
@@ -36545,6 +36557,35 @@ impl<H: Host> Runtime<'_, H> {
     /// [`Runtime::string_readers`], which is also what `Gson.fromJson(Reader,
     /// Class)` reads; writers append into [`Runtime::io_writers`], which is
     /// what `Gson.toJson(value, Appendable)` writes.
+    /// The class whose behaviour a call on the writer or stream `marker` has: a program subclass
+    /// is the JDK class it extends. One that declares `write` or `append` keeps its own name, and
+    /// its calls are counted where they depend on the class: the JDK's writers call those on
+    /// themselves, and the model would not call the program's. A `FileOutputStream` calls none.
+    fn io_call_class(&self, marker: &str) -> String {
+        let jdk_class = self.io_mem.class_of(marker);
+        let Some(own) = jar_object::key_class(marker) else {
+            return jdk_class.to_owned();
+        };
+        if jdk_class == "java/io/FileOutputStream" {
+            return jdk_class.to_owned();
+        }
+        let mut current = own.to_owned();
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            let Some(file) = self.class(&current) else {
+                break;
+            };
+            if file
+                .methods
+                .iter()
+                .any(|method| matches!(method.name.as_str(), "write" | "append"))
+            {
+                return own.to_owned();
+            }
+            current = file.super_name.clone();
+        }
+        jdk_class.to_owned()
+    }
+
     fn invoke_io(
         &mut self,
         r: &MethodRef,
@@ -36558,6 +36599,14 @@ impl<H: Host> Runtime<'_, H> {
                 expect_ref(receiver).or_else(|| host_service::stream_marker(receiver))
             })
             .cloned();
+        if r.owner.starts_with("java/io/")
+            && let Some(marker) = &receiver_marker
+            && let Some(class) = jar_object::key_class(marker)
+            && self.class(class).is_some()
+            && let Some(jdk_class) = self.vanilla_superclass(class)
+        {
+            self.io_mem.extends(marker, &jdk_class);
+        }
         match r.owner.as_str() {
             "java/util/Scanner" => {
                 let Some(marker) = receiver_marker else {
@@ -37352,10 +37401,10 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     None => {}
                 }
-                if Self::io_unmodelled_stream_argument(r, args)
+                if self.io_unmodelled_stream_argument(r, args)
                     || (named.is_none() && self.io_charset_guard(r, args)?)
                 {
-                    if Self::io_unmodelled_stream_argument(r, args) {
+                    if self.io_unmodelled_stream_argument(r, args) {
                         self.host.unknown_operand_call(r)?;
                     }
                     return Ok(Some(Value::Void));
@@ -37451,7 +37500,7 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     None => {}
                 }
-                if Self::io_unmodelled_stream_argument(r, args) {
+                if self.io_unmodelled_stream_argument(r, args) {
                     self.host.unknown_operand_call(r)?;
                     return Ok(Some(Value::Void));
                 }
@@ -37501,7 +37550,7 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     None => {}
                 }
-                if Self::io_unmodelled_stream_argument(r, args) {
+                if self.io_unmodelled_stream_argument(r, args) {
                     self.host.unknown_operand_call(r)?;
                     return Ok(Some(Value::Void));
                 }
@@ -37563,7 +37612,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 // A stream the runtime does not model under the `PrintStream`, and a file the
                 // constructor opens (and truncates) itself, are counted.
-                if Self::io_unmodelled_stream_argument(r, args)
+                if self.io_unmodelled_stream_argument(r, args)
                     || r.descriptor.starts_with("(Ljava/lang/String;")
                     || r.descriptor.starts_with("(Ljava/io/File;")
                 {
@@ -37738,7 +37787,7 @@ impl<H: Host> Runtime<'_, H> {
                 // another reader or filter was built over (that one pulled a decoder buffer
                 // from it, so this one finds the stream at its end), is not at the start of its
                 // file: counted.
-                if jar_object::key_class(&stream) == Some("java/io/FileInputStream")
+                if self.io_mem.class_of(&stream) == "java/io/FileInputStream"
                     && (self.io_mem.input_is_wrapped(&stream)
                         || self
                             .io_stream_positions
@@ -37790,7 +37839,7 @@ impl<H: Host> Runtime<'_, H> {
                 // Java's reader pulls a decoder buffer from the stream: a raw read of the stream
                 // afterwards is not the next byte (counted by `io_read_guard`), and the reader
                 // sees the file as it was when the stream was opened.
-                if jar_object::key_class(&stream) == Some("java/io/FileInputStream") {
+                if self.io_mem.class_of(&stream) == "java/io/FileInputStream" {
                     self.io_mem.wrap_input(&stream);
                 }
                 self.io_mem.inherit_snapshot(&stream, &marker);
@@ -37863,7 +37912,8 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 // The class of the stream or writer the call is on (`System.out`, which is no
                 // object, has none), not the class the call site names.
-                let marker_class = jar_object::key_class(&marker).unwrap_or_default();
+                let marker_class = self.io_call_class(&marker);
+                let marker_class = marker_class.as_str();
                 // The array writes of a file stream check their operands first, whatever class
                 // the call site names: they are answered below.
                 let file_output_byte_array = marker_class == "java/io/FileOutputStream"

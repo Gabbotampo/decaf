@@ -54,9 +54,25 @@ pub(crate) struct IoMem {
     /// file as it is at each read; the runtime reads its snapshot, so a read after the file
     /// changed is counted.
     snapshots: BTreeMap<String, (String, Vec<u8>)>,
+    /// Writers and streams of a program's own class: marker to the JDK class it extends.
+    extends: BTreeMap<String, String>,
 }
 
 impl IoMem {
+    /// `marker` is an object of a program class that extends the JDK class `class`.
+    pub(crate) fn extends(&mut self, marker: &str, class: &str) {
+        self.extends.insert(marker.to_owned(), class.to_owned());
+    }
+
+    /// The JDK class `marker` is an object of: its own, or the one a program subclass extends
+    /// (which is what buffers, encodes and holds its file open).
+    pub(crate) fn class_of<'a>(&'a self, marker: &'a str) -> &'a str {
+        self.extends.get(marker).map_or_else(
+            || crate::runtime::jar_object::key_class(marker).unwrap_or_default(),
+            String::as_str,
+        )
+    }
+
     pub(crate) fn wrap(&mut self, marker: &str, wrapped: &str) {
         self.wraps.insert(marker.to_owned(), wrapped.to_owned());
     }
@@ -165,12 +181,11 @@ impl IoMem {
             .chain(self.wrapped_chain(marker))
             .collect::<Vec<_>>();
         chain.iter().enumerate().find_map(|(index, link)| {
-            let class = crate::runtime::jar_object::key_class(link).unwrap_or_default();
+            let class = self.class_of(link);
             let passes_on = class == "java/io/PrintWriter"
                 && chain
                     .get(index + 1)
-                    .and_then(|below| crate::runtime::jar_object::key_class(below))
-                    .is_some_and(is_writer);
+                    .is_some_and(|below| is_writer(self.class_of(below)));
             (class == "java/io/BufferedWriter" || (encodes && buffers_chars(class) && !passes_on))
                 .then(|| link.clone())
         })
@@ -269,16 +284,14 @@ pub(crate) fn is_byte_sink(sink: &str) -> bool {
     sink.starts_with("mem:") && sink.contains("java/io/ByteArrayOutputStream#")
 }
 
-/// Whether the writer or stream `marker` encodes into the file stream `wrapped` it was built over
-/// (an `OutputStreamWriter`, `PrintWriter` or `PrintStream` over a `FileOutputStream`, which is also
-/// what `Files.newOutputStream` returns).
-pub(crate) fn chains_over_file_stream(marker: &str, wrapped: &str) -> bool {
-    crate::runtime::jar_object::key_class(marker).is_some_and(|class| {
-        matches!(
-            class,
-            "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
-        )
-    }) && crate::runtime::jar_object::key_class(wrapped) == Some("java/io/FileOutputStream")
+/// Whether a writer or stream of class `class` encodes into the file stream `wrapped` it was built
+/// over (an `OutputStreamWriter`, `PrintWriter` or `PrintStream` over a `FileOutputStream`, which is
+/// also what `Files.newOutputStream` returns).
+pub(crate) fn chains_over_file_stream(class: &str, wrapped: &str) -> bool {
+    matches!(
+        class,
+        "java/io/OutputStreamWriter" | "java/io/PrintStream" | "java/io/PrintWriter"
+    ) && crate::runtime::jar_object::key_class(wrapped) == Some("java/io/FileOutputStream")
 }
 
 /// Whether `class` is a writer that holds text back until it is flushed.

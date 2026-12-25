@@ -1383,3 +1383,65 @@ fn a_dot_segment_before_the_last_names_the_same_file() {
     review.counts("lastDot", "java/io/File#exists");
     review.counts("rootDot", "java/io/File#isDirectory");
 }
+
+#[test]
+fn a_program_subclass_of_a_writer_or_stream_is_the_class_it_extends() {
+    let mut runner = Runner::new("utf16-writer-bom-subclass");
+    let keys = |routes: &[&str]| {
+        routes
+            .iter()
+            .map(|route| format!("r6.{route}|UTF-8|ascii"))
+            .collect::<Vec<_>>()
+    };
+    // A `FileOutputStream` subclass writes, checks its operands and refuses a closed stream.
+    for key in keys(&[
+        "fos.named",
+        "fos.anon",
+        "fos.os",
+        "fos.empty",
+        "fos.null",
+        "fos.closed.bytes",
+        "fos.closed.anon",
+        "fos.closed.empty",
+        "fos.closed.null",
+        "bw.named.flushed",
+        "bw.anon.closed",
+        "bw.closed.write",
+    ]) {
+        runner.assert_exact(&[key.as_str()]);
+    }
+    // A subclass holds text back, encodes and holds its file open as its JDK class does: what
+    // the model cannot show is counted, never answered with other text.
+    for key in keys(&[
+        "bw.named.held",
+        "bw.anon.held",
+        "bw.named.interleave",
+        "bw.anon.interleave",
+        "bw.append.held",
+        "bw.newline.held",
+        "bw.pw.held",
+        "bw.baos.interleave",
+        "bw.override.held",
+        "bw.override.closed",
+        "osw.anon.held",
+        "osw.anon.twice",
+        "osw.anon.rawfile",
+        "osw.anon.overps",
+        "pw.anon.held",
+        "ps.anon.file",
+        "open.fos.deleted",
+        "open.fw.deleted",
+        "open.fis.reader",
+        "sw.named.buffer",
+        "sw.override.append",
+    ]) {
+        runner.assert_counted(&[key.as_str()]);
+    }
+    // A writer built over a subclass is not modelled: the later read of the subclass is the call
+    // that is counted, not answered without the writer's text.
+    let (line, _) = runner.key_row("r6.sw.anon.under|UTF-8|ascii");
+    assert!(
+        line.starts_with("ERR unknown value from counted host call"),
+        "{line}"
+    );
+}

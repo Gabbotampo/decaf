@@ -489,6 +489,27 @@ public final class Probe {
         return result;
     }
 
+    /**
+     * Program subclasses of the writers and streams (`r6.*`): a subclass is the JDK class whose
+     * constructor it ran. Appended after the other rows so their lines stay as they were.
+     */
+    static final String[] R6_ROUTES = {
+        "r6.fos.named", "r6.fos.anon", "r6.fos.sub", "r6.fos.os", "r6.fos.range",
+        "r6.fos.int", "r6.fos.empty", "r6.fos.null", "r6.fos.nullrange", "r6.fos.badrange",
+        "r6.fos.closed.bytes", "r6.fos.closed.anon", "r6.fos.closed.empty", "r6.fos.closed.range", "r6.fos.closed.int",
+        "r6.fos.closed.null", "r6.fos.rawafter", "r6.fos.two", "r6.fos.osw", "r6.bw.named.held",
+        "r6.bw.anon.held", "r6.bw.sub.held", "r6.bw.named.interleave", "r6.bw.anon.interleave", "r6.bw.named.flushed",
+        "r6.bw.anon.closed", "r6.bw.append.held", "r6.bw.newline.held", "r6.bw.pw.held", "r6.bw.closed.write",
+        "r6.bw.closed.null", "r6.bw.baos.interleave", "r6.bw.over.anon", "r6.osw.anon.held", "r6.osw.anon.flushed",
+        "r6.osw.anon.interleave", "r6.fw.anon.held", "r6.fw.anon.closed", "r6.pw.anon.held", "r6.pw.anon.flushed",
+        "r6.ps.anon.text", "r6.ps.anon.utf16", "r6.sw.anon.tostring", "r6.sw.anon.append", "r6.sw.named.buffer",
+        "r6.sw.override.tostring", "r6.sw.override.append", "r6.sw.override.writer", "r6.baos.anon.tostring", "r6.baos.anon.bytes",
+        "r6.baos.anon.size", "r6.baos.getter.bytes", "r6.baos.anon.rawint", "r6.baos.anon.osw.held", "r6.baos.anon.osw.flushed",
+        "r6.baos.override.bytes",
+        "r6.bw.override.held", "r6.bw.override.closed", "r6.osw.anon.twice", "r6.osw.anon.rawfile", "r6.osw.anon.overps",
+        "r6.ps.anon.file", "r6.open.fos.deleted", "r6.open.fw.deleted", "r6.open.fis.reader", "r6.sw.anon.under",
+    };
+
     static String[][][] blocks;
 
     /**
@@ -517,6 +538,7 @@ public final class Probe {
             {CS_ROUTES, CS_NAMES, ascii},
             {R4_ROUTES, R4_CHARSETS, ascii},
             {R5_ROUTES, R4_CHARSETS, ascii},
+            {R6_ROUTES, R4_CHARSETS, ascii},
         };
         return blocks;
     }
@@ -3415,6 +3437,9 @@ public final class Probe {
         if (route.startsWith("r5.")) {
             return r5(route);
         }
+        if (route.startsWith("r6.")) {
+            return r6(route.substring("r6.".length()));
+        }
         if (route.startsWith("u8.mal.")) {
             String[] part = route.split("\\.");
             byte[] bytes = malformed(part[3]);
@@ -4783,6 +4808,437 @@ public final class Probe {
                 return String.valueOf(bytes.size());
             }
             default: new ByteArrayOutputStream(Integer.MIN_VALUE); return "ok";
+        }
+    }
+
+    // ---- Program subclasses of the writers and streams (`R6_ROUTES`). ----
+
+    static class Fos extends FileOutputStream {
+        Fos(File file) throws IOException { super(file); }
+    }
+
+    static class Bw extends BufferedWriter {
+        Bw(Writer out) { super(out); }
+    }
+
+    static class Sw extends StringWriter {}
+
+    static class Getter extends ByteArrayOutputStream {
+        int length() { return toByteArray().length; }
+    }
+
+    static String r6(String shape) throws Exception {
+        if (shape.startsWith("fos.")) {
+            return r6file(shape.substring("fos.".length()));
+        }
+        if (shape.startsWith("bw.")) {
+            return r6buffered(shape.substring("bw.".length()));
+        }
+        if (shape.startsWith("sw.")) {
+            return r6string(shape.substring("sw.".length()));
+        }
+        if (shape.startsWith("baos.")) {
+            return r6bytes(shape.substring("baos.".length()));
+        }
+        if (shape.startsWith("open.")) {
+            return r6open(shape.substring("open.".length()));
+        }
+        return r6chain(shape);
+    }
+
+    static String r6open(String shape) throws Exception {
+        Path path = path();
+        if (shape.equals("fos.deleted")) {
+            FileOutputStream out = new FileOutputStream(path.toFile()) {};
+            Files.delete(path);
+            out.write(65);
+            out.close();
+            return String.valueOf(Files.exists(path));
+        }
+        if (shape.equals("fw.deleted")) {
+            Writer out = new FileWriter(path.toFile()) {};
+            out.write("q");
+            Files.delete(path);
+            out.close();
+            return String.valueOf(Files.exists(path));
+        }
+        r5put(path, new byte[] {65, 66});
+        FileInputStream in = new FileInputStream(path.toFile()) {};
+        int first = new InputStreamReader(in).read();
+        return first + " " + in.read();
+    }
+
+    static String r6file(String shape) throws Exception {
+        Path path = path();
+        byte[] ab = {65, 66};
+        if (shape.equals("sub")) {
+            Fos out = new Fos(path.toFile());
+            out.write(ab);
+            out.close();
+            return fileHex(path);
+        }
+        if (shape.equals("os")) {
+            OutputStream out = new Fos(path.toFile());
+            out.write(ab);
+            out.write(ab, 1, 1);
+            out.close();
+            return fileHex(path);
+        }
+        FileOutputStream out = shape.contains("anon") ? new FileOutputStream(path.toFile()) {}
+            : new Fos(path.toFile());
+        if (shape.startsWith("closed.")) {
+            out.close();
+        }
+        String thrown = "";
+        try {
+            switch (shape) {
+                case "range": out.write(ab, 0, 2); break;
+                case "int": out.write(65); break;
+                case "empty": out.write(new byte[0]); break;
+                case "null": out.write((byte[]) null); break;
+                case "nullrange": out.write(null, 0, 0); break;
+                case "badrange": out.write(ab, 1, 2); break;
+                case "closed.empty": out.write(new byte[0]); break;
+                case "closed.range": out.write(ab, 0, 1); break;
+                case "closed.int": out.write(65); break;
+                case "closed.null": out.write((byte[]) null); break;
+                case "rawafter": {
+                    Writer writer = new OutputStreamWriter(out);
+                    writer.write("a");
+                    out.write(98);
+                    writer.close();
+                    break;
+                }
+                case "two": {
+                    Writer first = new OutputStreamWriter(out);
+                    Writer second = new OutputStreamWriter(out);
+                    first.write("1");
+                    second.write("2");
+                    second.close();
+                    first.close();
+                    break;
+                }
+                case "osw": {
+                    Writer writer = new OutputStreamWriter(out);
+                    writer.write("ab");
+                    writer.close();
+                    break;
+                }
+                default: out.write(ab); break;
+            }
+        } catch (IOException | RuntimeException error) {
+            thrown = error instanceof IndexOutOfBoundsException ? excClass(error) : exc(error);
+        }
+        out.close();
+        return thrown + "[" + fileHex(path) + "]";
+    }
+
+    static String r6buffered(String shape) throws Exception {
+        StringWriter sw = new StringWriter();
+        switch (shape) {
+            case "named.held": {
+                Writer w = new Bw(sw);
+                w.write("q");
+                return "<" + sw.toString() + ">";
+            }
+            case "anon.held": {
+                BufferedWriter w = new BufferedWriter(sw) {};
+                w.write("q");
+                return "<" + sw.toString() + ">";
+            }
+            case "sub.held": {
+                Bw w = new Bw(sw);
+                w.write("q");
+                return "<" + sw.toString() + ">";
+            }
+            case "named.interleave": {
+                Writer w = new Bw(sw);
+                w.write("1");
+                sw.write("2");
+                w.close();
+                return "<" + sw.toString() + ">";
+            }
+            case "anon.interleave": {
+                BufferedWriter w = new BufferedWriter(sw) {};
+                w.write("1");
+                sw.write("2");
+                w.close();
+                return "<" + sw.toString() + ">";
+            }
+            case "named.flushed": {
+                Writer w = new Bw(sw);
+                w.write("q");
+                w.flush();
+                return "<" + sw.toString() + ">";
+            }
+            case "anon.closed": {
+                BufferedWriter w = new BufferedWriter(sw) {};
+                w.write("q");
+                w.close();
+                return "<" + sw.toString() + ">";
+            }
+            case "append.held": {
+                Writer w = new Bw(sw);
+                w.append("ab").append('c');
+                return "<" + sw.toString() + ">";
+            }
+            case "newline.held": {
+                BufferedWriter w = new Bw(sw);
+                w.newLine();
+                return "<" + sw.toString() + ">";
+            }
+            case "pw.held": {
+                PrintWriter w = new PrintWriter(new BufferedWriter(sw) {});
+                w.print("q");
+                return "<" + sw.toString() + ">";
+            }
+            case "closed.write": {
+                Writer w = new Bw(sw);
+                w.close();
+                try {
+                    w.write("q");
+                    return "ok";
+                } catch (IOException error) {
+                    return exc(error);
+                }
+            }
+            case "override.held": {
+                Writer w = new BufferedWriter(sw) {
+                    public void write(String text, int off, int len) throws IOException {
+                        super.write(text, off, len);
+                    }
+                };
+                w.write("q");
+                return "<" + sw.toString() + ">";
+            }
+            case "override.closed": {
+                Writer w = new BufferedWriter(sw) {
+                    public void write(String text) {}
+                };
+                w.close();
+                try {
+                    w.append("q");
+                    return "ok";
+                } catch (IOException error) {
+                    return exc(error);
+                }
+            }
+            case "closed.null": {
+                Writer w = new Bw(sw);
+                w.close();
+                try {
+                    w.write((String) null);
+                    return "ok";
+                } catch (IOException | RuntimeException error) {
+                    return excClass(error);
+                }
+            }
+            case "baos.interleave": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OutputStreamWriter inner = new OutputStreamWriter(bytes);
+                BufferedWriter w = new BufferedWriter(inner) {};
+                w.write("1");
+                inner.write("2");
+                w.close();
+                return bytes.toString();
+            }
+            default: {
+                BufferedWriter w = new BufferedWriter(new Bw(sw));
+                w.write("q");
+                w.flush();
+                return "<" + sw.toString() + ">";
+            }
+        }
+    }
+
+    static String r6chain(String shape) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        switch (shape) {
+            case "osw.anon.held": {
+                Writer w = new OutputStreamWriter(bytes) {};
+                w.write("q");
+                return "<" + bytes.toString() + ">";
+            }
+            case "osw.anon.flushed": {
+                Writer w = new OutputStreamWriter(bytes) {};
+                w.write("q");
+                w.flush();
+                return "<" + bytes.toString() + ">";
+            }
+            case "osw.anon.interleave": {
+                StringWriter sw = new StringWriter();
+                BufferedWriter inner = new BufferedWriter(sw) {};
+                BufferedWriter w = new BufferedWriter(inner);
+                w.write("1");
+                inner.write("2");
+                w.close();
+                return "<" + sw.toString() + ">";
+            }
+            case "osw.anon.twice": {
+                Writer first = new OutputStreamWriter(bytes, StandardCharsets.UTF_16) {};
+                Writer second = new OutputStreamWriter(bytes, StandardCharsets.UTF_16) {};
+                first.write("1");
+                first.flush();
+                second.write("2");
+                second.flush();
+                return hex(bytes.toByteArray());
+            }
+            case "osw.anon.rawfile": {
+                Path path = path();
+                FileOutputStream out = new FileOutputStream(path.toFile());
+                Writer w = new OutputStreamWriter(out) {};
+                w.write("a");
+                out.write(98);
+                w.close();
+                return fileHex(path);
+            }
+            case "osw.anon.overps": {
+                PrintStream under = new PrintStream(bytes);
+                Writer w = new OutputStreamWriter(under) {};
+                w.write("1");
+                under.print("2");
+                w.flush();
+                return "<" + bytes.toString() + ">";
+            }
+            case "ps.anon.file": {
+                Path path = path();
+                PrintStream w = new PrintStream(new FileOutputStream(path.toFile())) {};
+                w.print("q");
+                String seen = "<" + Files.readString(path) + ">";
+                w.close();
+                return seen;
+            }
+            case "fw.anon.held": {
+                Path path = path();
+                Writer w = new FileWriter(path.toFile()) {};
+                w.write("q");
+                String seen = "<" + Files.readString(path) + ">";
+                w.close();
+                return seen;
+            }
+            case "fw.anon.closed": {
+                Path path = path();
+                Writer w = new FileWriter(path.toFile()) {};
+                w.write("q");
+                w.close();
+                return "<" + Files.readString(path) + ">";
+            }
+            case "pw.anon.held": {
+                PrintWriter w = new PrintWriter(bytes) {};
+                w.print("q");
+                return "<" + bytes.toString() + ">";
+            }
+            case "pw.anon.flushed": {
+                PrintWriter w = new PrintWriter(bytes) {};
+                w.print("q");
+                w.flush();
+                return "<" + bytes.toString() + ">";
+            }
+            case "ps.anon.text": {
+                PrintStream w = new PrintStream(bytes) {};
+                w.print("q");
+                return "<" + bytes.toString() + ">";
+            }
+            default: {
+                PrintStream w = new PrintStream(bytes, false, StandardCharsets.UTF_16) {};
+                w.print("q");
+                w.flush();
+                return hex(bytes.toByteArray());
+            }
+        }
+    }
+
+    static String r6string(String shape) throws Exception {
+        switch (shape) {
+            case "anon.tostring": {
+                StringWriter w = new StringWriter() {};
+                w.write("q");
+                return "<" + w.toString() + ">";
+            }
+            case "anon.append": {
+                StringWriter w = new Sw();
+                w.append("ab").append('c');
+                return "<" + w.toString() + ">";
+            }
+            case "named.buffer": {
+                Sw w = new Sw();
+                new PrintWriter((Writer) w).print("q");
+                return "<" + w.getBuffer().toString() + ">";
+            }
+            case "anon.under": {
+                StringWriter w = new StringWriter() {};
+                new PrintWriter(w).print("q");
+                return "<" + w.getBuffer() + ">";
+            }
+            case "override.tostring": {
+                StringWriter w = new StringWriter() {
+                    public String toString() { return "own " + super.toString(); }
+                };
+                w.write("q");
+                return w.toString();
+            }
+            case "override.append": {
+                StringWriter w = new StringWriter() {
+                    public void write(String text) { super.write(text.toUpperCase()); }
+                };
+                w.append("q");
+                return "<" + w.toString() + ">";
+            }
+            default: {
+                StringWriter w = new StringWriter() {
+                    public void write(String text) { super.write(text.toUpperCase()); }
+                };
+                new PrintWriter(w).print("q");
+                return "<" + w.toString() + ">";
+            }
+        }
+    }
+
+    static String r6bytes(String shape) throws Exception {
+        if (shape.equals("getter.bytes")) {
+            Getter out = new Getter();
+            new PrintStream(out).print("abc");
+            return String.valueOf(out.length());
+        }
+        if (shape.equals("override.bytes")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream() {
+                public synchronized void write(byte[] b, int off, int len) {
+                    super.write(b, off, len);
+                    super.write(33);
+                }
+            };
+            Writer w = new OutputStreamWriter(out);
+            w.write("q");
+            w.close();
+            return hex(out.toByteArray());
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream() {};
+        switch (shape) {
+            case "anon.rawint": {
+                out.write(65);
+                return hex(out.toByteArray());
+            }
+            case "anon.osw.held": {
+                Writer w = new OutputStreamWriter(out);
+                w.write("q");
+                return "<" + out.toString() + ">";
+            }
+            case "anon.osw.flushed": {
+                Writer w = new OutputStreamWriter(out);
+                w.write("q");
+                w.flush();
+                return "<" + out.toString() + ">";
+            }
+            default: {
+                new PrintStream(out).print("é");
+                if (shape.equals("anon.tostring")) {
+                    return "<" + out.toString() + ">";
+                }
+                if (shape.equals("anon.size")) {
+                    return String.valueOf(out.size());
+                }
+                return hex(out.toByteArray());
+            }
         }
     }
 }

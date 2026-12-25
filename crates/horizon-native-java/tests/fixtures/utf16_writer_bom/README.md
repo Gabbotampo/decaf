@@ -259,3 +259,13 @@ The rows from 4727 on, appended so every earlier line is unchanged.
 
 `String.length()` of a `null` string in an open writer is not a row: HotSpot drops the message once `Writer.write` is
 compiled, so the oracle's line would depend on the rows before it.
+
+## Program subclasses (`R6_ROUTES`)
+
+The `r6.*` rows use a program's own subclasses of the writers and streams, named and anonymous. An object is the JDK
+class it extends for what it holds back, how it encodes and whether it has its file open: a `FileOutputStream` subclass
+writes, checks and closes as one, and a `BufferedWriter`, `OutputStreamWriter` or `PrintWriter` subclass holds text as
+its class does. A subclass that declares `write` or `append` is not given its class's answers to the other calls (a
+closed writer's exception, say), as the model would not call the override; a `FileOutputStream` calls neither. A writer
+built over a subclass is not modelled, and what the subclass holds is counted from then on. Reading a
+`StringWriter` or `ByteArrayOutputStream` subclass stays counted.
