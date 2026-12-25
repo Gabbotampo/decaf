@@ -13773,7 +13773,18 @@ impl Host for StdHost {
                         _ => None,
                     })
                 };
-                self.throwable_messages.insert(marker.clone(), message);
+                // `Throwable(Throwable)` over a cause whose message was never
+                // recorded has an unknown message too, so none is recorded.
+                let unknown_text = r.descriptor == "(Ljava/lang/Throwable;)V"
+                    && cause
+                        .as_ref()
+                        .and_then(jar_object::instance_key)
+                        .is_some_and(|cause| !self.throwable_messages.contains_key(cause));
+                if unknown_text {
+                    self.throwable_messages.remove(&marker);
+                } else {
+                    self.throwable_messages.insert(marker.clone(), message);
+                }
                 self.throwable_causes.insert(marker.clone(), cause);
                 return Ok(Value::Void);
             }

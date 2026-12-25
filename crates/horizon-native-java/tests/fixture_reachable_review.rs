@@ -527,7 +527,8 @@ type Row = (
 /// The review of #760: superinterfaces (also of lambdas and proxies), the order of
 /// `new` and a null argument, field resolution past an omitted superinterface,
 /// statics of omitted classes read back, the cause chain of a failed lambda class and
-/// the enums a reflective annotation read initializes.
+/// the enums a reflective annotation read initializes (counted when their order between
+/// two defaults can be seen) and a second proxy over interfaces that failed to initialize.
 const SUPERTYPE_ROWS: &[Row] = &[
     // Java runs the initializer; what it stores or throws is only counted here.
     (
@@ -707,6 +708,68 @@ const SUPERTYPE_ROWS: &[Row] = &[
     ("annotationEagerMethod", None, &[]),
     ("annotationEagerThrows", None, &[]),
     ("annotationNotRead", None, &[]),
+    // The order between two defaults of one interface is not fixed, so it is
+    // counted when two initializers can be seen.
+    (
+        "annotationOrderPair",
+        None,
+        &[("demo/Probe$OrdPair#<defaults>()V", 1)],
+    ),
+    (
+        "annotationOrderNested",
+        None,
+        &[("demo/Probe$OrdNesting#<defaults>()V", 1)],
+    ),
+    (
+        "annotationOrderInterfaces",
+        None,
+        &[("demo/Probe$OrdInherited2#<defaults>()V", 1)],
+    ),
+    ("annotationOrderInert", None, &[]),
+    ("annotationOrderOneLoud", None, &[]),
+    ("annotationOrderSettled", None, &[]),
+    // `$ProxyN` in the message of a second proxy's failure cannot be known.
+    ("proxyAgain", None, &[]),
+    (
+        "proxyAgainMessage",
+        Some(REFUSED),
+        &[("java/lang/Error#getMessage()Ljava/lang/String;", 1)],
+    ),
+    (
+        "proxyAgainText",
+        Some(REFUSED),
+        &[("java/lang/Error#toString()Ljava/lang/String;", 1)],
+    ),
+    (
+        "proxyAgainWrapped",
+        Some(REFUSED),
+        &[(
+            "java/lang/RuntimeException#getMessage()Ljava/lang/String;",
+            1,
+        )],
+    ),
+    (
+        "proxyAgainConcat",
+        Some(REFUSED),
+        &[
+            (
+                "java/lang/NoClassDefFoundError#toString()Ljava/lang/String;",
+                1,
+            ),
+            ("java/lang/Object#toString()Ljava/lang/String;", 1),
+        ],
+    ),
+    (
+        "proxyAgainValueOf",
+        Some(REFUSED),
+        &[
+            (
+                "java/lang/NoClassDefFoundError#toString()Ljava/lang/String;",
+                1,
+            ),
+            ("java/lang/Object#toString()Ljava/lang/String;", 1),
+        ],
+    ),
 ];
 
 /// The rows `Generated.java` also runs through generated accessors and invokers,

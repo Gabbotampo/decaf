@@ -802,4 +802,177 @@ public class Probe {
         MixedHolder.class.getSimpleName();
         return "<" + log + ">";
     }
+
+    // #760: HotSpot's order between two defaults of one annotation interface
+    // is not fixed by the class file.
+    enum OrdLeft { A; static { note("l"); } }
+    enum OrdRight { A; static { note("r"); } }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OrdPair {
+        OrdLeft x() default OrdLeft.A;
+        OrdRight y() default OrdRight.A;
+    }
+    @OrdPair static class OrdPairHolder {}
+
+    enum OrdDeep { A; static { note("d"); } }
+    enum OrdListed { A; static { note("s"); } }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OrdCarrier {
+        OrdDeep value() default OrdDeep.A;
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OrdNesting {
+        OrdCarrier x() default @OrdCarrier;
+        OrdListed[] y() default {OrdListed.A};
+    }
+    @OrdNesting static class OrdNestingHolder {}
+
+    interface OrdNoisy1 { int N = note("i"); default void a() {} }
+    interface OrdNoisy2 { int N = note("j"); default void b() {} }
+    enum OrdThrough1 implements OrdNoisy1 { A }
+    enum OrdThrough2 implements OrdNoisy2 { A }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OrdInherited2 {
+        OrdThrough1 x() default OrdThrough1.A;
+        OrdThrough2 y() default OrdThrough2.A;
+    }
+    @OrdInherited2 static class OrdInheritedHolder {}
+
+    // Initializers that only build their own constants: no order shows.
+    enum OrdPlain1 {
+        FIRST("a", 1L, new String[] {"q"}),
+        SECOND("b", 2L, new String[0]) {
+            int extra() { return 1; }
+        };
+        final String id;
+        final String lower;
+        final long weight;
+        final String[] tags;
+        OrdPlain1(String id, long weight, String[] tags) {
+            this.id = "p:" + id;
+            this.lower = name().toLowerCase(java.util.Locale.ROOT);
+            this.weight = weight * 10 + ordinal();
+            this.tags = tags;
+        }
+    }
+    enum OrdPlain2 {
+        ON(Boolean.TRUE, String.class, java.util.concurrent.TimeUnit.SECONDS),
+        OFF(false, null, null);
+        final Boolean flag;
+        final Class<?> type;
+        final java.util.concurrent.TimeUnit unit;
+        OrdPlain2(Boolean flag, Class<?> type, java.util.concurrent.TimeUnit unit) {
+            this.flag = flag;
+            this.type = type;
+            this.unit = unit;
+        }
+    }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OrdPlain {
+        OrdPlain1 x() default OrdPlain1.SECOND;
+        OrdPlain2 y() default OrdPlain2.ON;
+    }
+    @OrdPlain static class OrdPlainHolder {}
+
+    enum OrdLoud { A; static { note("u"); } }
+    enum OrdQuiet { A, B }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OrdOneLoud {
+        OrdQuiet x() default OrdQuiet.B;
+        OrdLoud y() default OrdLoud.A;
+    }
+    @OrdOneLoud static class OrdOneLoudHolder {}
+
+    enum OrdBefore { A; static { note("v"); } }
+    enum OrdAfter { A; static { note("w"); } }
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    @interface OrdSettled {
+        OrdBefore x() default OrdBefore.A;
+        OrdAfter y() default OrdAfter.A;
+    }
+    @OrdSettled static class OrdSettledHolder {}
+
+    public static String annotationOrderPair() {
+        OrdPairHolder.class.getAnnotations();
+        return log;
+    }
+
+    public static String annotationOrderNested() {
+        OrdNestingHolder.class.getAnnotations();
+        return log;
+    }
+
+    public static String annotationOrderInterfaces() {
+        OrdInheritedHolder.class.getAnnotations();
+        return log;
+    }
+
+    public static String annotationOrderInert() {
+        OrdPlain plain = OrdPlainHolder.class.getAnnotation(OrdPlain.class);
+        OrdPlain1 x = plain.x();
+        return x.id + x.lower + x.weight + plain.y().flag + plain.y().unit;
+    }
+
+    public static String annotationOrderOneLoud() {
+        OrdOneLoudHolder.class.getAnnotations();
+        return log;
+    }
+
+    public static String annotationOrderSettled() {
+        Object first = OrdAfter.A;
+        OrdSettledHolder.class.getAnnotations();
+        return log;
+    }
+
+    // #760: a second proxy over the same interfaces fails on the proxy class
+    // Java made the first time, `$ProxyN`, whose number cannot be known.
+    static Object broken() { throw new IllegalStateException("broken"); }
+    interface Broken1 { Object X = broken(); default void d() {} }
+    interface Broken2 { Object X = broken(); default void d() {} }
+    interface Broken3 { Object X = broken(); default void d() {} }
+    interface Broken4 { Object X = broken(); default void d() {} }
+    interface Broken5 { Object X = broken(); default void d() {} }
+    interface Broken6 { Object X = broken(); default void d() {} }
+    interface OrdSound {}
+
+    static Error proxyFailure(Class<?>... interfaces) {
+        try {
+            java.lang.reflect.Proxy.newProxyInstance(Probe.class.getClassLoader(), interfaces, (proxy, method, args) -> null);
+            return null;
+        } catch (Error e) {
+            return e;
+        }
+    }
+
+    public static String proxyAgain() {
+        String seen = proxyFailure(Broken1.class).getClass().getName();
+        seen += " " + proxyFailure(Broken1.class).getClass().getName();
+        seen += " " + proxyFailure(OrdSound.class, Broken1.class).getMessage();
+        return seen + " " + proxyFailure(Broken1.class, OrdSound.class).getMessage();
+    }
+
+    public static String proxyAgainMessage() {
+        proxyFailure(Broken2.class);
+        return "" + proxyFailure(Broken2.class).getMessage();
+    }
+
+    public static String proxyAgainText() {
+        proxyFailure(Broken3.class);
+        return "" + proxyFailure(Broken3.class).toString();
+    }
+
+    public static String proxyAgainWrapped() {
+        proxyFailure(Broken4.class);
+        return "" + new RuntimeException(proxyFailure(Broken4.class)).getMessage();
+    }
+
+    public static String proxyAgainConcat() {
+        proxyFailure(Broken5.class);
+        return "" + proxyFailure(Broken5.class);
+    }
+
+    public static String proxyAgainValueOf() {
+        proxyFailure(Broken6.class);
+        return "" + String.valueOf((Object) proxyFailure(Broken6.class));
+    }
 }

@@ -29,6 +29,10 @@ use super::*;
 
 /// The class of every proxy object; markers are `jdk/proxy/$Proxy#<n>`.
 const PROXY_CLASS: &str = "jdk/proxy/$Proxy";
+
+/// The prefix, in the initialized-class records, of the interface lists whose proxy
+/// class failed to initialize.
+const FAILED_PROXY_PREFIX: &str = "\u{0}failed-proxy\u{0}";
 /// Interfaces one proxy may implement; `newProxyInstance` itself refuses
 /// more than 65535, a real config section names one.
 const MAX_PROXY_INTERFACES: usize = 64;
@@ -165,14 +169,32 @@ impl<H: Host> Runtime<'_, H> {
             names.push(crate::runtime::host_class::class_value(&name));
             implemented.push(name);
         }
-        // The proxy's class is initialized like any class implementing these.
-        self.initialize_superinterfaces(implemented)?;
+        self.initialize_proxy_class(implemented)?;
         let proxy = self.new_object(PROXY_CLASS);
         let marker = expect_ref(&proxy).cloned().unwrap_or_default();
         let list = self.new_array_value("[Ljava/lang/Class;", names);
         self.fields.insert(proxy_field(&marker, "interfaces"), list);
         self.fields.insert(proxy_field(&marker, "h"), handler);
         Ok(proxy)
+    }
+
+    /// The initialization of the class Java makes for a proxy of `interfaces`: like
+    /// any class implementing them. Java keeps one class per interface list (and
+    /// loader, which is not told apart here). When its initialization threw, a later
+    /// proxy of the same list throws `NoClassDefFoundError: Could not initialize
+    /// class <package>.$ProxyN`, where `N` counts every proxy class the JVM has made,
+    /// so the error is built without a message record: reading it is counted.
+    fn initialize_proxy_class(&mut self, interfaces: Vec<String>) -> Result<(), NativeError> {
+        let record = format!("{FAILED_PROXY_PREFIX}{}", interfaces.join(","));
+        if self.initialized_classes.contains(&record) {
+            let error = self.new_object("java/lang/NoClassDefFoundError");
+            return Err(self.throw_filed(&error, None, None));
+        }
+        let outcome = self.initialize_superinterfaces(interfaces);
+        if matches!(outcome, Err(NativeError::UncaughtException { .. })) {
+            std::sync::Arc::make_mut(&mut self.initialized_classes).insert(record);
+        }
+        outcome
     }
 
     /// The interfaces a proxy implements, in the order it was built with.
