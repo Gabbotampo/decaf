@@ -31,7 +31,10 @@
 //! host's answer, which is already Java's for strings and boxes.
 
 use super::*;
-use object_methods::{CollectionKind, Equality};
+use object_methods::{CollectionKind, Equality, identical};
+
+/// How deep [`Runtime::silent_equality`] reads nested collections.
+const MAX_SILENT_DEPTH: usize = 16;
 
 /// How one JDK list class runs its equality members (the table above).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -380,6 +383,257 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// Whether the host's marker comparison is `value.equals`: a string, a
+    /// box, a number, or an object that keeps `Object.equals`. Any other value
+    /// (a list, a set, a `UUID`, a map entry, a record) may equal another
+    /// with a marker of its own.
+    pub(crate) fn marker_exact(&self, value: &Value) -> bool {
+        matches!(
+            self.equality_of(value),
+            Equality::Platform | Equality::Identity | Equality::Jar { equals: None, .. }
+        )
+    }
+
+    /// Whether comparing `value` runs nothing a jar can see, so a hash
+    /// lookup and a scan of every element answer alike.
+    fn silent_equality(&self, value: &Value, depth: usize) -> bool {
+        if depth >= MAX_SILENT_DEPTH {
+            return false;
+        }
+        if self.host_collection_kind(value).is_some() {
+            return self.collection_elements(value).is_ok_and(|elements| {
+                elements
+                    .iter()
+                    .all(|element| self.silent_equality(element, depth + 1))
+            });
+        }
+        !self.runs_jar_equals(value) || self.pure_equality(value)
+    }
+
+    /// Whether `value` is a map or set that orders by `compareTo` or a
+    /// comparator (a view's map is the one it reads).
+    pub(crate) fn sorted_lookup(&self, value: &Value) -> bool {
+        let mut root = self.root_map_of_view(value.clone()).0;
+        if let Some(source) = expect_ref(&root).and_then(|view| self.host.view_copy_source(view)) {
+            root = self
+                .root_map_of_view(crate::jar_object::stored_value(&source))
+                .0;
+        }
+        matches!(
+            self.host_collection_class(&root).as_deref(),
+            Some(
+                "java/util/TreeSet"
+                    | "java/util/TreeMap"
+                    | "java/util/concurrent/ConcurrentSkipListSet"
+                    | "java/util/concurrent/ConcurrentSkipListMap"
+            )
+        )
+    }
+
+    /// A host map's rows as sorted markers, when marker comparison of its
+    /// keys and values is `equals` (no identity or sorted map).
+    pub(crate) fn exact_map_rows(&self, map: &Value) -> Option<Vec<(String, String)>> {
+        if self.host_collection_kind(map) != Some(CollectionKind::Map) || self.sorted_lookup(map) {
+            return None;
+        }
+        let root = self.root_map_of_view(map.clone()).0;
+        if self
+            .host_collection_class(&root)
+            .is_some_and(|class| class == "java/util/IdentityHashMap")
+        {
+            return None;
+        }
+        let entries = self.collection_elements(map).ok()?;
+        if !entries
+            .iter()
+            .all(|value| *value == Value::Ref(None) || self.marker_exact(value))
+        {
+            return None;
+        }
+        let mut rows = entries
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|row| (crate::value_marker(&row[0]), crate::value_marker(&row[1])))
+            .collect::<Vec<_>>();
+        rows.sort();
+        Some(rows)
+    }
+
+    /// `needle.equals(element)` as a search runs it.
+    fn needle_equals(&mut self, needle: &Value, element: &Value) -> Result<bool, NativeError> {
+        if self.runs_jar_equals(needle) {
+            self.java_equals(needle, element)
+        } else {
+            self.objects_equals(needle, element)
+        }
+    }
+
+    /// `contains`, `indexOf`, `lastIndexOf` and `containsAll` on a host
+    /// collection no model above answers (a map's views, `nCopies`, the
+    /// immutable collections without a table): the host compares by marker,
+    /// so a needle that is not [`Self::marker_exact`] is compared with its
+    /// `equals` here, or counted where the order or the calls Java makes are
+    /// not known.
+    pub(crate) fn invoke_content_search(
+        &mut self,
+        r: &MethodRef,
+        opcode: u8,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let (true, true, Some(receiver), [needle]) = (
+            matches!(opcode, 0xb6 | 0xb9),
+            r.owner.starts_with("java/util/"),
+            receiver,
+            args,
+        ) else {
+            return Ok(None);
+        };
+        let all = match (r.name.as_str(), r.descriptor.as_str()) {
+            ("containsAll", "(Ljava/util/Collection;)Z") => true,
+            ("contains", "(Ljava/lang/Object;)Z")
+            | ("indexOf" | "lastIndexOf", "(Ljava/lang/Object;)I") => false,
+            _ => return Ok(None),
+        };
+        let looked_up = self.root_map_of_view(receiver.clone()).0;
+        let source = expect_ref(&looked_up).and_then(|view| self.host.view_copy_source(view));
+        let view = source
+            .as_ref()
+            .and(expect_ref(&looked_up))
+            .and_then(|view| self.host.view_copy_kind(view));
+        // A sorted map's `keySet().contains` is the map's `containsKey`: its
+        // order (and its `NullPointerException`) decides, not `equals`.
+        let sorted_keys = view.as_deref() == Some("keySet") && self.sorted_lookup(receiver);
+        if let Some(source) = &source
+            && sorted_keys
+            && r.name == "contains"
+        {
+            return self
+                .call_virtual(
+                    crate::jdk_call::Site::Interface,
+                    "java/util/Map",
+                    "containsKey",
+                    "(Ljava/lang/Object;)Z",
+                    &crate::jar_object::stored_value(source),
+                    args,
+                )
+                .map(Some);
+        }
+        // An argument that needs no `equals` leaves the host's answer as it is.
+        if !all && (*needle == Value::Ref(None) || self.marker_exact(needle)) {
+            return Ok(None);
+        }
+        let kind = self.host_collection_kind(receiver);
+        // `nCopies`: a large one is kept as its size and element, a small one
+        // as its elements, and neither is in the host's kinds of list.
+        let copies = self.host_collection_class(&looked_up).as_deref()
+            == Some("java/util/Collections$CopiesList");
+        if view.is_none()
+            && !copies
+            && !matches!(kind, Some(CollectionKind::List | CollectionKind::Set))
+        {
+            return Ok(None);
+        }
+        if all {
+            return self.content_contains_all(r, receiver, needle, sorted_keys);
+        }
+        let name = r.name.as_str();
+        // `CopiesList` asks `needle.equals` of its one element, once.
+        if copies {
+            let (count, value) = match self.host.repeated_collection(receiver) {
+                Some(repeated) => repeated,
+                None => {
+                    let elements = self.collection_elements(receiver)?;
+                    let first = elements.first().cloned().unwrap_or(Value::Ref(None));
+                    (elements.len(), first)
+                }
+            };
+            let equal = count != 0 && self.needle_equals(needle, &value)?;
+            return Ok(Some(Value::Int(match (name, equal) {
+                ("contains", equal) => i32::from(equal),
+                (_, false) => -1,
+                ("indexOf", true) => 0,
+                _ => i32::try_from(count - 1).unwrap_or(i32::MAX),
+            })));
+        }
+        let elements = self.collection_elements(receiver)?;
+        let hashed = match view.as_deref() {
+            Some(view) => view != "values",
+            None => kind == Some(CollectionKind::Set),
+        };
+        let unsettled = (view.as_deref() != Some("values") && self.sorted_lookup(receiver))
+            || (hashed
+                && !(self.silent_equality(needle, 0)
+                    && elements
+                        .iter()
+                        .all(|element| self.silent_equality(element, 0))));
+        if unsettled {
+            return if name == "contains"
+                && elements.iter().any(|element| identical(element, needle))
+            {
+                Ok(Some(Value::Int(1)))
+            } else {
+                self.host.unknown_operand_call(r).map(Some)
+            };
+        }
+        let mut order = (0..elements.len()).collect::<Vec<_>>();
+        if name == "lastIndexOf" {
+            order.reverse();
+        }
+        let mut found = -1;
+        for index in order {
+            if self.needle_equals(needle, &elements[index])? {
+                found = i32::try_from(index).unwrap_or(i32::MAX);
+                break;
+            }
+        }
+        Ok(Some(Value::Int(if name == "contains" {
+            i32::from(found >= 0)
+        } else {
+            found
+        })))
+    }
+
+    /// `AbstractCollection.containsAll`: one `contains` after another until
+    /// one is `false`, each answered or counted as that call is on its own.
+    fn content_contains_all(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        wanted: &Value,
+        sorted_keys: bool,
+    ) -> Result<Option<Value>, NativeError> {
+        let Some(kind) = self.host_collection_kind(wanted) else {
+            return Ok(None);
+        };
+        let wanted = self.collection_elements(wanted)?;
+        // A comparator may find strings the host's markers tell apart.
+        if !sorted_keys && wanted.iter().all(|value| self.marker_exact(value)) {
+            return Ok(None);
+        }
+        if wanted.len() > 1
+            && kind != CollectionKind::List
+            && !wanted.iter().all(|value| self.silent_equality(value, 0))
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        for element in wanted {
+            let found = self.call_virtual(
+                crate::jdk_call::Site::Interface,
+                "java/util/Collection",
+                "contains",
+                "(Ljava/lang/Object;)Z",
+                receiver,
+                &[element],
+            )?;
+            if found != Value::Int(1) {
+                return Ok(Some(Value::Int(0)));
+            }
+        }
+        Ok(Some(Value::Int(1)))
+    }
+
     /// `AbstractCollection`'s search for `needle` in `elements` (`o == null ?
     /// e == null : o.equals(e)`, in order), for a list whose rules are
     /// `AbstractList`'s (`array_views.rs`).
@@ -453,13 +707,14 @@ impl<H: Host> Runtime<'_, H> {
             descriptor: "(Ljava/lang/Object;)Z".into(),
         };
         let mut throw_after_this = false;
-        if let Some(this_marker) = expect_ref(this).cloned()
+        // A reversed view of a `subList` reads that list, checks included.
+        if let Some(this_marker) = self.read_source_marker(this)
             && self.host.sub_list_link(&this_marker).is_some()
         {
             let point = self.sub_list_check_point(
                 &equals_ref,
                 &this_marker,
-                this,
+                &crate::jar_object::stored_value(&this_marker),
                 std::slice::from_ref(other),
             )?;
             match self.sync_sub_list(&equals_ref, &this_marker, point)? {
@@ -468,7 +723,7 @@ impl<H: Host> Runtime<'_, H> {
                 crate::mod_count::SubSync::ThrowAfter => throw_after_this = true,
             }
         }
-        if let Some(other_marker) = expect_ref(other).cloned()
+        if let Some(other_marker) = self.read_source_marker(other)
             && self.host.sub_list_link(&other_marker).is_some()
             && self.known_instance_of(other, "java/util/List") != Some(false)
         {

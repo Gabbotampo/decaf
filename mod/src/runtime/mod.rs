@@ -3324,6 +3324,11 @@ pub trait Host {
         None
     }
 
+    /// Whether `marker` is a reversed view whose list takes writes.
+    fn reversed_view_modifiable(&self, _marker: &str) -> bool {
+        false
+    }
+
     /// The collection a `List.reversed()` view reads, by the view's marker.
     fn reversed_view_source(&self, _marker: &str) -> Option<String> {
         None
@@ -10242,6 +10247,12 @@ impl Host for StdHost {
 
     fn unmodifiable_view_source(&self, marker: &str) -> Option<String> {
         self.unmodifiable_collections.get(marker).cloned().flatten()
+    }
+
+    fn reversed_view_modifiable(&self, marker: &str) -> bool {
+        self.reversed_views
+            .get(marker)
+            .is_some_and(|(_, modifiable)| *modifiable)
     }
 
     fn reversed_view_source(&self, marker: &str) -> Option<String> {
@@ -31672,9 +31683,7 @@ impl<H: Host> Runtime<'_, H> {
             }
             // `map::get` on a `Map.of`, `set::contains` on a `Set.of`: the
             // direct call's lookup (`immutable_collections.rs`).
-            if let Some(value) =
-                self.invoke_immutable_lookup_reference(&callback.target, &receiver, &rest)?
-            {
+            if let Some(value) = self.invoke_lookup_reference(&callback.target, &receiver, &rest)? {
                 return Ok(Some(value));
             }
             jdk_model::unbox_for_descriptor(&callback.target.descriptor, &mut rest);
@@ -34520,6 +34529,11 @@ impl<H: Host> Runtime<'_, H> {
         parameters: &[Value],
     ) -> Option<String> {
         if parameters.is_empty() {
+            // A constructor of a class the runtime does not hold is still
+            // named by its (empty) parameter list, as one with parameters is.
+            if self.class(class).is_none() && name == "<init>" {
+                return Some("()".to_owned());
+            }
             return self.class(class).and_then(|file| {
                 file.methods
                     .iter()

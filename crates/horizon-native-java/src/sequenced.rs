@@ -126,6 +126,18 @@ impl StdHost {
             return self.unknown_host_call(r);
         };
         let modifiable = !self.unmodifiable_collections.contains_key(&made);
+        if modifiable {
+            // The sub-list is its list's own, linked as `list.subList` links
+            // one (`mod_count.rs`): a `set` shows through, and a structural
+            // change is seen.
+            let link = crate::mod_count::SubListLink::new(
+                &marker,
+                (size - to) as usize,
+                (to - from) as usize,
+                Host::mod_stamp(self, &marker),
+            );
+            Host::store_sub_list_link(self, &made, Some(link));
+        }
         Ok(self.reversed_view_of(SUB_VIEW, &made, modifiable))
     }
 
@@ -250,6 +262,7 @@ impl StdHost {
             "java/util/ArrayList"
             | "java/util/ImmutableCollections$ListN"
             | "java/util/ImmutableCollections$List12"
+            | "java/util/ImmutableCollections$SubList"
             | "java/util/Collections$EmptyList"
             | "java/util/Collections$SingletonList"
             | "com/google/common/collect/RegularImmutableList"

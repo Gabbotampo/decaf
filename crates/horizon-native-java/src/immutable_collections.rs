@@ -2602,13 +2602,14 @@ impl<H: Host> Runtime<'_, H> {
 
     /// A method reference to a lookup (`map::get`, `set::contains`) on a JDK
     /// immutable collection or an identity collection, also through the
-    /// synchronized and unmodifiable views over them and through an immutable
-    /// map's `keySet`/`values`/`entrySet`, runs the direct call's chain, so it
+    /// synchronized and unmodifiable views over them and through a map's
+    /// `keySet`/`values`/`entrySet`, runs the direct call's chain, so it
     /// compares as that call does or is counted (#752); the host's own
-    /// `Map#get` matches keys by object identity or equality alone. So does a
-    /// search of any list (a reversed view or a sub-list too): the host's
-    /// compared by identity. `Ok(None)` for every other member and receiver.
-    pub(crate) fn invoke_immutable_lookup_reference(
+    /// lookups match by marker alone. So does one on any other JDK collection
+    /// that asks for `null` or a value that is not
+    /// [`Self::marker_exact`], or whose order is a comparator's. `Ok(None)`
+    /// for every other member and receiver.
+    pub(crate) fn invoke_lookup_reference(
         &mut self,
         target: &MethodRef,
         receiver: &Value,
@@ -2627,14 +2628,23 @@ impl<H: Host> Runtime<'_, H> {
             marker.starts_with("java/util/ImmutableCollections$")
                 || self.host.is_jdk_list_of(marker)
         });
-        // A jar class's own list is left to its own body below.
-        let list_search = target.owner.starts_with("java/util/")
-            && matches!(
-                target.name.as_str(),
-                "contains" | "containsAll" | "indexOf" | "lastIndexOf"
-            )
-            && self.host_collection_kind(receiver) == Some(object_methods::CollectionKind::List);
-        if !immutable && !list_search && !self.tracks_identity_args(receiver) {
+        let exact = |runtime: &Self, value: &Value| {
+            *value != Value::Ref(None) && runtime.marker_exact(value)
+        };
+        let needs_equals = match (target.name.as_str(), args) {
+            ("containsAll", [wanted]) => {
+                self.host_collection_kind(wanted).is_none()
+                    || !self
+                        .collection_elements(wanted)
+                        .is_ok_and(|wanted| wanted.iter().all(|value| exact(self, value)))
+            }
+            (_, [needle, ..]) => !exact(self, needle),
+            _ => false,
+        };
+        // A jar class's own collection is left to its own body below.
+        let by_equals = target.owner.starts_with("java/util/")
+            && (needs_equals || self.sorted_lookup(receiver));
+        if !immutable && !by_equals && !self.tracks_identity_args(receiver) {
             return Ok(None);
         }
         // `ArrayList::contains` names a class, `List::contains` an interface.

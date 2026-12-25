@@ -520,6 +520,168 @@ public final class Probe {
         return m.containsValue("v") + "," + view.containsValue("v") + "," + m.containsValue(1) + "," + view.containsValue(2)
             + "," + view.containsValue(3) + "," + made.containsValue(1);
     }
+
+    record Id(int n) { }
+
+    static String thrown(java.util.function.Supplier<Object> call) {
+        try { return String.valueOf(call.get()); } catch (RuntimeException e) { return e.getClass().getSimpleName(); }
+    }
+
+    static String has(Collection<?> in, Object hit, Object miss) {
+        Predicate<Object> ref = in::contains;
+        return in.contains(hit) + "" + in.contains(miss) + ref.test(hit) + ref.test(miss);
+    }
+
+    static <T extends Map<Object, Object>> T with(T map, Object key, Object value) {
+        map.put(key, value);
+        return map;
+    }
+
+    /// `contains`/`containsAll` as method references on a `HashSet` and on
+    /// the views of maps that can change run the direct call's lookup.
+    public static String mutableViewReferences() {
+        Id one = new Id(1), two = new Id(2);
+        String out = has(new HashSet<>(List.of(new Id(1))), one, two);
+        out += "," + has(with(new HashMap<>(), new Id(1), 1).keySet(), one, two);
+        out += "," + has(with(new HashMap<>(), new Id(1), 1).entrySet(), Map.entry(one, 1), Map.entry(two, 1));
+        out += "," + has(Collections.singletonMap(new Id(1), 1).keySet(), one, two);
+        out += "," + has(Collections.singletonMap(new Id(1), 1).entrySet(), Map.entry(one, 1), Map.entry(two, 1));
+        out += "," + has(Collections.unmodifiableMap(with(new LinkedHashMap<>(), new Id(1), 1)).keySet(), one, two);
+        out += "," + has(Collections.unmodifiableMap(with(new LinkedHashMap<>(), new Id(1), 1)).entrySet(),
+            Map.entry(one, 1), Map.entry(two, 1));
+        Map<Object, Object> m = with(new HashMap<>(), new Id(1), 1);
+        out += "," + m.keySet().containsAll(List.of(new Id(1))) + m.keySet().containsAll(List.of(new Id(2)));
+        out += m.entrySet().containsAll(List.of(Map.entry(new Id(1), 1))) + "" + m.entrySet().containsAll(List.of(Map.entry(new Id(1), 2)));
+        Predicate<Object> sorted = with(new TreeMap<>(), "a", 1).keySet()::contains;
+        return out + "," + thrown(() -> sorted.test(null)) + sorted.test("a") + sorted.test("b");
+    }
+
+    /// A sorted map's `keySet` finds by its order, not by `equals`.
+    public static String sortedKeyViews() {
+        Map<Object, Object> byCase = with(new TreeMap<Object, Object>((Comparator<Object>) (Comparator<?>) String.CASE_INSENSITIVE_ORDER), "a", 1);
+        Object id = new UUID(1, 2), wait = java.time.Duration.ofSeconds(1);
+        return has(with(new TreeMap<>(), id, 1).keySet(), new UUID(1, 2), new UUID(1, 3))
+            + "," + has(with(new TreeMap<>(), wait, 1).keySet(), java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(2))
+            + "," + has(byCase.keySet(), "A", "b")
+            + byCase.keySet().containsAll(List.of("A")) + byCase.keySet().containsAll(List.of("b"))
+            + "," + has(with(new TreeMap<>(), "a", id).values(), new UUID(1, 2), new UUID(1, 3));
+    }
+
+    /// Lists of values that differ by name: a miss is `false`.
+    public static String distinctMembers() throws Exception {
+        return has(new ArrayList<Object>(List.of(java.net.URI.create("a:b"))), java.net.URI.create("a:b"), java.net.URI.create("a:c"))
+            + "," + has(new ArrayList<Object>(List.of(String.class.getMethod("length"))),
+                String.class.getMethod("length"), String.class.getMethod("isEmpty"))
+            + "," + has(new ArrayList<Object>(List.of(Integer.class.getField("MAX_VALUE"))),
+                Integer.class.getField("MAX_VALUE"), Integer.class.getField("MIN_VALUE"))
+            + "," + has(new ArrayList<Object>(List.of(String.class.getConstructor())),
+                String.class.getConstructor(), String.class.getConstructor(String.class))
+            + "," + has(new ArrayList<Object>(List.of(new HashMap<>(Map.of("a", 1)))),
+                new HashMap<>(Map.of("a", 1)), new HashMap<>(Map.of("a", 2)));
+    }
+
+    /// The views of the immutable maps (and `Set.copyOf`) compare list,
+    /// `Optional` and `UUID` keys, and a `SimpleEntry`, with `equals`.
+    public static String immutableViewKeys() {
+        Object list = List.of(new Id(1)), opt = Optional.of(new Id(1)), id = new UUID(1, 2);
+        Object[] stored = {list, opt, id};
+        Object[] equal = {List.of(new Id(1)), Optional.of(new Id(1)), new UUID(1, 2)};
+        Object[] other = {List.of(new Id(2)), Optional.of(new Id(2)), new UUID(1, 3)};
+        String out = "";
+        for (int i = 0; i < 3; i++) {
+            Set<Object> keys = Map.of(stored[i], 1).keySet();
+            out += has(keys, equal[i], other[i]) + keys.containsAll(List.of(equal[i])) + keys.containsAll(List.of(other[i])) + ",";
+        }
+        Set<Object> copy = Set.copyOf(List.of(id));
+        out += has(copy, new UUID(1, 2), new UUID(1, 3)) + copy.containsAll(List.of(new UUID(1, 2))) + ",";
+        out += has(Map.of("a", "b").entrySet(), new AbstractMap.SimpleEntry<>("a", "b"), new AbstractMap.SimpleEntry<>("a", "c")) + ",";
+        return out + has(Map.copyOf(Map.of("a", "b")).entrySet(), new AbstractMap.SimpleEntry<>("a", "b"),
+            new AbstractMap.SimpleEntry<>("b", "b"));
+    }
+
+    /// `Collections.nCopies` searches with the needle's `equals`.
+    public static String copiesSearches() {
+        List<Object> copies = Collections.nCopies(3, new Id(1)), none = Collections.nCopies(0, new Id(1));
+        Function<Object, Object> first = copies::indexOf, last = copies::lastIndexOf;
+        return has(copies, new Id(1), new Id(2)) + "," + copies.indexOf(new Id(1)) + first.apply(new Id(1))
+            + "," + copies.lastIndexOf(new Id(1)) + last.apply(new Id(1)) + "," + copies.indexOf(new Id(2))
+            + "," + copies.containsAll(List.of(new Id(1), new Id(1))) + copies.containsAll(List.of(new Id(2)))
+            + "," + none.contains(new Id(1)) + none.indexOf(new Id(1))
+            + "," + Collections.<Object>nCopies(2000, new Id(1)).lastIndexOf(new Id(1));
+    }
+
+    static List<Object> six() {
+        return new ArrayList<>(List.of(1, 2, 3, 4, 5, 6));
+    }
+
+    /// A `subList` of a reversed view reads the list as it is now.
+    public static String reversedSubListReads() {
+        List<Object> b = six(), s = b.reversed().subList(1, 3), all = b.reversed().subList(0, 6).subList(1, 5);
+        Predicate<Object> ref = s::contains;
+        String out = s + "" + all;
+        b.set(3, 40);
+        b.set(2, 30);
+        out += s + "" + all + s.contains(40) + ref.test(40) + s.contains(4) + s.indexOf(40) + s.lastIndexOf(5)
+            + s.containsAll(List.of(40, 5)) + s.equals(List.of(5, 40)) + Objects.equals(List.of(5, 40), s)
+            + (s.hashCode() == List.of(5, 40).hashCode()) + s.reversed() + s.stream().map(String::valueOf).collect(Collectors.joining())
+            + new ArrayList<>(s);
+        List<Object> rv = b.reversed();
+        var it = b.iterator();
+        rv.add("k");
+        out += "," + thrown(it::next) + thrown(s::size) + thrown(() -> ref.test(40)) + thrown(all::toString) + b;
+        List<Object> c = six(), head = c.subList(0, 2);
+        c.reversed().addFirst("z");
+        return out + thrown(head::size) + c;
+    }
+
+    /// One write through a `subList` of a reversed view.
+    static String reversedWrite(int op) {
+        List<Object> b = op == 9 ? new LinkedList<>(six()) : six(), s = b.reversed().subList(1, 5);
+        switch (op) {
+            case 0 -> s.add("k");
+            case 1 -> s.addFirst("k");
+            case 2 -> s.addLast("k");
+            case 3 -> s.clear();
+            case 4 -> s.removeFirst();
+            case 5 -> s.removeLast();
+            case 6 -> s.removeIf(o -> (Integer) o % 2 == 0);
+            case 7 -> s.sort(null);
+            case 8 -> s.subList(0, 2).add("k");
+            case 9 -> s.add("k");
+            case 10 -> s.add(1, "k");
+            case 11 -> s.set(0, "k");
+            case 12 -> s.remove(0);
+            case 13 -> { var i = s.iterator(); i.next(); i.remove(); }
+            case 14 -> s.replaceAll(o -> "k");
+            case 15 -> Collections.swap(s, 0, 1);
+            case 16 -> Collections.sort((List<Integer>) (List<?>) s);
+            case 17 -> Collections.reverse(s);
+            case 18 -> s.addAll(List.of("k", "l"));
+            case 19 -> s.remove((Object) 3);
+            default -> throw new AssertionError();
+        }
+        return s + "" + b;
+    }
+    public static String reversedWrite0() { return reversedWrite(0); }
+    public static String reversedWrite1() { return reversedWrite(1); }
+    public static String reversedWrite2() { return reversedWrite(2); }
+    public static String reversedWrite3() { return reversedWrite(3); }
+    public static String reversedWrite4() { return reversedWrite(4); }
+    public static String reversedWrite5() { return reversedWrite(5); }
+    public static String reversedWrite6() { return reversedWrite(6); }
+    public static String reversedWrite7() { return reversedWrite(7); }
+    public static String reversedWrite8() { return reversedWrite(8); }
+    public static String reversedWrite9() { return reversedWrite(9); }
+    public static String reversedWrite10() { return reversedWrite(10); }
+    public static String reversedWrite11() { return reversedWrite(11); }
+    public static String reversedWrite12() { return reversedWrite(12); }
+    public static String reversedWrite13() { return reversedWrite(13); }
+    public static String reversedWrite14() { return reversedWrite(14); }
+    public static String reversedWrite15() { return reversedWrite(15); }
+    public static String reversedWrite16() { return reversedWrite(16); }
+    public static String reversedWrite17() { return reversedWrite(17); }
+    public static String reversedWrite18() { return reversedWrite(18); }
+    public static String reversedWrite19() { return reversedWrite(19); }
 }
 "#;
 
@@ -1007,6 +1169,71 @@ fn random_set_of_and_map_of_programs_match_jdk_25() {
             ("random_m15", "h8h0e0h73|h8e80;3;h8h0h72;h8h0h72;h8h0h72;"),
         ],
     );
+}
+
+/// A method reference to `contains` on a `HashSet` or on a view of a map that
+/// can change compares as the direct call does, as do a sorted map's
+/// `keySet`, lists of JDK values that differ by name, the immutable maps'
+/// views and `Collections.nCopies`.
+#[test]
+fn lookups_that_need_equals_on_jdk_collections() {
+    assert_exact(
+        "lookups-that-need-equals-on-jdk-collecti",
+        &[
+            (
+                "mutableViewReferences",
+                "truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,NullPointerExceptiontruefalse",
+            ),
+            (
+                "sortedKeyViews",
+                "truefalsetruefalse,truefalsetruefalse,truefalsetruefalsetruefalse,truefalsetruefalse",
+            ),
+            (
+                "distinctMembers",
+                "truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse",
+            ),
+            (
+                "immutableViewKeys",
+                "truefalsetruefalsetruefalse,truefalsetruefalsetruefalse,truefalsetruefalsetruefalse,truefalsetruefalsetrue,truefalsetruefalse,truefalsetruefalse",
+            ),
+            (
+                "copiesSearches",
+                "truefalsetruefalse,00,22,-1,truefalse,false-1,1999",
+            ),
+        ],
+    );
+}
+
+/// A `subList` of a reversed view reads the list as it is now, and fails fast
+/// once the list's size changes.
+#[test]
+fn reversed_sub_lists_read_their_list_live() {
+    assert_exact(
+        "reversed-sub-lists-read-their-list-live",
+        &[(
+            "reversedSubListReads",
+            "[5, 4][5, 4, 3, 2][5, 40][5, 40, 30, 2]truetruefalse10truetruetruetrue[40, 5]540[5, 40],ConcurrentModificationExceptionConcurrentModificationExceptionConcurrentModificationExceptionConcurrentModificationException[k, 1, 2, 30, 40, 5, 6]ConcurrentModificationException[1, 2, 3, 4, 5, 6, z]",
+        )],
+    );
+}
+
+/// A write through a `subList` of a reversed view is not modelled: each one
+/// is counted, never applied to a copy.
+#[test]
+fn writes_through_reversed_sub_lists_are_counted() {
+    let fixture = fixture("writes-through-reversed-sub-lists-are-co");
+    for op in 0..20 {
+        let method = format!("reversedWrite{op}");
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let answer = fixture.jar.invoke_method(
+            "demo/Probe",
+            &method,
+            "()Ljava/lang/String;",
+            None,
+            &mut host,
+        );
+        assert!(host.unknown_host_call_count() > 0, "{method}: {answer:?}");
+    }
 }
 
 /// What no run can reproduce is counted: the iteration order of a
