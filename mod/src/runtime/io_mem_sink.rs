@@ -156,6 +156,36 @@ impl IoMem {
             .insert(sink.to_owned(), (text_len, bytes_len));
     }
 
+    /// The writer of `marker`'s chain that keeps what is written into it until a flush: a
+    /// `BufferedWriter` over any sink, and, over a byte or file sink (`encodes`), an
+    /// `OutputStreamWriter`, a `FileWriter` and a `PrintWriter` built over a stream or a file. A
+    /// `PrintWriter` over a `Writer` passes text on, and a `PrintStream` flushes every print.
+    pub(crate) fn holder(&self, marker: &str, encodes: bool) -> Option<String> {
+        let chain = std::iter::once(marker.to_owned())
+            .chain(self.wrapped_chain(marker))
+            .collect::<Vec<_>>();
+        chain.iter().enumerate().find_map(|(index, link)| {
+            let class = crate::runtime::jar_object::key_class(link).unwrap_or_default();
+            let passes_on = class == "java/io/PrintWriter"
+                && chain
+                    .get(index + 1)
+                    .and_then(|below| crate::runtime::jar_object::key_class(below))
+                    .is_some_and(is_writer);
+            (class == "java/io/BufferedWriter" || (encodes && buffers_chars(class) && !passes_on))
+                .then(|| link.clone())
+        })
+    }
+
+    /// Whether text that stops in `holder` (`None`: it goes into the sink) gets to `sink` ahead
+    /// of text written before it: some other writer of the sink, not one below `holder`, still
+    /// holds text.
+    pub(crate) fn overtakes(&self, sink: &str, holder: Option<&str>) -> bool {
+        let below = holder.map_or_else(Vec::new, |holder| self.wrapped_chain(holder));
+        self.dirty.iter().any(|(other, (key, _))| {
+            key == sink && Some(other.as_str()) != holder && !below.contains(other)
+        })
+    }
+
     /// Whether a writer above `marker` holds text back.
     pub(crate) fn held_above(&self, marker: &str) -> bool {
         self.dirty
@@ -261,6 +291,11 @@ pub(crate) fn buffers_chars(class: &str) -> bool {
             | "java/io/PrintWriter"
             | "java/io/Writer"
     )
+}
+
+/// Whether `class` is a `Writer`, which a writer over it hands characters to.
+fn is_writer(class: &str) -> bool {
+    class == "java/io/StringWriter" || buffers_chars(class)
 }
 
 /// Whether `class` is a writer or stream that keeps its own position in a file it writes.

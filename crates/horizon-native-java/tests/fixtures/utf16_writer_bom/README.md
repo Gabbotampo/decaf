@@ -240,3 +240,10 @@ The rows from 4727 on, appended so every earlier line is unchanged.
   rest; the `InputStreamReader` family replaces them.
 - `r5.dec.*`: a reader given a `CharsetDecoder` is answered only over bytes that are UTF-8. Over any others it is
   counted, whatever the decoder's action (a jar resource shows them as U+FFFD, so a real U+FFFD in one counts too).
+- `r5.wr.*`: a `BufferedWriter`, and an encoder over a byte or file sink, hold their text until a flush; a
+  `PrintWriter` over a `Writer` and a `PrintStream` hold none. A read of a `StringWriter` while a writer above it holds
+  text is counted, and so is a write that reaches the sink ahead of text held by another writer of it (Java writes
+  them in another order). `StringWriter` behind a `PrintWriter`, and a `BufferedWriter` flushed or closed before the
+  read, are answered. `printStackTrace(PrintWriter)`, `String.valueOf(sw)` and `"" + sw` were counted before and stay
+  counted. Gson's writes follow the same rules (`fixture_gson_appendable`).
+- `r5.ps.*`: an empty print publishes nothing, so a `UTF-16` print stream's byte-order mark comes with its first text.

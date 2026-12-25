@@ -314,6 +314,23 @@ public final class Probe {
         "r5.dec.ignore.res", "r5.dec.replace.ff", "r5.dec.replace.ascii", "r5.dec.replace.e9", "r5.dec.replace.bom",
         "r5.dec.replace.utf16be", "r5.dec.replace.res", "r5.dec.replaceq.ff", "r5.dec.replaceq.ascii",
         "r5.dec.replaceq.e9", "r5.dec.replaceq.bom", "r5.dec.replaceq.utf16be", "r5.dec.replaceq.res",
+        "r5.wr.sw.pw", "r5.wr.sw.pw.lines", "r5.wr.sw.pw.object", "r5.wr.sw.pw.stack", "r5.wr.sw.pw.buffer",
+        "r5.wr.sw.pw.valueof", "r5.wr.sw.pw.concat", "r5.wr.sw.bw.unflushed", "r5.wr.sw.bw.buffer",
+        "r5.wr.sw.bw.valueof", "r5.wr.sw.bw.flushed", "r5.wr.sw.bw.closed", "r5.wr.sw.bw.empty",
+        "r5.wr.sw.bw.newline", "r5.wr.sw.pwbw.unflushed", "r5.wr.sw.pwbw.flushed", "r5.wr.sw.pwbw.closed",
+        "r5.wr.sw.pwbw.autoflush", "r5.wr.sw.bw.flush.then", "r5.wr.sw.bw.close.then", "r5.wr.sw.il.bw.sw",
+        "r5.wr.sw.il.bw.pw", "r5.wr.sw.il.sw.bw", "r5.wr.sw.il.bw.bw", "r5.wr.sw.il.bw.under", "r5.wr.baos.il.bw.osw",
+        "r5.wr.baos.il.osw.bw", "r5.wr.baos.il.pw.osw", "r5.wr.baos.il.osw.ps", "r5.wr.file.il.bw.fw",
+        "r5.wr.file.il.bw.osw", "r5.wr.file.il.fw.bw", "r5.wr.file.il.pw.fw", "r5.wr.sw.il.bw.sw.after",
+        "r5.wr.sw.il.printf", "r5.wr.sw.il.append", "r5.ps.print.utf16", "r5.ps.print.utf16be", "r5.ps.print.utf8",
+        "r5.ps.chars.utf16", "r5.ps.chars.utf16be", "r5.ps.chars.utf8", "r5.ps.printf.utf16", "r5.ps.printf.utf16be",
+        "r5.ps.printf.utf8", "r5.ps.append.utf16", "r5.ps.append.utf16be", "r5.ps.append.utf8",
+        "r5.ps.writestr.utf16", "r5.ps.writestr.utf16be", "r5.ps.writestr.utf8", "r5.ps.flush.utf16",
+        "r5.ps.flush.utf16be", "r5.ps.flush.utf8", "r5.ps.close.utf16", "r5.ps.close.utf16be", "r5.ps.close.utf8",
+        "r5.ps.mid.utf16", "r5.ps.mid.utf16be", "r5.ps.mid.utf8", "r5.ps.println.utf16", "r5.ps.println.utf16be",
+        "r5.ps.println.utf8", "r5.ps.two.utf16", "r5.ps.two.utf16be", "r5.ps.two.utf8", "r5.wr.sw.bw.concat",
+        "r5.wr.sw.bw.format", "r5.wr.sw.bw.sbappend", "r5.wr.sw.sw.close", "r5.wr.baos.sink.close",
+        "r5.wr.file.il.ps.under", "r5.wr.baos.ps.shared",
     };
 
     static int files;
@@ -4238,6 +4255,53 @@ public final class Probe {
                 new BufferedWriter(sw).write("hello");
                 return r5text(String.valueOf(sw));
             }
+            case "sw.bw.concat": {
+                new BufferedWriter(sw).write("hello");
+                return r5text("<" + sw + ">");
+            }
+            case "sw.bw.format": {
+                new BufferedWriter(sw).write("hello");
+                return r5text(String.format("%s", sw));
+            }
+            case "sw.bw.sbappend": {
+                new BufferedWriter(sw).write("hello");
+                return r5text(new StringBuilder("<").append(sw).append(">"));
+            }
+            case "sw.sw.close": {
+                BufferedWriter bw = new BufferedWriter(sw);
+                bw.write("1");
+                sw.flush();
+                sw.close();
+                bw.flush();
+                return r5text(sw.toString());
+            }
+            case "baos.sink.close": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                OutputStreamWriter osw = new OutputStreamWriter(bytes, StandardCharsets.UTF_8);
+                osw.write("1");
+                bytes.flush();
+                bytes.close();
+                osw.close();
+                return hex(bytes.toByteArray());
+            }
+            case "file.il.ps.under": {
+                Path path = path();
+                PrintStream ps = new PrintStream(new FileOutputStream(path.toFile()));
+                PrintWriter pw = new PrintWriter(ps);
+                pw.print("a");
+                ps.print("b");
+                pw.close();
+                return fileHex(path);
+            }
+            case "baos.ps.shared": {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                PrintStream ps = new PrintStream(bytes);
+                PrintWriter pw = new PrintWriter(ps);
+                pw.print("a");
+                ps.print("b");
+                pw.close();
+                return hex(bytes.toByteArray());
+            }
             case "sw.bw.flushed": {
                 BufferedWriter bw = new BufferedWriter(sw);
                 bw.write("hello");
@@ -4450,8 +4514,10 @@ public final class Probe {
             case "println": ps.print(""); ps.println("A"); ps.print(""); break;
             default: ps.print("A"); ps.print("B"); break;
         }
+        // The length while the stream is open is what the prints have put into the file.
+        long open = path.toFile().length();
         ps.close();
-        return fileHex(path);
+        return open + " " + fileHex(path);
     }
 
     static String r5closed(String target, String op) throws Exception {

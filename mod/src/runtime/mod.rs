@@ -35305,8 +35305,11 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     fn counted_io_sink(&self, marker: &str) -> bool {
-        self.io_sink_key(marker)
-            .is_some_and(|key| self.counted_text_objects.contains(&key))
+        self.io_sink_key(marker).is_some_and(|key| {
+            // A `BufferedWriter` over a `StringWriter` holds text the sink does not have yet.
+            self.counted_text_objects.contains(&key)
+                || (key.contains("java/io/StringWriter#") && self.io_mem.pending(&key))
+        })
     }
 
     /// Open a writer marker over `path`, or in memory when the writer wraps a
@@ -35730,31 +35733,57 @@ impl<H: Host> Runtime<'_, H> {
                 descriptor: "(Ljava/lang/String;)V".into(),
             })?;
         }
-        let byte_sink = io_mem_sink::is_byte_sink(&key);
-        let file_sink = key.starts_with("file:");
+        let holder = self.io_take_text(marker, &key, text)?;
         self.io_writers
             .entry(key.clone())
             .or_default()
             .push_str(text);
-        if byte_sink || file_sink {
-            let class = jar_object::key_class(marker).unwrap_or_default();
-            if io_mem_sink::buffers_chars(class) {
-                if text.is_empty() {
-                    return Ok(());
-                }
-                // Java's encoder holds the text back until a flush or close, and lets some of
-                // it through once its buffer is full. A `ByteArrayOutputStream` is read as
-                // unsettled until the flush anyway; a file may be read meanwhile, and what it
-                // holds then is not the committed text (`Files` calls and readers count).
-                if self.io_mem.wrote(marker, &key, text.encode_utf16().count()) && file_sink {
-                    self.io_mem.spill(&key);
-                }
-            } else if file_sink && class == "java/io/PrintStream" {
-                // A `PrintStream` passes every print straight to its stream.
-                self.io_publish_print(marker, &key, text.len());
-            }
+        // A `PrintStream` passes every print straight to its stream.
+        if holder.is_none()
+            && key.starts_with("file:")
+            && jar_object::key_class(marker) == Some("java/io/PrintStream")
+        {
+            self.io_publish_print(marker, &key, text.len());
         }
         Ok(())
+    }
+
+    /// `text` went into the writer `marker` over the sink `key`: the writer of its chain that now
+    /// holds it back, if one does. The model keeps one text per sink, in the order of the writes;
+    /// where another writer still holds text written earlier, Java's sink gets this text first,
+    /// and the write is counted with the sink. (Nothing reads the process console back.)
+    fn io_take_text(
+        &mut self,
+        marker: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<Option<String>, NativeError> {
+        let file_sink = key.starts_with("file:");
+        let holder = self
+            .io_mem
+            .holder(marker, file_sink || io_mem_sink::is_byte_sink(key));
+        if text.is_empty() || matches!(key, "mem:system-out" | "mem:system-err") {
+            return Ok(holder);
+        }
+        if self.io_mem.overtakes(key, holder.as_deref()) {
+            self.mark_counted_io_sink(marker);
+            self.host.unknown_operand_call(&MethodRef {
+                owner: "java/io/Writer".into(),
+                name: "write".into(),
+                descriptor: "(Ljava/lang/String;)V".into(),
+            })?;
+        }
+        // A writer holds its text until a flush or close, and lets some of it through once its
+        // buffer is full. A `ByteArrayOutputStream` or `StringWriter` is read as unsettled until
+        // the flush anyway; a file may be read meanwhile, and what it holds then is not the
+        // committed text (`Files` calls and readers count).
+        if let Some(holder) = &holder
+            && self.io_mem.wrote(holder, key, text.encode_utf16().count())
+            && file_sink
+        {
+            self.io_mem.spill(key);
+        }
+        Ok(holder)
     }
 
     /// A flush of `marker` (an explicit one, a `PrintWriter`'s autoFlush or `checkError`): what
@@ -35762,6 +35791,14 @@ impl<H: Host> Runtime<'_, H> {
     /// that still holds text back is not flushed by it, and the sink's text, which the file
     /// would show, includes it: `false`, for the caller to count.
     fn io_flush_published(&mut self, marker: &str) -> bool {
+        // `flush` and `close` of a `StringWriter` or `ByteArrayOutputStream` do nothing: what a
+        // writer above holds stays held, and reads of the sink are counted until its own flush.
+        if matches!(
+            jar_object::key_class(marker),
+            Some("java/io/StringWriter" | "java/io/ByteArrayOutputStream")
+        ) {
+            return true;
+        }
         if self.io_mem.held_above(marker) {
             self.mark_counted_io_sink(marker);
             return false;
@@ -35776,6 +35813,10 @@ impl<H: Host> Runtime<'_, H> {
     /// published them), so only the added text is encoded and appended; a print that finds the
     /// file otherwise, or the first, publishes the whole sink as a flush would.
     fn io_publish_print(&mut self, marker: &str, key: &str, added: usize) {
+        // An empty print writes nothing, and the byte-order mark is still to come.
+        if added == 0 {
+            return;
+        }
         let (Some(path), Some(total)) = (
             self.io_paths.get(marker).cloned(),
             self.io_writers.get(key).map(String::len),
@@ -38818,6 +38859,7 @@ impl<H: Host> Runtime<'_, H> {
 
     fn gson_write_target(&mut self, target: &str, text: &str) -> Result<(), NativeError> {
         if let Some(key) = self.io_sink_key(target) {
+            self.io_take_text(target, &key, text)?;
             self.io_writers.entry(key).or_default().push_str(text);
             return Ok(());
         }
@@ -39154,7 +39196,9 @@ impl<H: Host> Runtime<'_, H> {
             ("flush", "()V") => {
                 let target = self.gson_writers[&marker].target.clone();
                 self.gson_writers[&marker].flush()?;
-                self.io_commit(&target);
+                if !self.io_flush_published(&target) {
+                    return self.counted_unknown(r).map(Some);
+                }
                 Ok(Some(Value::Void))
             }
             ("close", "()V") => {
@@ -39164,7 +39208,9 @@ impl<H: Host> Runtime<'_, H> {
                     .get_mut(&marker)
                     .expect("writer exists")
                     .close_document();
-                self.io_commit(&target);
+                if !self.io_flush_published(&target) {
+                    return self.counted_unknown(r).map(Some);
+                }
                 result.map(|()| Some(Value::Void))
             }
             _ => self.gson_writer_fallback(r, Some(receiver), args),
