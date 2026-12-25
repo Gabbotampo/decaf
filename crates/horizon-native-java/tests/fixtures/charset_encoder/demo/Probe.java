@@ -971,10 +971,124 @@ public final class Probe {
         }
     }
 
+    // The constructors' argument checks, the plain decoder reader over a file, and the calls
+    // that read a `CharBuffer` as a buffer.
+    private static String r11(int i) throws Exception {
+        java.io.InputStream in = new java.io.ByteArrayInputStream(new byte[] {65});
+        java.io.OutputStream out = new java.io.ByteArrayOutputStream();
+        java.io.InputStream noIn = null;
+        java.io.OutputStream noOut = null;
+        switch (i) {
+            case 0: return "x.ctor.reader.null.decoder=" + made(() -> new java.io.InputStreamReader(in, (CharsetDecoder) null));
+            case 1: return "x.ctor.reader.null.charset=" + made(() -> new java.io.InputStreamReader(in, (Charset) null));
+            case 2: return "x.ctor.reader.null.charsetName=" + made(() -> new java.io.InputStreamReader(in, (String) null));
+            case 3: return "x.ctor.writer.null.encoder=" + made(() -> new java.io.OutputStreamWriter(out, (CharsetEncoder) null));
+            case 4: return "x.ctor.writer.null.charset=" + made(() -> new java.io.OutputStreamWriter(out, (Charset) null));
+            case 5: return "x.ctor.writer.null.charsetName=" + made(() -> new java.io.OutputStreamWriter(out, (String) null));
+            case 6: return "x.ctor.reader.null.stream.and.decoder=" + made(() -> new java.io.InputStreamReader(noIn, (CharsetDecoder) null));
+            case 7: return "x.ctor.writer.null.stream.and.encoder=" + made(() -> new java.io.OutputStreamWriter(noOut, (CharsetEncoder) null));
+            case 8: return "x.ctor.writer.null.stream.charset=" + made(() -> new java.io.OutputStreamWriter(noOut, StandardCharsets.UTF_8));
+            case 9: return "x.ctor.writer.null.stream.charsetName=" + made(() -> new java.io.OutputStreamWriter(noOut, "UTF-8"));
+            case 10: return "x.ctor.writer.null.stream=" + made(() -> new java.io.OutputStreamWriter(noOut));
+            case 11: return "x.ctor.writer.null.encoder.reference=" + made(() -> {
+                java.util.function.BiFunction<java.io.OutputStream, CharsetEncoder, Object> make = java.io.OutputStreamWriter::new;
+                return make.apply(out, null);
+            });
+            case 12: return "x.ctor.reader.null.decoder.reference=" + made(() -> {
+                java.util.function.BiFunction<java.io.InputStream, CharsetDecoder, Object> make = java.io.InputStreamReader::new;
+                return make.apply(in, null);
+            });
+            case 13: return "x.ctor.writer.null.encoder.subclass=" + made(() -> new java.io.OutputStreamWriter(out, (CharsetEncoder) null) {});
+            case 14: return "x.ctor.reader.null.decoder.subclass=" + made(() -> new java.io.InputStreamReader(in, (CharsetDecoder) null) {});
+            case 15: return "x.reader.file.helper=" + readerInAHelper();
+            case 16: return "x.reader.file.twice=" + readersOverFile(false);
+            case 17: return "x.reader.file.twice.after.writes=" + readersOverFile(true);
+            case 18: return "x.reader.file.lines.nio=" + linesOverFile();
+            case 19: return "x.buffers.equals.string=" + "ab".equals(CharBuffer.wrap("ab"));
+            case 20: return "x.buffers.listed=" + listedBuffer();
+            case 21: return "x.buffers.jar.method=" + canEncodeOf(StandardCharsets.US_ASCII.newEncoder(), CharBuffer.wrap("ab"));
+            case 22: return "x.reader.file.passed.to.jar.code=" + passedToJarCode();
+            default: return "NOROW";
+        }
+    }
+
+    private static String made(java.util.concurrent.Callable<Object> call) {
+        try {
+            call.call();
+            return "built";
+        } catch (Throwable t) {
+            return ex(t);
+        }
+    }
+
+    private static String readerInAHelper() throws Exception {
+        java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-helper.txt");
+        java.nio.file.Files.writeString(path, "ABC");
+        try (java.io.InputStream in = new java.io.FileInputStream(path.toFile())) {
+            java.util.Objects.requireNonNull(in);
+            return slurp(in);
+        }
+    }
+
+    private static String slurp(java.io.InputStream in) throws java.io.IOException {
+        java.io.Reader reader = new java.io.InputStreamReader(in, StandardCharsets.UTF_8.newDecoder());
+        StringBuilder text = new StringBuilder();
+        for (int c = reader.read(); c >= 0; c = reader.read()) text.append((char) c);
+        reader.close();
+        return text.toString();
+    }
+
+    private static String readersOverFile(boolean write) throws Exception {
+        java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-twice.txt");
+        java.nio.file.Files.writeString(path, "ABC");
+        String text = "";
+        for (int i = 0; i < 2; i++) {
+            if (write) java.nio.file.Files.writeString(java.nio.file.Paths.get("charset-probe-other.txt"), "x");
+            try (java.io.InputStream in = java.nio.file.Files.newInputStream(path)) {
+                text += slurp(in);
+            }
+        }
+        return text;
+    }
+
+    private static String linesOverFile() throws Exception {
+        java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-lines.txt");
+        java.nio.file.Files.writeString(path, "a\nb");
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                java.nio.file.Files.newInputStream(path), StandardCharsets.UTF_8.newDecoder()))) {
+            return reader.readLine() + "," + reader.readLine() + "," + reader.readLine();
+        }
+    }
+
+    // The stream and its reader go through the jar's own method, lambda and interface.
+    private static String passedToJarCode() throws Exception {
+        java.nio.file.Path path = java.nio.file.Paths.get("charset-probe-passed.txt");
+        java.nio.file.Files.writeString(path, "ABC");
+        try (java.io.InputStream in = new java.io.FileInputStream(path.toFile());
+                java.io.Reader reader = new java.io.InputStreamReader(in, StandardCharsets.UTF_8.newDecoder())) {
+            java.util.function.Function<java.io.Reader, java.io.Reader> same = r -> r;
+            return (char) readOne(in, same.apply(reader)) + "" + (char) java.util.Objects.requireNonNull(reader).read();
+        }
+    }
+
+    private static int readOne(java.io.InputStream in, java.io.Reader reader) throws java.io.IOException {
+        return reader.read();
+    }
+
+    private static int listedBuffer() {
+        java.util.List<CharBuffer> buffers = new java.util.ArrayList<>();
+        buffers.add(CharBuffer.wrap("ab"));
+        return java.util.Objects.requireNonNull(buffers.get(0)).remaining();
+    }
+
+    private static boolean canEncodeOf(CharsetEncoder encoder, CharSequence text) {
+        return encoder.canEncode(text);
+    }
+
     /** Every row, one per line, as Java 25 prints it (java25.txt). */
     public static String rows() {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 541; i++) sb.append(line(i)).append('\n');
+        for (int i = 0; i < 564; i++) sb.append(line(i)).append('\n');
         return sb.toString();
     }
 
@@ -1003,7 +1117,8 @@ public final class Probe {
         if (i < 400) return r7(i - 350);
         if (i < 450) return r8(i - 400);
         if (i < 500) return r9(i - 450);
-        if (i < 550) return r10(i - 500);
+        if (i < 541) return r10(i - 500);
+        if (i < 564) return r11(i - 541);
         return "NOROW";
     }
     private static String r0(int i) {

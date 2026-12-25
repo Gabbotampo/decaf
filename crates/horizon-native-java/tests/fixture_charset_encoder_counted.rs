@@ -15,6 +15,7 @@ import java.nio.file.*;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.*;
+import java.nio.charset.CoderResult;
 public class Probe {
   public static Object low_level_encode() throws Exception {
     return StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap("a"), ByteBuffer.allocate(4), true).isUnderflow();
@@ -232,6 +233,95 @@ public class Probe {
     InputStream in = new FileInputStream(p.toFile());
     Files.delete(p);
     return new InputStreamReader(in, decoderOf(2)).read();
+  }
+  // A coder the models cannot stand for: a jar's own subclass changes every byte. JDK 25 reads 66
+  // through this decoder from "A" and writes "B" through this encoder.
+  static class MyDec extends CharsetDecoder {
+    MyDec() { super(StandardCharsets.UTF_8, 1f, 1f); }
+    protected CoderResult decodeLoop(ByteBuffer in, CharBuffer out) {
+      while (in.hasRemaining()) { out.put((char) (in.get() + 1)); }
+      return CoderResult.UNDERFLOW;
+    }
+  }
+  static class MyEnc extends CharsetEncoder {
+    MyEnc() { super(StandardCharsets.UTF_8, 1f, 1f); }
+    protected CoderResult encodeLoop(CharBuffer in, ByteBuffer out) {
+      while (in.hasRemaining()) { out.put((byte) (in.get() + 1)); }
+      return CoderResult.UNDERFLOW;
+    }
+  }
+  static class MyWriter extends OutputStreamWriter { MyWriter(OutputStream o) { super(o, new MyEnc()); } }
+  private static InputStream res() { return Probe.class.getResourceAsStream("/settings.toml"); }
+  private static CharsetDecoder utf8() { return StandardCharsets.UTF_8.newDecoder(); }
+  private static String written(Writer w, ByteArrayOutputStream out) throws Exception { w.write("A"); w.close(); return out.toString(); }
+  public static Object custom_decoder_reader() throws Exception { return new InputStreamReader(res(), new MyDec()).read(); }
+  public static Object custom_encoder_writer() throws Exception { ByteArrayOutputStream o = new ByteArrayOutputStream(); return written(new OutputStreamWriter(o, new MyEnc()), o); }
+  public static Object custom_encoder_buffered_writer() throws Exception { ByteArrayOutputStream o = new ByteArrayOutputStream(); return written(new BufferedWriter(new OutputStreamWriter(o, new MyEnc())), o); }
+  public static Object custom_encoder_writer_subclass() throws Exception { ByteArrayOutputStream o = new ByteArrayOutputStream(); return written(new MyWriter(o), o); }
+  public static Object custom_encoder_writer_reference() throws Exception {
+    java.util.function.BiFunction<OutputStream, CharsetEncoder, OutputStreamWriter> make = OutputStreamWriter::new;
+    ByteArrayOutputStream o = new ByteArrayOutputStream();
+    return written(make.apply(o, new MyEnc()), o);
+  }
+  // A decoder reader over a stream whose liveness is not proven. JDK 25 answers in the comments.
+  private static Path abc(String name) throws Exception { Path p = Paths.get(name); Files.writeString(p, "ABC"); return p; }
+  private static InputStream fis(String name) throws Exception { return new FileInputStream(abc(name).toFile()); }
+  // IOException("Stream Closed")
+  public static Object closed_file_stream() throws Exception { InputStream in = fis("a"); in.close(); return new InputStreamReader(in, utf8()).read(); }
+  // ClosedChannelException
+  public static Object closed_nio_stream() throws Exception { InputStream in = Files.newInputStream(abc("b")); in.close(); return new InputStreamReader(in, utf8()).read(); }
+  // IOException("Stream closed")
+  public static Object closed_resource_stream() throws Exception { InputStream in = res(); in.close(); return new InputStreamReader(in, utf8()).read(); }
+  // IOException("Stream Closed")
+  public static Object closed_stream_charset_reader() throws Exception { InputStream in = fis("c"); in.close(); return new InputStreamReader(in, StandardCharsets.UTF_8).read(); }
+  public static Object file_closed_after_reader() throws Exception { InputStream in = fis("d"); Reader r = new InputStreamReader(in, utf8()); in.close(); return r.read(); }
+  public static Object resource_closed_after_reader() throws Exception { InputStream in = res(); Reader r = new InputStreamReader(in, utf8()); in.close(); return r.read(); }
+  public static Object file_closed_under_buffered_reader() throws Exception { InputStream in = fis("f"); BufferedReader r = new BufferedReader(new InputStreamReader(in, utf8())); in.close(); return r.readLine(); }
+  public static Object closed_reader_read_by_reference() throws Exception { Reader r = new InputStreamReader(fis("g"), utf8()); r.close(); java.util.concurrent.Callable<Integer> c = r::read; return c.call(); }
+  // MalformedInputException("Input length = 1")
+  public static Object overwritten_after_reader() throws Exception { Path p = abc("h"); Reader r = new InputStreamReader(new FileInputStream(p.toFile()), utf8()); Files.writeString(p, "\u00E9", StandardCharsets.ISO_8859_1); return r.read(); }
+  // 122: the stream still reads the first file, which was rewritten before it was deleted.
+  public static Object recreated_before_reader() throws Exception { Path p = abc("i"); InputStream in = new FileInputStream(p.toFile()); Files.writeString(p, "zz"); Files.delete(p); Files.writeString(p, "ABC"); return new InputStreamReader(in, utf8()).read(); }
+  // 66
+  public static Object stream_read_after_reader() throws Exception { InputStream in = fis("j"); Reader r = new InputStreamReader(in, utf8()); in.read(); return r.read(); }
+  // -1: the reader took every byte.
+  public static Object stream_read_after_reader_read() throws Exception { InputStream in = fis("k"); Reader r = new InputStreamReader(in, utf8()); r.read(); return in.read(); }
+  public static Object resource_read_after_reader_read() throws Exception { InputStream in = res(); Reader r = new InputStreamReader(in, utf8()); r.read(); return in.read(); }
+  // -1
+  public static Object second_reader_of_a_stream() throws Exception { InputStream in = fis("l"); Reader first = new InputStreamReader(in, utf8()); Reader second = new InputStreamReader(in, utf8()); first.read(); return second.read(); }
+  // IOException("Stream Closed"): the wrapper closed the file.
+  public static Object stream_closed_by_a_wrapper() throws Exception { InputStream in = fis("m"); new BufferedInputStream(in).close(); return new InputStreamReader(in, utf8()).read(); }
+  // A `CharBuffer` is not the empty text a model that reads a `String` took it for.
+  private static CharBuffer cb(String text) { return CharBuffer.wrap(text); }
+  public static Object buffer_write_string() throws Exception { Path p = Paths.get("w"); Files.writeString(p, cb("hello")); return Files.readString(p); }
+  public static Object buffer_contains() { return "hello".contains(cb("ell")); }
+  public static Object buffer_replace_target() { return "hello".replace(cb("l"), "x"); }
+  public static Object buffer_replacement() { return "hello".replace("l", cb("x")); }
+  public static Object buffer_delimiter_joining() { return java.util.stream.Stream.of("a", "b").collect(java.util.stream.Collectors.joining(cb(","))); }
+  public static Object buffer_elements_joining() { return java.util.stream.Stream.of("a", "b").map(Probe::cb).collect(java.util.stream.Collectors.joining(",")); }
+  public static Object buffer_join_varargs() { return String.join(",", cb("a"), cb("b")); }
+  public static Object buffer_join_delimiter() { return String.join(cb("-"), "a", "b"); }
+  public static Object buffer_join_list() { java.util.List<CharSequence> l = new java.util.ArrayList<>(); l.add(cb("a")); l.add("b"); return String.join(",", l); }
+  public static Object buffer_writer_append() throws Exception { StringWriter w = new StringWriter(); w.append(cb("ab")); return w.toString(); }
+  public static Object buffer_contains_reference() { java.util.function.Predicate<CharSequence> has = "hello"::contains; return has.test(cb("ell")); }
+  // The buffer an encoder answers in is bounded like `ByteBuffer.allocate`. JDK 25 answers
+  // 18000002. A decoder's answer is never longer than its input array, so has no such case.
+  public static Object encode_over_the_buffer_bound() throws Exception { return StandardCharsets.UTF_16.newEncoder().encode(CharBuffer.wrap(new char[9_000_000])).remaining(); }
+  // A counted constructor leaves the stream as it was: 255 either way.
+  public static Object stream_after_a_counted_reader() throws Exception {
+    InputStream in = Probe.class.getResourceAsStream("/binary.dat");
+    new InputStreamReader(in, utf8());
+    return in.read();
+  }
+  // The plain case is answered, again after the same resource is opened again: nothing counted.
+  public static Object resource_read_twice_through_decoder_readers() throws Exception {
+    String text = "";
+    for (int i = 0; i < 2; i++) {
+      try (InputStream in = res(); BufferedReader r = new BufferedReader(new InputStreamReader(in, utf8()))) {
+        text += r.readLine() + r.readLine() + ";";
+      }
+    }
+    try (InputStream in = res()) { return text + in.read(); }
   }
 }
 "#;
@@ -499,4 +589,102 @@ fn an_objects_text_class_and_unproven_types_are_counted_not_guessed() {
             );
         }
     }
+}
+
+#[test]
+fn a_coder_a_stream_or_a_buffer_the_models_cannot_stand_for_is_counted() {
+    const READER: &str =
+        "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V";
+    const WRITER: &str = "java/io/OutputStreamWriter#<init>(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V";
+    const JOIN: &str = "java/lang/String#join(Ljava/lang/CharSequence;[Ljava/lang/CharSequence;)Ljava/lang/String;";
+    const CONTAINS: &str = "java/lang/String#contains(Ljava/lang/CharSequence;)Z";
+    const REPLACE: &str = "java/lang/String#replace(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;";
+    const COLLECT: &str =
+        "java/util/stream/Stream#collect(Ljava/util/stream/Collector;)Ljava/lang/Object;";
+    let cases: &[(&str, &str)] = &[
+        ("custom_decoder_reader", READER),
+        ("custom_encoder_writer", WRITER),
+        ("custom_encoder_buffered_writer", WRITER),
+        ("custom_encoder_writer_subclass", WRITER),
+        ("custom_encoder_writer_reference", WRITER),
+        ("closed_file_stream", READER),
+        ("closed_nio_stream", READER),
+        ("closed_resource_stream", READER),
+        (
+            "closed_stream_charset_reader",
+            "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/Charset;)V",
+        ),
+        ("file_closed_after_reader", "java/io/Reader#read()I"),
+        ("resource_closed_after_reader", "java/io/Reader#read()I"),
+        (
+            "file_closed_under_buffered_reader",
+            "java/io/BufferedReader#readLine()Ljava/lang/String;",
+        ),
+        ("closed_reader_read_by_reference", "java/io/Reader#read()I"),
+        ("overwritten_after_reader", "java/io/Reader#read()I"),
+        ("recreated_before_reader", READER),
+        ("stream_read_after_reader", "java/io/InputStream#read()I"),
+        (
+            "stream_read_after_reader_read",
+            "java/io/InputStream#read()I",
+        ),
+        (
+            "resource_read_after_reader_read",
+            "java/io/InputStream#read()I",
+        ),
+        ("second_reader_of_a_stream", READER),
+        ("stream_closed_by_a_wrapper", READER),
+        (
+            "buffer_write_string",
+            "java/nio/file/Files#writeString(Ljava/nio/file/Path;Ljava/lang/CharSequence;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
+        ),
+        ("buffer_contains", CONTAINS),
+        ("buffer_contains_reference", CONTAINS),
+        ("buffer_replace_target", REPLACE),
+        ("buffer_replacement", REPLACE),
+        (
+            "buffer_delimiter_joining",
+            "java/util/stream/Collectors#joining(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;",
+        ),
+        ("buffer_elements_joining", COLLECT),
+        ("buffer_join_varargs", JOIN),
+        ("buffer_join_delimiter", JOIN),
+        (
+            "buffer_join_list",
+            "java/lang/String#join(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;",
+        ),
+        (
+            "buffer_writer_append",
+            "java/io/StringWriter#append(Ljava/lang/CharSequence;)Ljava/io/StringWriter;",
+        ),
+        (
+            "encode_over_the_buffer_bound",
+            "java/nio/charset/CharsetEncoder#encode(Ljava/nio/CharBuffer;)Ljava/nio/ByteBuffer;",
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (name, expected) in cases {
+        let (answer, counted) = run(name);
+        if !counted.iter().any(|call| call == expected) {
+            failed.push(format!("{name} counted {counted:?} (answer {answer:?})"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn the_plain_decoder_reader_is_answered_and_a_counted_one_leaves_its_stream() {
+    let (answer, counted) = run("resource_read_twice_through_decoder_readers");
+    assert_eq!(
+        answer,
+        Ok(Value::Ref(Some(
+            "answer = 42null;answer = 42null;97".into()
+        )))
+    );
+    assert!(counted.is_empty(), "{counted:?}");
+    let (answer, _) = run("stream_after_a_counted_reader");
+    assert!(
+        matches!(&answer, Ok(value) if format!("{value:?}").contains("255")),
+        "{answer:?}"
+    );
 }

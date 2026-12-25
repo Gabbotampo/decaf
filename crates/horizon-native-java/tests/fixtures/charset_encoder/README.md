@@ -14,7 +14,7 @@ $J/javac -cp classes -d classes Run.java
 $J/java -cp classes Run > java25.txt
 ```
 
-`java25.txt` is `Probe.rows()`, unedited: 541 rows, `label=answer`, one per line. Every row is
+`java25.txt` is `Probe.rows()`, unedited: 564 rows, `label=answer`, one per line. Every row is
 a call a mod makes; a failure prints `EXC <class>: <message>`, and a char above U+007E prints as
 `\uXXXX`. No row holds a lone surrogate as a string constant (this runtime reads one as U+FFFD, so
 such a constant is counted): the rows that need one spell it as hex code units
@@ -54,6 +54,11 @@ such a constant is counted): the rows that need one spell it as hex code units
   (message `null`) whatever the coder, before the coder is looked at. `x.reader.supplementary.first.unit`:
   the first unit of U+1F600 is its high surrogate; the second is the low one, which the model cannot
   hold, so it is counted (in the comments of `fixture_charset_encoder_counted.rs`).
+
+* Rows 541 to 563: `x.ctor.*`, the argument checks of the `InputStreamReader` and
+  `OutputStreamWriter` constructors (direct, by reference, from a subclass); `x.reader.file.helper`,
+  `.twice*`, `.lines.nio`, the plain decoder reader that stays answered (`.passed.to.jar.code`: handed to the jar's own code); `x.buffers.equals.string`,
+  `.listed`, `.jar.method`, the calls that take a `CharBuffer` as the object it is.
 
 `differential/` is the larger comparison the rows are a sample of: `Gen.java` prints the JDK's
 answer for 5.7 million coder inputs and `Check.rs` compares `src/charset_codec.rs` with each.
