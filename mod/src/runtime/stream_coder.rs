@@ -166,22 +166,27 @@ impl<H: Host> Runtime<'_, H> {
 
     /// `Some` for a call that must not be answered: counted. Also throws what the two
     /// constructors throw for their arguments, and records what the call does to a stream.
+    /// `special` for `invokespecial`: a constructor or a `super` call runs the method its
+    /// symbolic owner has, whatever the receiver's class overrides.
     pub(crate) fn guard_operands(
         &mut self,
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
+        special: bool,
     ) -> Result<Option<Value>, NativeError> {
         let constructor = r.name == "<init>";
+        // The object virtual dispatch selects a jar method on.
+        let selects = receiver.filter(|_| !special && !constructor);
         let mut count = constructor && unmodelled_coder(r, args)?;
-        count |= charset_coder::reads_char_buffer(self, r, receiver, args);
+        count |= charset_coder::reads_char_buffer(self, r, selects, args);
         let closing = r.name.starts_with("close");
         let readers = self.fields.contains_key(READERS);
         let reader_constructor = constructor && r.owner == READER;
         let wrapping = constructor && r.owner.starts_with("java/") && r.owner != READER;
         if (closing || readers || wrapping || reader_constructor)
             && r.owner != "java/util/Objects"
-            && !self.runs_jar_code(r, receiver)
+            && !self.runs_jar_code(r, selects)
         {
             let skip = usize::from(constructor && receiver.is_some());
             for operand in receiver.into_iter().chain(args).skip(skip) {

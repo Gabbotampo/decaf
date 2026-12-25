@@ -307,6 +307,64 @@ public class Probe {
   // The buffer an encoder answers in is bounded like `ByteBuffer.allocate`. JDK 25 answers
   // 18000002. A decoder's answer is never longer than its input array, so has no such case.
   public static Object encode_over_the_buffer_bound() throws Exception { return StandardCharsets.UTF_16.newEncoder().encode(CharBuffer.wrap(new char[9_000_000])).remaining(); }
+  // A `super` call runs the JDK's method, whatever the jar class overrides. JDK 25 answers in the
+  // comments.
+  static class SuperRead extends InputStreamReader {
+    SuperRead(InputStream in) { super(in, utf8()); }
+    public int read() throws IOException { return super.read(); }
+  }
+  static class SuperClose extends InputStreamReader {
+    SuperClose(InputStream in) { super(in, utf8()); }
+    public void close() throws IOException { super.close(); }
+  }
+  static class DeepClose extends SuperClose {
+    DeepClose(InputStream in) { super(in); }
+    public void close() throws IOException { super.close(); }
+  }
+  static class SameCtor extends InputStreamReader {
+    SameCtor(InputStream in, CharsetDecoder d) { super(in, d); }
+  }
+  static class ClosingStream extends FileInputStream {
+    ClosingStream(String name) throws Exception { super(abc(name).toFile()); }
+    public void close() throws IOException { super.close(); }
+  }
+  static class Draining extends BufferedInputStream {
+    Draining(InputStream in) { super(in); }
+  }
+  static class Counting extends FileInputStream {
+    Counting(String name) throws Exception { super(abc(name).toFile()); }
+    public int read() throws IOException { return super.read(); }
+  }
+  static class Appending extends StringWriter {
+    public StringWriter append(CharSequence text) { return super.append(text); }
+  }
+  static class QuietStream extends FileInputStream {
+    QuietStream(String name) throws Exception { super(abc(name).toFile()); }
+    public void close() {}
+  }
+  // IOException("Stream Closed")
+  public static Object super_read_of_a_closed_file() throws Exception { InputStream in = fis("sa"); Reader r = new SuperRead(in); in.close(); return r.read(); }
+  // 88
+  public static Object super_read_of_an_overwritten_file() throws Exception { Path p = abc("sb"); Reader r = new SuperRead(new FileInputStream(p.toFile())); Files.writeString(p, "XYZ"); return r.read(); }
+  // IOException("Stream Closed")
+  public static Object super_close_of_a_stream_before() throws Exception { InputStream in = new ClosingStream("sc"); in.close(); return new InputStreamReader(in, utf8()).read(); }
+  public static Object super_close_of_a_stream_after() throws Exception { InputStream in = new ClosingStream("sd"); Reader r = new InputStreamReader(in, utf8()); in.close(); return r.read(); }
+  // IOException("Stream closed")
+  public static Object super_close_of_a_reader() throws Exception { Reader r = new SuperClose(fis("se")); r.close(); return new BufferedReader(r).readLine(); }
+  public static Object super_close_two_levels() throws Exception { Reader r = new DeepClose(fis("sf")); r.close(); return new BufferedReader(r).readLine(); }
+  // "ABC,null" and "65,null": the first reader took every byte.
+  public static Object super_constructor_of_a_second_reader() throws Exception { InputStream in = fis("sg"); String a = new BufferedReader(new SameCtor(in, utf8())).readLine(); return a + "," + new BufferedReader(new SameCtor(in, utf8())).readLine(); }
+  public static Object super_constructor_after_a_read() throws Exception { InputStream in = fis("sh"); int a = new InputStreamReader(in, utf8()).read(); return a + "," + new BufferedReader(new SameCtor(in, utf8())).readLine(); }
+  // IOException("Stream Closed"): the wrapper closed the file.
+  public static Object super_constructor_of_a_wrapper() throws Exception { InputStream in = fis("si"); new Draining(in).close(); return new InputStreamReader(in, utf8()).read(); }
+  // -1: the reader took every byte.
+  public static Object super_read_of_a_taken_stream() throws Exception { InputStream in = new Counting("sk"); Reader r = new InputStreamReader(in, utf8()); r.read(); return in.read(); }
+  public static Object super_append_of_a_buffer() { Appending w = new Appending(); w.append(cb("ab")); return w.toString(); }
+  // 65: the override runs, and nothing is closed.
+  public static Object overridden_close_leaves_it_open() throws Exception { InputStream in = new QuietStream("sj"); in.close(); return new InputStreamReader(in, utf8()).read(); }
+  // "a\nb\n" for each: the model holds no line of an `Iterable`.
+  public static Object write_lines_of_buffers() throws Exception { Path p = Paths.get("wl"); Files.write(p, java.util.List.of(cb("a"), cb("b"))); return Files.exists(p) ? Files.readString(p) : ""; }
+  public static Object write_lines_of_strings() throws Exception { Path p = Paths.get("ws"); Files.write(p, java.util.List.of("a", "b"), StandardCharsets.UTF_8); return Files.exists(p) ? Files.readString(p) : ""; }
   // A counted constructor leaves the stream as it was: 255 either way.
   public static Object stream_after_a_counted_reader() throws Exception {
     InputStream in = Probe.class.getResourceAsStream("/binary.dat");
@@ -687,4 +745,53 @@ fn the_plain_decoder_reader_is_answered_and_a_counted_one_leaves_its_stream() {
         matches!(&answer, Ok(value) if format!("{value:?}").contains("255")),
         "{answer:?}"
     );
+}
+
+#[test]
+fn a_super_call_is_guarded_like_the_jdk_method_it_runs() {
+    const BUFFERED: &str = "java/io/BufferedReader#readLine()Ljava/lang/String;";
+    const READ: &str = "java/io/InputStreamReader#read()I";
+    const READER: &str =
+        "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V";
+    let cases: &[(&str, &str)] = &[
+        ("super_read_of_a_closed_file", READ),
+        ("super_read_of_an_overwritten_file", READ),
+        ("super_close_of_a_stream_before", READER),
+        ("super_close_of_a_stream_after", "java/io/Reader#read()I"),
+        ("super_close_of_a_reader", BUFFERED),
+        ("super_close_two_levels", BUFFERED),
+        ("super_constructor_of_a_second_reader", READER),
+        ("super_constructor_after_a_read", READER),
+        ("super_constructor_of_a_wrapper", READER),
+        (
+            "super_read_of_a_taken_stream",
+            "java/io/FileInputStream#read()I",
+        ),
+        (
+            "super_append_of_a_buffer",
+            "java/io/StringWriter#append(Ljava/lang/CharSequence;)Ljava/io/StringWriter;",
+        ),
+        (
+            "write_lines_of_buffers",
+            "java/nio/file/Files#write(Ljava/nio/file/Path;Ljava/lang/Iterable;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
+        ),
+        (
+            "write_lines_of_strings",
+            "java/nio/file/Files#write(Ljava/nio/file/Path;Ljava/lang/Iterable;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (name, expected) in cases {
+        let (answer, counted) = run(name);
+        if !counted.iter().any(|call| call == expected) {
+            failed.push(format!("{name} counted {counted:?} (answer {answer:?})"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    let (answer, counted) = run("overridden_close_leaves_it_open");
+    assert!(
+        matches!(&answer, Ok(value) if format!("{value:?}").contains("65")),
+        "{answer:?}"
+    );
+    assert!(counted.is_empty(), "{counted:?}");
 }

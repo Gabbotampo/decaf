@@ -325,7 +325,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = self.count_identity_set_operand(&r, Some(receiver), args)? {
             return Ok(value);
         }
-        if let Some(value) = self.guard_operands(&r, Some(receiver), args)? {
+        if let Some(value) = self.guard_operands(&r, Some(receiver), args, false)? {
             return Ok(value);
         }
         if self.host.is_chm_set(receiver)

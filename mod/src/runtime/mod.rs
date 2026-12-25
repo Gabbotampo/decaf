@@ -31534,7 +31534,7 @@ impl<H: Host> Runtime<'_, H> {
             values.extend_from_slice(args);
             // A constructor reference is guarded once its object exists (below).
             if callback.target.name != "<init>"
-                && let Some(value) = self.guard_operands(&callback.target, None, &values)?
+                && let Some(value) = self.guard_operands(&callback.target, None, &values, false)?
             {
                 return Ok(Some(value));
             }
@@ -31618,7 +31618,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 let object = self.new_object(&callback.target.owner);
                 if self
-                    .guard_operands(&callback.target, Some(&object), &values)?
+                    .guard_operands(&callback.target, Some(&object), &values, true)?
                     .is_some()
                 {
                     return Ok(Some(object));
@@ -36144,8 +36144,10 @@ impl<H: Host> Runtime<'_, H> {
                                 self.watch_whole_write(&path, bytes.is_empty());
                                 self.io_store_bytes(path, bytes)?;
                             }
-                            // Lines (`write(Path, Iterable)`) never reach the model's text.
+                            // Lines (`write(Path, Iterable)`) never reach the model's text:
+                            // counted. The file is still made, and the path still answered.
                             None => {
+                                self.host.unknown_operand_call(r)?;
                                 self.watch_change(&path, watch_service::Change::Unmodelled);
                                 self.io_store_file(path, text)?;
                             }
@@ -41400,8 +41402,10 @@ impl<H: Host> Runtime<'_, H> {
         // The stream and coder constructors' arguments, a decoder reader's stream and a
         // `CharBuffer` given as a `CharSequence` (`stream_coder.rs`).
         if dispatched.is_none()
-            && let Some(value) =
-                invoke_or_catch!(at, self.guard_operands(&r, receiver.as_ref(), &args))
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.guard_operands(&r, receiver.as_ref(), &args, op == 0xb7)
+            )
         {
             dispatched = Some(value);
         }

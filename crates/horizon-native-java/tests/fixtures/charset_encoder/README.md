@@ -72,3 +72,5 @@ low-level `encode(in, out, endOfInput)`, `decode`, `flush`, `flip`/`put`/`slice`
 modelled `CharBuffer`, an `InputStreamReader` over a decoder that is not UTF-8, not in the
 `RESET` state or already taken by a reader (and a `decode`/`reset` of a decoder a reader holds),
 and an `OutputStreamWriter` over any `CharsetEncoder`.
+It also checks that a `super` call or constructor is guarded like the JDK method it runs, and
+that the lines of `Files.write(Path, Iterable)` are counted.
