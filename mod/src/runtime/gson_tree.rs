@@ -163,6 +163,14 @@ pub(crate) fn is_json_element(value: &Value) -> bool {
     )
 }
 
+/// Whether `value` is a tree element that holds no other element.
+pub(crate) fn is_scalar_element(value: &Value) -> bool {
+    matches!(
+        value_kind(value),
+        Some(Kind::Primitive | Kind::Lazy | Kind::Null)
+    )
+}
+
 /// Whether `value` is the `JsonNull` this model built.
 pub(crate) fn is_json_null(value: &Value) -> bool {
     value_kind(value) == Some(Kind::Null)

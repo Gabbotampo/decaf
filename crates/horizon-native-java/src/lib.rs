@@ -18146,6 +18146,15 @@ impl Host for StdHost {
     }
 }
 
+/// Gson's refusal of a number, which it raises after writing what came before it.
+fn gson_throws_mid_write(error: &NativeError) -> bool {
+    matches!(
+        error,
+        NativeError::UncaughtException { class, .. }
+            if class == "java/lang/IllegalArgumentException"
+    )
+}
+
 fn modelled_writer_class(class: &str) -> bool {
     matches!(
         class,
@@ -30161,7 +30170,7 @@ impl<H: Host> Runtime<'_, H> {
         writer.apply_tree_style(&style.tree_style(), None);
         let prefix = gson_model::non_executable_prefix(style).unwrap_or("");
         let fragment = writer.raw_tree(format!("{prefix}{text}"))?;
-        writer.close_document()?;
+        writer.close_document(false)?;
         Ok(Some(fragment))
     }
 
@@ -37541,11 +37550,12 @@ impl<H: Host> Runtime<'_, H> {
             }
             ("close", "()V") => {
                 let target = self.gson_writers[&marker].target.clone();
+                let out_stays_open = target.starts_with("java/io/StringWriter#");
                 let result = self
                     .gson_writers
                     .get_mut(&marker)
                     .expect("writer exists")
-                    .close_document();
+                    .close_document(out_stays_open);
                 self.io_commit(&target);
                 result.map(|()| Some(Value::Void))
             }
@@ -37912,7 +37922,18 @@ impl<H: Host> Runtime<'_, H> {
                         style.html_safe = gson_tree_style.html_safe;
                         style.serialize_nulls = gson_tree_style.serialize_nulls;
                         style.lenient = strictness == gson_writer::Strictness::Lenient;
-                        let tree = self.gson_tree_json(value, &style, state.base_depth())?;
+                        // Gson streams into the writer, so a throw after a name or an
+                        // element leaves those behind: such a call is counted.
+                        let tree = match self.gson_tree_json(value, &style, state.base_depth()) {
+                            Err(error)
+                                if gson_throws_mid_write(&error)
+                                    && (state.has_deferred_name()
+                                        || !gson_tree::is_scalar_element(value)) =>
+                            {
+                                None
+                            }
+                            tree => tree?,
+                        };
                         let Some(tree) = tree else {
                             return self
                                 .host
@@ -37937,10 +37958,12 @@ impl<H: Host> Runtime<'_, H> {
                                 strictness,
                             });
                             let written = match tree {
-                                Some(text) => writer.raw_tree(text),
-                                // A `JsonNull` the tree text leaves to the writer: an
-                                // array element, or a member skipped with its name.
-                                None => writer.tree_null(style.serialize_nulls),
+                                Some(text) if !gson_tree::is_json_null(value) => {
+                                    writer.raw_tree(text)
+                                }
+                                // A `JsonNull` is the writer's `nullValue`: an array
+                                // element, or a member skipped with its name.
+                                _ => writer.tree_null(style.serialize_nulls),
                             };
                             writer.replace_call_options(own);
                             written?
@@ -37955,11 +37978,21 @@ impl<H: Host> Runtime<'_, H> {
                             && descriptor.ends_with(")V")
                             && descriptor.contains("Appendable") =>
                     {
-                        let Some(text) = self.gson_to_json_string(
-                            args.first().unwrap_or(&Value::Ref(None)),
-                            &style,
-                        )?
-                        else {
+                        let value = args.first().unwrap_or(&Value::Ref(None));
+                        // Gson streams into the `Appendable`: a throw inside a container,
+                        // or after the non-executable prefix, leaves text behind.
+                        let text = match self.gson_to_json_string(value, &style) {
+                            Err(error)
+                                if gson_throws_mid_write(&error)
+                                    && (gson_model::non_executable_prefix(&style).is_some()
+                                        || (matches!(value, Value::Host(_))
+                                            && !gson_tree::is_scalar_element(value))) =>
+                            {
+                                None
+                            }
+                            text => text?,
+                        };
+                        let Some(text) = text else {
                             return self
                                 .host
                                 .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)

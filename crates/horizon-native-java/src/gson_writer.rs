@@ -101,6 +101,9 @@ impl State {
             Strictness::Lenient => "LENIENT",
         });
     }
+    pub(crate) fn has_deferred_name(&self) -> bool {
+        self.deferred_name.is_some()
+    }
     pub(crate) fn base_depth(&self) -> usize {
         self.stack.len().saturating_sub(1)
     }
@@ -363,21 +366,31 @@ impl State {
         // Gson's primitive and Number overloads call writeDeferredName before
         // validating the value. A rejected number therefore consumes the name
         // and leaves the object in its dangling-name state.
-        let mut out = self.write_deferred_name()?;
+        // `value((Number) null)` is `nullValue()`, which may drop the name instead.
         if matches!(v, Value::Ref(None)) {
-            out.push_str(&self.before_value()?);
-            out.push_str("null");
-            return Ok(Some(out));
+            return self.null_value().map(Some);
         }
         let Some(text) = number_text(v) else {
             return Ok(None);
         };
-        if !self.is_lenient() && matches!(text.as_str(), "NaN" | "Infinity" | "-Infinity") {
+        let non_finite = matches!(text.as_str(), "NaN" | "Infinity" | "-Infinity");
+        let rejected = if non_finite {
+            !self.is_lenient()
+        } else {
+            !valid_number(&text)
+        };
+        // Gson writes a pending name before it rejects the number; an error here would
+        // lose that name, so such a call is counted.
+        if rejected && self.deferred_name.is_some() {
+            return Ok(None);
+        }
+        let mut out = self.write_deferred_name()?;
+        if !self.is_lenient() && non_finite {
             return Err(illegal_argument(&format!(
                 "Numeric values must be finite, but was {text}"
             )));
         }
-        if !matches!(text.as_str(), "NaN" | "Infinity" | "-Infinity") && !valid_number(&text) {
+        if !non_finite && !valid_number(&text) {
             return Err(illegal_argument(&format!(
                 "String created by {} is not a valid JSON number: {text}",
                 number_class(v)
@@ -390,13 +403,18 @@ impl State {
     pub(crate) fn raw_tree(&mut self, text: String) -> Result<String, NativeError> {
         self.raw(&text)
     }
-    pub(crate) fn close_document(&mut self) -> Result<(), NativeError> {
+    /// `JsonWriter.close`: `out` is closed, then an unfinished document throws and leaves the
+    /// writer as it was. Writing on is only possible when closing `out` does nothing
+    /// (`out_stays_open`: a `StringWriter`); otherwise the writer is left closed.
+    pub(crate) fn close_document(&mut self, out_stays_open: bool) -> Result<(), NativeError> {
         let incomplete = self.stack.len() > 1
             || self
                 .stack
                 .last()
                 .is_some_and(|s| *s != Scope::NonemptyDocument);
-        self.stack.clear();
+        if !(incomplete && out_stays_open) {
+            self.stack.clear();
+        }
         if incomplete {
             Err(NativeError::UncaughtException {
                 class: "java/io/IOException".into(),

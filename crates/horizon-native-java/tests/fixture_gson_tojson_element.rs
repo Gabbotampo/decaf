@@ -50,6 +50,7 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 /// - `nums*` and `typedCountNums*` rows listed below: a program class that extends
 ///   `ArrayList<Number>`, so Gson writes its elements with the `Number` adapter, not the one of
 ///   their runtime class. `typedOkNums*` (declared `List`/`Collection`) are answered.
+/// - `badNumber*`: a number Gson rejects after it has written a name or an element.
 /// - `attack*` rows listed below: attack rows a reviewer added (NaN through the
 ///   `Object`/`Appendable` paths, typed writes, a null tree).
 const COUNTED: &[&str] = &[
@@ -113,6 +114,11 @@ const COUNTED: &[&str] = &[
     "elemAdapterSuperclass",
     "elemAdapterOwn",
     "elemThread",
+    "badNumberArrayToWriter",
+    "badNumberAfterName",
+    "badNumberValueAfterName",
+    "badNumberArrayToAppendable",
+    "badNumberListToAppendable",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -307,6 +313,18 @@ public interface TypeAdapterFactory {
 "#,
     ),
     (
+        "com/google/gson/internal/LazilyParsedNumber.java",
+        r#"package com.google.gson.internal;
+public final class LazilyParsedNumber extends Number {
+    public LazilyParsedNumber(String value) {}
+    public int intValue() { return 0; }
+    public long longValue() { return 0; }
+    public float floatValue() { return 0; }
+    public double doubleValue() { return 0; }
+}
+"#,
+    ),
+    (
         "com/google/gson/reflect/TypeToken.java",
         "package com.google.gson.reflect;\npublic class TypeToken<T> {}\n",
     ),
@@ -479,7 +497,9 @@ fn every_probe_row_is_java_25_text_or_counted() {
 /// the runtime does not model; covers `typed*`, `typedCount*` and `attackTyped*`), or the plain
 /// tree write.
 fn counted_call_prefix(label: &str) -> &'static str {
-    if label.starts_with("typedCount") || label.starts_with("typed") || label.contains("Typed") {
+    if label == "badNumberValueAfterName" {
+        "com/google/gson/stream/JsonWriter#value("
+    } else if label.starts_with("typed") || label.starts_with("attackTyped") {
         "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
     } else {
         "com/google/gson/Gson#toJson("
@@ -501,7 +521,11 @@ fn counted_rows_name_the_gson_call() {
             &[],
             &mut host,
         );
-        let unknown = host.unknown_host_calls();
+        let mut unknown = host.unknown_host_calls();
+        // A counted write taints the `StringWriter` under it, so reading it back counts too.
+        if label.starts_with("badNumber") {
+            unknown.retain(|(call, _)| !call.starts_with("java/io/StringWriter#toString()"));
+        }
         let prefix = counted_call_prefix(label);
         assert!(
             !unknown.is_empty() && unknown.iter().all(|(call, _)| call.starts_with(prefix)),

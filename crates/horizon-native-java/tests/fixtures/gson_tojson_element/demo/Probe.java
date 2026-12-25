@@ -21,8 +21,10 @@ import com.google.gson.ToNumberPolicy;
 import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
 import com.google.gson.annotations.JsonAdapter;
+import com.google.gson.internal.LazilyParsedNumber;
 import com.google.gson.reflect.TypeToken;
 import com.google.gson.stream.JsonWriter;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
@@ -2163,6 +2165,180 @@ public final class Probe {
     return bothUntyped(l);
   }
 
+  static <C extends Collection<E>, E> C with(C collection, E element) {
+    collection.add(element);
+    return collection;
+  }
+
+  /* ---------------- a writer whose close failed, and numbers Gson rejects ---------------- */
+
+  /** A writer holding the name `a` whose `close` threw "Incomplete document". */
+  static JsonWriter unclosed(StringWriter w) throws IOException {
+    JsonWriter jw = new JsonWriter(w);
+    jw.beginObject();
+    jw.name("a");
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      w.write("!");
+    }
+    return jw;
+  }
+
+  public static String unclosedJsonNull() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = unclosed(w);
+    new Gson().toJson(JsonNull.INSTANCE, jw);
+    return w.toString();
+  }
+
+  public static String unclosedJsonNullNulls() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = unclosed(w);
+    new GsonBuilder().serializeNulls().create().toJson(JsonNull.INSTANCE, jw);
+    return w.toString();
+  }
+
+  public static String unclosedBufferedJsonNull() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(new BufferedWriter(w));
+    jw.beginObject();
+    jw.name("a");
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      w.write("!");
+    }
+    new Gson().toJson(JsonNull.INSTANCE, jw);
+    return w.toString();
+  }
+
+  public static String unclosedWritesOn() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = unclosed(w);
+    jw.value("z");
+    jw.endObject();
+    jw.close();
+    return w.toString();
+  }
+
+  public static String unclosedNullValues() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = unclosed(w);
+    jw.setSerializeNulls(false);
+    jw.value((Number) null);
+    jw.name("b");
+    jw.value((String) null);
+    jw.name("c");
+    jw.value((Boolean) null);
+    jw.name("d");
+    jw.nullValue();
+    jw.endObject();
+    return w.toString();
+  }
+
+  static String nullNumber(boolean serializeNulls) throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.setSerializeNulls(serializeNulls);
+    jw.beginObject();
+    jw.name("a");
+    jw.value((Number) null);
+    jw.endObject();
+    return w.toString();
+  }
+
+  public static String writerNullNumber() throws IOException {
+    return nullNumber(false) + nullNumber(true);
+  }
+
+  static JsonArray badNumbers() {
+    JsonArray a = new JsonArray();
+    a.add(1);
+    a.add(new JsonPrimitive(new LazilyParsedNumber("bad")));
+    return a;
+  }
+
+  static String thrown(Exception e, Object written) {
+    return e.getClass().getSimpleName() + "|" + written;
+  }
+
+  public static String badNumberArrayToWriter() {
+    StringWriter w = new StringWriter();
+    try {
+      withAdapter().create().toJson(badNumbers(), new JsonWriter(w));
+    } catch (Exception e) {
+      return thrown(e, w.toString());
+    }
+    return "ok|" + w;
+  }
+
+  public static String badNumberAfterName() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.beginObject();
+    jw.name("a");
+    try {
+      new Gson().toJson(new JsonPrimitive(new LazilyParsedNumber("bad")), jw);
+    } catch (Exception e) {
+      return thrown(e, w.toString());
+    }
+    return "ok|" + w;
+  }
+
+  public static String badNumberValueAfterName() throws IOException {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(w);
+    jw.beginObject();
+    jw.name("a");
+    try {
+      jw.value(Double.NaN);
+    } catch (Exception e) {
+      return thrown(e, w.toString());
+    }
+    return "ok|" + w;
+  }
+
+  public static String badNumberArrayToAppendable() {
+    StringBuilder w = new StringBuilder("<<");
+    try {
+      new Gson().toJson(badNumbers(), w);
+    } catch (Exception e) {
+      return thrown(e, w.toString());
+    }
+    return "ok|" + w;
+  }
+
+  public static String badNumberListToAppendable() {
+    StringBuilder w = new StringBuilder("<<");
+    try {
+      new Gson().toJson((Object) with(new ArrayList<Object>(), badNumbers()), w);
+    } catch (Exception e) {
+      return thrown(e, w.toString());
+    }
+    return "ok|" + w;
+  }
+
+  public static String badNumberRootToWriter() {
+    StringWriter w = new StringWriter();
+    try {
+      new Gson().toJson(new JsonPrimitive(new LazilyParsedNumber("bad")), new JsonWriter(w));
+    } catch (Exception e) {
+      return thrown(e, w.toString());
+    }
+    return "ok|" + w;
+  }
+
+  public static String badNumberRootToAppendable() {
+    StringBuilder w = new StringBuilder("<<");
+    try {
+      new Gson().toJson(new JsonPrimitive(new LazilyParsedNumber("bad")), w);
+    } catch (Exception e) {
+      return thrown(e, w.toString());
+    }
+    return "ok|" + w;
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -2429,6 +2605,19 @@ public final class Probe {
     row(b, "elemAdapterSuperclass", Probe::elemAdapterSuperclass);
     row(b, "elemAdapterOwn", Probe::elemAdapterOwn);
     row(b, "elemThread", Probe::elemThread);
+    row(b, "unclosedJsonNull", Probe::unclosedJsonNull);
+    row(b, "unclosedJsonNullNulls", Probe::unclosedJsonNullNulls);
+    row(b, "unclosedBufferedJsonNull", Probe::unclosedBufferedJsonNull);
+    row(b, "unclosedWritesOn", Probe::unclosedWritesOn);
+    row(b, "unclosedNullValues", Probe::unclosedNullValues);
+    row(b, "writerNullNumber", Probe::writerNullNumber);
+    row(b, "badNumberArrayToWriter", Probe::badNumberArrayToWriter);
+    row(b, "badNumberAfterName", Probe::badNumberAfterName);
+    row(b, "badNumberValueAfterName", Probe::badNumberValueAfterName);
+    row(b, "badNumberArrayToAppendable", Probe::badNumberArrayToAppendable);
+    row(b, "badNumberListToAppendable", Probe::badNumberListToAppendable);
+    row(b, "badNumberRootToWriter", Probe::badNumberRootToWriter);
+    row(b, "badNumberRootToAppendable", Probe::badNumberRootToAppendable);
     return b.toString();
   }
 
