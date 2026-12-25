@@ -795,6 +795,14 @@ fn invoke_encoder<H: Host>(
                 return Ok(Some(new_buffer(rt, HostKind::ByteBuffer, array, 0, 0, 0)));
             }
             let coded = codec::encode(charset, remaining, coder.actions, &coder.replacement);
+            // The answer buffer is bounded like `ByteBuffer.allocate`: counted before the
+            // coder or the input move.
+            let total = coded.output.len();
+            let capacity =
+                codec::capacity(remaining.len(), charset.average_bytes_per_char(), total);
+            if coded.failure.is_none() && capacity > MAX_ALLOCATION {
+                return Ok(None);
+            }
             coder.state = if coded.failure.is_some() {
                 State::End
             } else {
@@ -805,9 +813,6 @@ fn invoke_encoder<H: Host>(
             if let Some(failure) = coded.failure {
                 return Err(thrown(failure.class(), Some(&failure.message())));
             }
-            let total = coded.output.len();
-            let capacity =
-                codec::capacity(remaining.len(), charset.average_bytes_per_char(), total);
             let mut bytes = coded.output;
             bytes.resize(capacity, 0);
             let array = new_byte_array(rt, bytes);
@@ -984,12 +989,29 @@ pub(super) fn claim_decoder_for_reader<H: Host>(rt: &mut Runtime<'_, H>, value: 
     }
 }
 
-/// Whether `value` is a `CharsetEncoder`: an `OutputStreamWriter` over one is left to the host,
-/// which counts it. The JDK's writer encodes through that very object, in its charset, with its
-/// actions and replacement, and throws `IllegalStateException` for one that is not in the `RESET`
-/// state; the writer model only writes the charsets a `Charset` argument names.
-pub(super) fn is_encoder(value: &Value) -> bool {
-    matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharsetEncoder)
+/// Whether `value` is a `CharBuffer` of this model.
+pub(crate) fn is_char_buffer(value: &Value) -> bool {
+    matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharBuffer)
+}
+
+/// Whether the call hands a `CharBuffer`, alone or in an array, to a `CharSequence` parameter
+/// of a method that is not the jar's own. The models behind those read a `String`, and took a
+/// buffer for empty text. `CharsetEncoder.canEncode` reads it.
+pub(super) fn reads_char_buffer<H: Host>(
+    rt: &Runtime<'_, H>,
+    r: &MethodRef,
+    receiver: Option<&Value>,
+    args: &[Value],
+) -> bool {
+    r.descriptor.contains("Ljava/lang/CharSequence;")
+        && !(r.owner == ENCODER && r.name == "canEncode")
+        && args.iter().any(|value| {
+            is_char_buffer(value)
+                || rt
+                    .owned_array(value)
+                    .is_some_and(|values| values.iter().any(is_char_buffer))
+        })
+        && !rt.runs_jar_code(r, receiver)
 }
 
 /// Whether `value` is a `CharsetDecoder`.
