@@ -36546,17 +36546,6 @@ impl<H: Host> Runtime<'_, H> {
         Ok(())
     }
 
-    /// Answer the bounded `java.io` and `java.nio.file` surface config code
-    /// reaches.
-    ///
-    /// The native path never touches the host filesystem: files a jar writes
-    /// live in [`Runtime::io_files`] for the lifetime of that jar host, so a
-    /// bootstrap that saves defaults and reads them back sees its own bytes and
-    /// nothing else. A read of a path no callback has written reports the
-    /// exception Java would raise. Readers keep their text in
-    /// [`Runtime::string_readers`], which is also what `Gson.fromJson(Reader,
-    /// Class)` reads; writers append into [`Runtime::io_writers`], which is
-    /// what `Gson.toJson(value, Appendable)` writes.
     /// The class whose behaviour a call on the writer or stream `marker` has: a program subclass
     /// is the JDK class it extends. One that declares `write` or `append` keeps its own name, and
     /// its calls are counted where they depend on the class: the JDK's writers call those on
@@ -36586,6 +36575,17 @@ impl<H: Host> Runtime<'_, H> {
         jdk_class.to_owned()
     }
 
+    /// Answer the bounded `java.io` and `java.nio.file` surface config code
+    /// reaches.
+    ///
+    /// The native path never touches the host filesystem: files a jar writes
+    /// live in [`Runtime::io_files`] for the lifetime of that jar host, so a
+    /// bootstrap that saves defaults and reads them back sees its own bytes and
+    /// nothing else. A read of a path no callback has written reports the
+    /// exception Java would raise. Readers keep their text in
+    /// [`Runtime::string_readers`], which is also what `Gson.fromJson(Reader,
+    /// Class)` reads; writers append into [`Runtime::io_writers`], which is
+    /// what `Gson.toJson(value, Appendable)` writes.
     fn invoke_io(
         &mut self,
         r: &MethodRef,
