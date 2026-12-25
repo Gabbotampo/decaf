@@ -368,6 +368,158 @@ public final class Probe {
         out += listed.test(new T("f"));
         return out + "|" + log;
     }
+
+    static String tried(Supplier<Object> op) {
+        try { return String.valueOf(op.get()); }
+        catch (NullPointerException e) { return "NPE"; }
+        catch (UnsupportedOperationException e) { return "UOE"; }
+        catch (IndexOutOfBoundsException e) { return e.getMessage(); }
+    }
+
+    /// A `null` varargs array, directly and through a factory reference.
+    public static String nullVarargs() {
+        Function<Object[], List<Object>> lists = List::of;
+        Function<Object[], Set<Object>> sets = Set::of;
+        Function<Map.Entry<Object, Object>[], Map<Object, Object>> entries = Map::ofEntries;
+        Object[] none = null;
+        List<Object[]> streamed = new ArrayList<>();
+        streamed.add(null);
+        return att(() -> List.of((Object[]) null)) + att(() -> Set.of((Object[]) null))
+            + att(() -> Map.ofEntries((Map.Entry<Object, Object>[]) null)) + att(() -> List.of(none)) + att(() -> Set.of(none))
+            + att(() -> lists.apply(null)) + att(() -> sets.apply(null)) + att(() -> entries.apply(null))
+            + att(() -> streamed.stream().map(List::of).toList());
+    }
+
+    static String viewRefs(Map<Object, Object> m) {
+        BiPredicate<Collection<Object>, Object> unbound = Collection::contains;
+        Predicate<Collection<?>> keys = m.keySet()::containsAll, values = m.values()::containsAll;
+        return inRefs(m.keySet()) + "," + tried(() -> unbound.test(m.values(), "v")) + ","
+            + tried(() -> unbound.test(m.values(), null)) + "," + valueRefs(m.values()) + "," + entryRefs((Collection) m.entrySet()) + ","
+            + tried(() -> keys.test(List.of(new Key(1)))) + "," + tried(() -> keys.test(Arrays.asList(new Key(1), null))) + ","
+            + tried(() -> keys.test(Arrays.asList(new Key(5), null))) + "," + tried(() -> values.test(List.of("v")));
+    }
+
+    static String valueRefs(Collection<Object> c) {
+        Predicate<Object> in = c::contains;
+        return tried(() -> in.test("v")) + "," + tried(() -> in.test("w")) + "," + tried(() -> in.test(null));
+    }
+
+    static String entryRefs(Collection<Object> c) {
+        Predicate<Object> in = c::contains;
+        return tried(() -> in.test(Map.entry(new Key(1), "v"))) + "," + tried(() -> in.test(Map.entry(new Key(1), "w")))
+            + "," + tried(() -> in.test(null));
+    }
+
+    /// References through the map views of an immutable map compare with `equals`.
+    public static String mapViewReferences() {
+        Map<Object, Object> one = Map.of(new Key(1), "v");
+        return viewRefs(one) + "|" + viewRefs(Collections.unmodifiableMap(one)) + "|" + viewRefs(Collections.synchronizedMap(one))
+            + "|" + viewRefs(Collections.unmodifiableMap(Collections.synchronizedMap(one)))
+            + "|" + viewRefs(Map.of()) + "|" + viewRefs(Stream.of("v").collect(Collectors.toUnmodifiableMap(x -> new Key(1), x -> x)));
+    }
+
+    /// `containsAll` on the views of an immutable map and on a `copyOf` set
+    /// compares with `equals` and stops at the first absent element.
+    public static String viewContainsAll() {
+        Map<Object, Object> one = Map.of(new Key(1), new Key(2));
+        Set<Object> copy = Set.copyOf(List.of(1, 2)), words = Set.copyOf(List.of("a", "b", "c"));
+        Map<Object, Object> map = Map.copyOf(Map.of(1, 2));
+        return tried(() -> one.keySet().containsAll(List.of(new Key(1)))) + tried(() -> one.values().containsAll(List.of(new Key(2))))
+            + tried(() -> one.keySet().containsAll(List.of(new Key(1), new Key(9)))) + tried(() -> one.keySet().containsAll(Set.of(new Key(1))))
+            + tried(() -> one.entrySet().containsAll(List.of()))
+            + tried(() -> copy.containsAll(Arrays.asList(3, null))) + tried(() -> copy.containsAll(Arrays.asList(1, null)))
+            + tried(() -> copy.containsAll(Arrays.asList(null, 3))) + tried(() -> words.containsAll(Arrays.asList("a", "z", null)))
+            + tried(() -> Collections.unmodifiableSet(copy).containsAll(Arrays.asList(3, null)))
+            + tried(() -> map.keySet().containsAll(Arrays.asList(3, null))) + tried(() -> map.keySet().containsAll(Arrays.asList(1, null)))
+            + tried(() -> map.values().containsAll(Arrays.asList(1, null))) + tried(() -> map.values().containsAll(Arrays.asList(2, null)));
+    }
+
+    static String searches(List<Object> l) {
+        Predicate<Object> in = l::contains;
+        Function<Object, Integer> first = l::indexOf, last = l::lastIndexOf;
+        Predicate<Collection<?>> all = l::containsAll;
+        return tried(() -> l.contains(new Key(1))) + "," + tried(() -> l.indexOf(new Key(1))) + "," + tried(() -> l.lastIndexOf(new Key(1)))
+            + "," + tried(() -> l.contains(null)) + "," + tried(() -> l.indexOf(null)) + "," + tried(() -> l.lastIndexOf(null))
+            + "," + tried(() -> in.test(new Key(1))) + "," + tried(() -> in.test(new Key(9))) + "," + tried(() -> in.test(null))
+            + "," + tried(() -> first.apply(new Key(1))) + "," + tried(() -> last.apply(new Key(1))) + "," + tried(() -> first.apply(null))
+            + "," + tried(() -> l.containsAll(Arrays.asList(new Key(1), null))) + "," + tried(() -> l.containsAll(Arrays.asList(new Key(99), null)))
+            + "," + tried(() -> all.test(List.of(new Key(2))));
+    }
+
+    static List<Object> three() { return List.of(new Key(1), new Key(2), new Key(1)); }
+
+    /// Reversed views search as their list does, `null` included.
+    public static String reversedLists() {
+        return searches(three().reversed()) + "|" + searches(List.of((Object) new Key(1), new Key(2)).reversed())
+            + "|" + searches(List.of((Object) new Key(1)).reversed()) + "|" + searches(List.of().reversed())
+            + "|" + searches(elevenKeys().reversed()) + "|" + searches(List.of(new Object[] {new Key(1), new Key(2)}).reversed())
+            + "|" + searches(List.copyOf(new ArrayList<>(three())).reversed())
+            + "|" + searches(Stream.of((Object) new Key(1), new Key(2)).toList().reversed())
+            + "|" + searches(Collections.unmodifiableList(three().reversed())) + "|" + searches(Collections.synchronizedList(three().reversed()))
+            + "|" + searches(Collections.synchronizedList(three()).reversed()) + "|" + searches(three().reversed().reversed());
+    }
+
+    /// Method references to the searches of lists the program can change.
+    public static String listReferences() {
+        return searches(new ArrayList<>(three())) + "|" + searches(new LinkedList<>(three()))
+            + "|" + searches(new ArrayList<>(three()).reversed()) + "|" + searches(new LinkedList<>(three()).reversed())
+            + "|" + searches(Arrays.asList(new Key(1), new Key(2))) + "|" + searches(Collections.unmodifiableList(new ArrayList<>(three())));
+    }
+
+    static String logged(Supplier<Object> op) {
+        log.setLength(0);
+        String answer = tried(op);
+        return answer + "/" + log;
+    }
+
+    static String order(List<Object> l) {
+        return logged(() -> l.contains(new T("b"))) + " " + logged(() -> l.indexOf(new T("b"))) + " " + logged(() -> l.lastIndexOf(new T("b")))
+            + " " + logged(() -> l.contains(l.get(0))) + " " + logged(() -> l.indexOf(l.get(l.size() - 1)))
+            + " " + logged(() -> l.lastIndexOf(l.get(0))) + " " + logged(() -> l.contains(null))
+            + " " + logged(() -> l.containsAll(List.of(new T("b"), new T("c"))));
+    }
+
+    static List<Object> letters() { return List.of(new T("a"), new T("b"), new T("c"), new T("d")); }
+
+    /// The `equals` calls of a reversed view and its sub-lists, in order.
+    public static String reversedCalls() {
+        List<Object> list = Stream.of((Object) new T("a"), new T("b"), new T("c"), new T("d")).toList();
+        return order(letters().reversed()) + "|" + order(new ArrayList<>(letters()).reversed())
+            + "|" + order(new LinkedList<>(letters()).reversed()) + "|" + order(list.reversed()) + "|" + order(list)
+            + "|" + order(list.subList(1, 3)) + "|" + order(list.reversed().subList(1, 3))
+            + "|" + order(letters().reversed().subList(1, 3)) + "|" + order(letters().reversed().subList(0, 3).subList(1, 3))
+            + "|" + order(new ArrayList<>(letters()).reversed().subList(1, 3))
+            + "|" + order(Collections.unmodifiableList(letters().reversed()).subList(1, 3))
+            + "|" + order(List.of((Object) new T("a"), new T("b")).reversed())
+            + "|" + logged(() -> letters().reversed().equals(new ArrayList<>(List.of(new T("d"), new T("c"), new T("b"), new T("a")))));
+    }
+
+    /// A reversed view's `subList`, and `Stream.toList()`'s, as objects.
+    public static String reversedSubLists() {
+        List<Object> list = three(), sub = list.reversed().subList(0, 2);
+        List<Object> streamed = Stream.of((Object) 1, 2, 3).toList().subList(0, 2);
+        return (sub instanceof List) + "," + ((Object) sub instanceof RandomAccess) + "," + sub.getClass().getName() + ","
+            + sub.reversed().getClass().getName() + "," + sub + "," + sub.size() + "," + sub.equals(List.of(new Key(1), new Key(2)))
+            + "," + tried(() -> sub.add(1)) + "," + tried(() -> sub.remove(new Key(1))) + "," + tried(() -> list.reversed().remove(new Key(1)))
+            + "," + tried(() -> list.reversed().subList(0, 4)) + "," + tried(() -> list.reversed().subList(2, 1))
+            + "," + tried(() -> streamed.add(4)) + "," + streamed.contains(null) + "," + streamed + "," + list;
+    }
+
+    enum Shade { RED }
+
+    /// `containsValue` of a literal or cached box that is the stored value,
+    /// directly and through an unmodifiable view.
+    public static String identityValues() {
+        IdentityHashMap<Object, Object> m = new IdentityHashMap<>();
+        m.put("k", "v");
+        m.put(Shade.RED, 1);
+        m.put("two", 2);
+        Map<Object, Object> view = Collections.unmodifiableMap(m);
+        IdentityHashMap<Object, Object> made = new IdentityHashMap<>();
+        made.put("k", new Integer(1));
+        return m.containsValue("v") + "," + view.containsValue("v") + "," + m.containsValue(1) + "," + view.containsValue(2)
+            + "," + view.containsValue(3) + "," + made.containsValue(1);
+    }
 }
 "#;
 
@@ -743,6 +895,56 @@ fn immutable_lookups_through_views_and_factories() {
                 "NPENPENPENPEvNPENPEtrueNPENPENPENPENPENPEtrueNPEvNPENPENPENPENPENPENPEfalsefalse",
             ),
             ("containsAllNull", "NPENPENPENPEtrueNPE"),
+        ],
+    );
+}
+
+/// A `null` varargs array throws, and references through the map views of an
+/// immutable map, `containsAll` on them and `containsValue` of a stored
+/// literal answer as Java does.
+#[test]
+fn immutable_views_and_null_varargs() {
+    assert_exact(
+        "immutable-views-and-null-varargs",
+        &[
+            ("nullVarargs", "NPENPENPENPENPENPENPENPENPE"),
+            (
+                "mapViewReferences",
+                "true,false,NPE,true,NPE,true,false,NPE,true,false,NPE,true,NPE,false,true|true,false,NPE,true,NPE,true,false,NPE,true,false,false,true,NPE,false,true|true,false,NPE,true,NPE,true,false,NPE,true,false,NPE,true,NPE,false,true|true,false,NPE,true,NPE,true,false,NPE,true,false,false,true,NPE,false,true|false,false,NPE,false,NPE,false,false,NPE,false,false,false,false,false,false,false|true,false,NPE,true,NPE,true,false,NPE,true,false,NPE,true,NPE,false,true",
+            ),
+            (
+                "viewContainsAll",
+                "truetruefalsetruetruefalseNPENPEfalsefalsefalseNPEfalseNPE",
+            ),
+            ("identityValues", "true,true,true,true,false,false"),
+        ],
+    );
+}
+
+/// Reversed views and their sub-lists search as their list does (the same
+/// `equals` calls, `null` refused or not), also through method references,
+/// as do the lists a program can change.
+#[test]
+fn reversed_lists_search_like_their_list() {
+    assert_exact(
+        "reversed-lists-search-like-their-list",
+        &[
+            (
+                "reversedLists",
+                "true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,1,1,NPE,NPE,NPE,true,false,NPE,1,1,NPE,NPE,false,true|true,0,0,NPE,NPE,NPE,true,false,NPE,0,0,NPE,NPE,false,false|false,-1,-1,NPE,NPE,NPE,false,false,NPE,-1,-1,NPE,false,false,false|true,10,10,NPE,NPE,NPE,true,true,NPE,10,10,NPE,NPE,false,true|true,1,1,NPE,NPE,NPE,true,false,NPE,1,1,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,1,1,false,-1,-1,true,false,false,1,1,-1,false,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true",
+            ),
+            (
+                "listReferences",
+                "true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,0,false,-1,-1,true,false,false,0,0,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true",
+            ),
+            (
+                "reversedCalls",
+                "true/ebeb 2/ebebeb 2/ebeb true/ededed 3/eaeaea 0/ededed NPE/ true/ebebececec|true/ebeb 2/ebebeb 2/ebeb true/edededed 3/eaeaeaea 0/edededed false/ true/ebebececec|true/ebeb 2/ebebeb 2/ebeb true/edededed 3/eaeaeaea 0/edededed false/ true/ebebececec|true/ebeb 2/ebebeb 2/ebeb true/ededed 3/eaeaea 0/ededed false/ true/ebebececec|true/ebeb 1/ebeb 1/ebebeb true/ 3/ededed 0/eaeaea false/ true/ebebececec|true/eb 0/eb 0/ebeb true/ 1/ec 0/eb false/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec false/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec NPE/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec NPE/ true/ebecec|true/eb 1/ebeb 1/eb true/ecec 1/ebeb 0/ecec false/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec NPE/ true/ebecec|true/ebeb 0/eb 0/ebeb true/ebeb 1/eaea 0/ebeb NPE/ false/ebebecec|true/edecebea",
+            ),
+            (
+                "reversedSubLists",
+                "true,false,java.util.ReverseOrderListView,java.util.ImmutableCollections$SubList,[Key[id=1], Key[id=2]],2,true,UOE,UOE,UOE,Range [0, 4) out of bounds for length 3,Range [2, 1) out of bounds for length 3,UOE,false,[1, 2],[Key[id=1], Key[id=2], Key[id=1]]",
+            ),
         ],
     );
 }

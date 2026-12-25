@@ -46,6 +46,10 @@ struct ListRules {
     array_list: bool,
     /// `indexOf(null)` throws `NullPointerException`.
     null_hostile: bool,
+    /// A reversed view, whose `contains` is its list's own: it searches from
+    /// the view's end. Its `indexOf`/`lastIndexOf` are the list's
+    /// `lastIndexOf`/`indexOf`, which already search in the view's order.
+    reversed: bool,
 }
 
 const ARRAY_LIST: ListRules = ListRules {
@@ -53,30 +57,35 @@ const ARRAY_LIST: ListRules = ListRules {
     equals_shortcut: true,
     array_list: true,
     null_hostile: false,
+    reversed: false,
 };
 const ABSTRACT_LIST: ListRules = ListRules {
     index_shortcut: false,
     equals_shortcut: false,
     array_list: false,
     null_hostile: false,
+    reversed: false,
 };
 const COPY_ON_WRITE: ListRules = ListRules {
     index_shortcut: false,
     equals_shortcut: true,
     array_list: false,
     null_hostile: false,
+    reversed: false,
 };
 const LIST_12: ListRules = ListRules {
     index_shortcut: false,
     equals_shortcut: true,
     array_list: false,
     null_hostile: true,
+    reversed: false,
 };
 const LIST_N: ListRules = ListRules {
     index_shortcut: true,
     equals_shortcut: true,
     array_list: false,
     null_hostile: true,
+    reversed: false,
 };
 
 /// A host list: its rules, and the list it delegates to when it is an
@@ -114,6 +123,22 @@ impl<H: Host> Runtime<'_, H> {
             return None;
         }
         let marker = expect_ref(value)?;
+        // `equals` and `hashCode` are `AbstractList`'s over the view; the
+        // searches are its list's (`sequenced.rs`).
+        if let Some(base) = self.host.reversed_view_source(marker) {
+            let (base, _) = self.root_map_of_view(crate::runtime::jar_object::stored_value(&base));
+            let base = self.host_list(&base)?;
+            return Some(HostList {
+                rules: ListRules {
+                    index_shortcut: base.rules.index_shortcut,
+                    null_hostile: base.rules.null_hostile,
+                    reversed: !base.rules.reversed,
+                    ..ABSTRACT_LIST
+                },
+                view: false,
+                unmodifiable: base.unmodifiable,
+            });
+        }
         let class = self.host_collection_class(value)?;
         let rules = match class.as_str() {
             "java/util/ArrayList" => {
@@ -164,8 +189,17 @@ impl<H: Host> Runtime<'_, H> {
             | "com/google/common/collect/RegularImmutableList"
             | "com/google/common/collect/SingletonImmutableList"
             | "com/google/common/collect/ImmutableList$SubList" => {
-                let rules = if class == "java/util/ImmutableCollections$SubList" {
-                    LIST_N
+                // `ListN` and its sub-lists allow `null` when
+                // `Stream.toList()` made them.
+                let rules = if matches!(
+                    class.as_str(),
+                    "java/util/ImmutableCollections$ListN"
+                        | "java/util/ImmutableCollections$SubList"
+                ) {
+                    ListRules {
+                        null_hostile: self.host.is_jdk_list_of(marker),
+                        ..LIST_N
+                    }
                 } else if !self.host.is_jdk_list_of(marker) {
                     ABSTRACT_LIST
                 } else if class == "java/util/ImmutableCollections$List12" {
@@ -324,7 +358,7 @@ impl<H: Host> Runtime<'_, H> {
     /// refuses to look up, or it is a host handle, whose `equals` is its
     /// kind's row: equal handles may have different keys (two copies of one
     /// `Field`, `host_ref.rs`), so their text never answers "not equal".
-    fn jar_equals(&self, value: &Value) -> bool {
+    pub(crate) fn jar_equals(&self, value: &Value) -> bool {
         matches!(value, Value::Ref(None) | Value::Host(_)) || self.runs_jar_equals(value)
     }
 
@@ -811,7 +845,7 @@ impl<H: Host> Runtime<'_, H> {
             };
             let elements = self.collection_elements(collection)?;
             return Ok(Some(
-                self.list_index_of(rules, &elements, element, false)? >= 0,
+                self.list_index_of(rules, &elements, element, rules.reversed)? >= 0,
             ));
         }
         if self.host_collection_kind(collection) != Some(CollectionKind::Set) {
@@ -883,7 +917,10 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             list.rules
         };
-        let immutable = list.view || list.unmodifiable;
+        // A reversed view's mutators write its list: `sequenced.rs`.
+        let reversed_view = expect_ref(receiver)
+            .is_some_and(|marker| self.host.reversed_view_source(marker).is_some());
+        let immutable = list.view || list.unmodifiable || reversed_view;
         match (r.name.as_str(), r.descriptor.as_str(), args) {
             ("hashCode", "()I", []) => {
                 let Some(hash) = self.list_hash_code(receiver)? else {
@@ -916,7 +953,11 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 }
                 let elements = self.collection_elements(receiver)?;
-                let index = self.list_index_of(rules, &elements, needle, name == "lastIndexOf")?;
+                let from_end = match name {
+                    "contains" => rules.reversed,
+                    name => name == "lastIndexOf",
+                };
+                let index = self.list_index_of(rules, &elements, needle, from_end)?;
                 Ok(Some(Value::Int(if name == "contains" {
                     i32::from(index >= 0)
                 } else {
@@ -946,7 +987,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 let elements = self.collection_elements(receiver)?;
                 for value in &wanted {
-                    if self.list_index_of(rules, &elements, value, false)? < 0 {
+                    if self.list_index_of(rules, &elements, value, rules.reversed)? < 0 {
                         return Ok(Some(Value::Int(0)));
                     }
                 }

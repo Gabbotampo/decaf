@@ -15765,13 +15765,13 @@ impl Host for StdHost {
                 // search (#558).
                 if matches!(argument, Value::Ref(None))
                     && expect_ref(receiver).is_some_and(|marker| {
-                        matches!(
-                            jar_object::collection_class(marker),
-                            "java/util/ImmutableCollections$List12"
-                                | "java/util/ImmutableCollections$SubList"
-                        ) || (jar_object::collection_class(marker)
-                            == "java/util/ImmutableCollections$ListN"
-                            && self.is_jdk_list_of(marker))
+                        jar_object::collection_class(marker)
+                            == "java/util/ImmutableCollections$List12"
+                            || (matches!(
+                                jar_object::collection_class(marker),
+                                "java/util/ImmutableCollections$ListN"
+                                    | "java/util/ImmutableCollections$SubList"
+                            ) && self.is_jdk_list_of(marker))
                     })
                 {
                     return Err(NativeError::UncaughtException {
@@ -15827,13 +15827,13 @@ impl Host for StdHost {
                 let raw = Self::argument(r, args, 0)?;
                 if matches!(raw, Value::Ref(None))
                     && expect_ref(receiver).is_some_and(|marker| {
-                        matches!(
-                            jar_object::collection_class(marker),
-                            "java/util/ImmutableCollections$List12"
-                                | "java/util/ImmutableCollections$SubList"
-                        ) || (jar_object::collection_class(marker)
-                            == "java/util/ImmutableCollections$ListN"
-                            && self.is_jdk_list_of(marker))
+                        jar_object::collection_class(marker)
+                            == "java/util/ImmutableCollections$List12"
+                            || (matches!(
+                                jar_object::collection_class(marker),
+                                "java/util/ImmutableCollections$ListN"
+                                    | "java/util/ImmutableCollections$SubList"
+                            ) && self.is_jdk_list_of(marker))
                     })
                 {
                     return Err(NativeError::UncaughtException {
@@ -15863,13 +15863,13 @@ impl Host for StdHost {
                 let raw = Self::argument(r, args, 0)?;
                 if matches!(raw, Value::Ref(None))
                     && expect_ref(receiver).is_some_and(|marker| {
-                        matches!(
-                            jar_object::collection_class(marker),
-                            "java/util/ImmutableCollections$List12"
-                                | "java/util/ImmutableCollections$SubList"
-                        ) || (jar_object::collection_class(marker)
-                            == "java/util/ImmutableCollections$ListN"
-                            && self.is_jdk_list_of(marker))
+                        jar_object::collection_class(marker)
+                            == "java/util/ImmutableCollections$List12"
+                            || (matches!(
+                                jar_object::collection_class(marker),
+                                "java/util/ImmutableCollections$ListN"
+                                    | "java/util/ImmutableCollections$SubList"
+                            ) && self.is_jdk_list_of(marker))
                     })
                 {
                     return Err(NativeError::UncaughtException {

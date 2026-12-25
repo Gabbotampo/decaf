@@ -2332,11 +2332,19 @@ impl<H: Host> Runtime<'_, H> {
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
         let varargs = r.descriptor.starts_with("([");
+        // `List.of((Object[]) null)`, `Set.of`, `Map.ofEntries`: each reads
+        // the array's length first.
+        if varargs
+            && matches!(
+                (r.owner.as_str(), r.name.as_str()),
+                ("java/util/List" | "java/util/Set", "of") | ("java/util/Map", "ofEntries")
+            )
+            && args.first() == Some(&Value::Ref(None))
+        {
+            return Err(thrown("java/lang/NullPointerException", None));
+        }
         let array = |runtime: &Self| -> Option<Vec<Value>> {
             let array = args.first()?;
-            if *array == Value::Ref(None) {
-                return None;
-            }
             runtime.array(array).ok().map(std::borrow::Cow::into_owned)
         };
         match (r.owner.as_str(), r.name.as_str()) {
@@ -2521,12 +2529,85 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// `containsAll` on a `copyOf` set or on a `keySet`/`values`/`entrySet`
+    /// of an immutable map, when a jar `equals` or a `null` is asked for: one
+    /// `contains` after another until one is `false` (`AbstractCollection`),
+    /// each compared, refused or counted as that call is on its own. The
+    /// host's own matched by identity. `None` when the order to ask in isn't
+    /// settled (a collection of two or more that is no list), and for every
+    /// other receiver: a laid-out `Set.of` probes for itself.
+    fn immutable_contains_all(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let ("containsAll", [wanted]) = (r.name.as_str(), args) else {
+            return Ok(None);
+        };
+        let Some(kind) = self.host_collection_kind(wanted) else {
+            return Ok(None);
+        };
+        let looked_up = self.root_map_of_view(receiver.clone()).0;
+        let Some(marker) = expect_ref(&looked_up).cloned() else {
+            return Ok(None);
+        };
+        let immutable = |runtime: &Self, marker: &str| {
+            marker.starts_with("java/util/ImmutableCollections$")
+                || runtime.host.is_jdk_list_of(marker)
+        };
+        let applies = match self.host.view_copy_source(&marker) {
+            Some(source) => {
+                let (map, _) = self.root_map_of_view(crate::jar_object::stored_value(&source));
+                expect_ref(&map).is_some_and(|map| immutable(self, map))
+            }
+            None => {
+                let laid_out = match self.probed_kind(&looked_up) {
+                    Some((_, table)) => {
+                        self.host.store_probe_table(&marker, table);
+                        true
+                    }
+                    None => false,
+                };
+                !laid_out
+                    && immutable(self, &marker)
+                    && self.host_collection_kind(&looked_up)
+                        == Some(object_methods::CollectionKind::Set)
+            }
+        };
+        if !applies {
+            return Ok(None);
+        }
+        let wanted = self.collection_elements(wanted)?;
+        if (wanted.len() > 1 && kind != object_methods::CollectionKind::List)
+            || !wanted.iter().any(|value| self.jar_equals(value))
+        {
+            return Ok(None);
+        }
+        for element in wanted {
+            let found = self.call_virtual(
+                jdk_call::Site::Interface,
+                "java/util/Collection",
+                "contains",
+                "(Ljava/lang/Object;)Z",
+                receiver,
+                &[element],
+            )?;
+            if found != Value::Int(1) {
+                return Ok(Some(Value::Int(0)));
+            }
+        }
+        Ok(Some(Value::Int(1)))
+    }
+
     /// A method reference to a lookup (`map::get`, `set::contains`) on a JDK
     /// immutable collection or an identity collection, also through the
-    /// synchronized and unmodifiable views over them, runs the direct call's
-    /// chain, so it compares as that call does or is counted (#752); the
-    /// host's own `Map#get` matches keys by object identity or equality alone.
-    /// `Ok(None)` for every other member and receiver.
+    /// synchronized and unmodifiable views over them and through an immutable
+    /// map's `keySet`/`values`/`entrySet`, runs the direct call's chain, so it
+    /// compares as that call does or is counted (#752); the host's own
+    /// `Map#get` matches keys by object identity or equality alone. So does a
+    /// search of any list (a reversed view or a sub-list too): the host's
+    /// compared by identity. `Ok(None)` for every other member and receiver.
     pub(crate) fn invoke_immutable_lookup_reference(
         &mut self,
         target: &MethodRef,
@@ -2536,16 +2617,43 @@ impl<H: Host> Runtime<'_, H> {
         if !is_lookup(target) {
             return Ok(None);
         }
-        let root = self.root_map_of_view(receiver.clone()).0;
+        let mut root = self.root_map_of_view(receiver.clone()).0;
+        if let Some(source) = expect_ref(&root).and_then(|view| self.host.view_copy_source(view)) {
+            root = self
+                .root_map_of_view(crate::jar_object::stored_value(&source))
+                .0;
+        }
         let immutable = expect_ref(&root).is_some_and(|marker| {
             marker.starts_with("java/util/ImmutableCollections$")
                 || self.host.is_jdk_list_of(marker)
         });
-        if !immutable && !self.tracks_identity_args(receiver) {
+        // A jar class's own list is left to its own body below.
+        let list_search = target.owner.starts_with("java/util/")
+            && matches!(
+                target.name.as_str(),
+                "contains" | "containsAll" | "indexOf" | "lastIndexOf"
+            )
+            && self.host_collection_kind(receiver) == Some(object_methods::CollectionKind::List);
+        if !immutable && !list_search && !self.tracks_identity_args(receiver) {
             return Ok(None);
         }
+        // `ArrayList::contains` names a class, `List::contains` an interface.
+        let site = if matches!(
+            target.owner.as_str(),
+            "java/util/Collection"
+                | "java/util/SequencedCollection"
+                | "java/util/List"
+                | "java/util/Set"
+                | "java/util/Map"
+                | "java/util/Queue"
+                | "java/util/Deque"
+        ) {
+            jdk_call::Site::Interface
+        } else {
+            jdk_call::Site::Virtual
+        };
         self.call_virtual(
-            jdk_call::Site::Interface,
+            site,
             &target.owner,
             &target.name,
             &target.descriptor,
@@ -2618,6 +2726,9 @@ impl<H: Host> Runtime<'_, H> {
                     args,
                     identity_args,
                 );
+            }
+            if let Some(answer) = self.immutable_contains_all(r, receiver, args)? {
+                return Ok(Some(answer));
             }
             if let Some(answer) = self.null_hostile_lookup(r, receiver, args)? {
                 return Ok(Some(answer));
@@ -3855,12 +3966,21 @@ impl<H: Host> Runtime<'_, H> {
             let Some(value) = args.first() else {
                 return Ok(None);
             };
-            let ambiguous = entries
+            let stored: Vec<Value> = entries.iter().skip(1).step_by(2).cloned().collect();
+            let ambiguous = stored
                 .iter()
-                .skip(1)
-                .step_by(2)
                 .any(|stored| self.identity_unknown(value, stored));
             if ambiguous {
+                // One stored value proved to be `value` itself (the same
+                // literal or cached box) settles it, whatever the others are.
+                let (_, tokens) = self.load_identity_tokens(marker.as_deref(), stored.len());
+                let token = identity_args.first().and_then(Option::as_ref);
+                let held = stored.iter().zip(&tokens).any(|(stored, held)| {
+                    self.identity_match(value, token, stored, held.as_ref()) == IdentityMatch::Same
+                });
+                if held {
+                    return Ok(Some(Value::Int(1)));
+                }
                 return self.count_identity_call(r, receiver).map(Some);
             }
             return Ok(None);
