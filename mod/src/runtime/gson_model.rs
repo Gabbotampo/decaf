@@ -1032,7 +1032,10 @@ impl<H: Host> Runtime<'_, H> {
                 // One EnumTypeAdapter name path serves values and map keys.
                 if let Some(name) = self.gson_enum_text(value) {
                     Some(format!("\"{}\"", style.escape(&name)))
-                } else if let Some(kind) = gson_marker_kind(self.host, value, tree_mode) {
+                } else if gson_marker_kind(self.host, value, tree_mode).is_some() {
+                    let Some(kind) = self.gson_collection_kind(value, tree_mode) else {
+                        return Ok(None);
+                    };
                     let values = runtime_collection_values(self.host, value)?;
                     // A raw collection root's elements are `Object`s.
                     let element = if values.is_empty() || (depth == 0 && style.raw_root) {
@@ -1053,7 +1056,7 @@ impl<H: Host> Runtime<'_, H> {
                     && self.class(class).is_some()
                 {
                     self.gson_fields_text(class, marker, style, depth, tree_mode, held)?
-                } else if !tree_mode && is_runtime_object(value) {
+                } else if is_runtime_object(value) {
                     // The marker names an object, not its text: Java writes something else.
                     None
                 } else {
@@ -1499,6 +1502,9 @@ impl<H: Host> Runtime<'_, H> {
             if !self.gson_held_writes_as_runtime(element, &value, tree_mode) {
                 return Ok(None);
             }
+            let Some(key_text) = self.gson_map_key_text(&key)? else {
+                return Ok(None);
+            };
             if !style.serialize_nulls() && self.gson_writes_null(&value) {
                 continue;
             }
@@ -1510,9 +1516,6 @@ impl<H: Host> Runtime<'_, H> {
             }
             first = false;
             out.push_str(&style.line(depth + 1));
-            let Some(key_text) = self.gson_map_key_text(&key) else {
-                return Ok(None);
-            };
             out.push('"');
             out.push_str(&style.escape(&key_text));
             out.push('"');
@@ -1707,13 +1710,52 @@ impl<H: Host> Runtime<'_, H> {
             .or(Some(name))
     }
 
-    fn gson_map_key_text(&self, key: &Value) -> Option<String> {
-        if let Some(marker) = expect_ref(key)
-            && (marker.starts_with("enum/") || self.enum_constants.contains_key(marker))
-        {
-            return self.gson_enum_text(key);
+    /// A map key as Gson names it: `String.valueOf(key)`, so an enum constant by its
+    /// `toString` and not by its `@SerializedName`. `None` when that text is not known.
+    fn gson_map_key_text(&mut self, key: &Value) -> Result<Option<String>, NativeError> {
+        match key {
+            Value::Host(_) => self.java_text(key, "Ljava/lang/Object;", GSON, "toJson"),
+            Value::Ref(Some(marker)) if marker.starts_with("enum/") => {
+                self.java_text(key, "Ljava/lang/Object;", GSON, "toJson")
+            }
+            Value::Ref(Some(_)) if is_runtime_object(key) => Ok(None),
+            _ => Ok(Some(value_text(key))),
         }
-        Some(value_text(key))
+    }
+
+    /// Whether Gson writes the collection `value` as a `"map"` or a `"list"`. A program class
+    /// is what its supertypes make it (`new HashMap<>() {{ … }}` is a map). `None` when they do
+    /// not say, or when the class hands Gson another view of itself than the one the host holds.
+    fn gson_collection_kind(&self, value: &Value, tree_mode: bool) -> Option<&'static str> {
+        let kind = gson_marker_kind(self.host, value, tree_mode)?;
+        let Some(class) =
+            crate::runtime::jar_object::object_class(value).filter(|class| self.class(class).is_some())
+        else {
+            return Some(kind);
+        };
+        let is = |wanted| self.held_classes_implement(class, wanted) == Some(true);
+        let (kind, view, descriptor) = if is("java/util/Collection") {
+            ("list", "iterator", "()Ljava/util/Iterator;")
+        } else if is("java/util/Map") {
+            ("map", "entrySet", "()Ljava/util/Set;")
+        } else {
+            return None;
+        };
+        let mut current = class;
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            let Some(file) = self.class(current) else {
+                return Some(kind);
+            };
+            if file
+                .methods
+                .iter()
+                .any(|method| method.name == view && method.descriptor == descriptor)
+            {
+                return None;
+            }
+            current = &file.super_name;
+        }
+        None
     }
 
     fn gson_field_name(
@@ -1842,6 +1884,7 @@ fn is_runtime_object(value: &Value) -> bool {
     }
 }
 
+const GSON: &str = "com/google/gson/Gson";
 const JSON_ADAPTER: &str = "Lcom/google/gson/annotations/JsonAdapter;";
 
 /// JDK classes a program class can extend that Gson writes with an adapter of their own.

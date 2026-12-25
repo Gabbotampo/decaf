@@ -23,6 +23,7 @@ import com.google.gson.ToNumberPolicy;
 import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
 import com.google.gson.annotations.JsonAdapter;
+import com.google.gson.annotations.SerializedName;
 import com.google.gson.internal.LazilyParsedNumber;
 import com.google.gson.reflect.TypeToken;
 import com.google.gson.stream.JsonWriter;
@@ -34,6 +35,11 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.EnumMap;
+import java.util.TreeMap;
+import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -3438,6 +3444,264 @@ public final class Probe {
     b.append(label).append('=').append(esc(text)).append('\n');
   }
 
+  // ---- Program maps, map keys and JDK objects in a tree. ----
+
+  enum KeyMode { FAST, @SerializedName("slow_mode") SLOW }
+
+  enum KeyLoud { ONE { int n() { return 1; } }, TWO; int n() { return 0; }
+    @Override public String toString() { return "loud-" + name(); } }
+
+  enum KeyBody { LEFT { int n() { return 1; } }, @SerializedName("r") RIGHT { int n() { return 2; } }; abstract int n(); }
+
+  record KeyRec(String a, int b) {}
+
+  static class KeyText { @Override public String toString() { return "key \"text\""; } }
+
+  static class NamedMap extends HashMap<String, Integer> { int own = 9; }
+
+  static class ValueMap<V> extends LinkedHashMap<String, V> {}
+
+  static class NullMap extends LinkedHashMap<String, KeyRec> {}
+
+  static class HidingMap extends LinkedHashMap<String, Integer> {
+    @Override public Set<Map.Entry<String, Integer>> entrySet() { return new HashMap<String, Integer>().entrySet(); }
+  }
+
+  static class ShoutList extends ArrayList<String> {
+    @Override public Iterator<String> iterator() { return List.of("shout").iterator(); }
+  }
+
+  static class MapFields {
+    NamedMap named = new NamedMap();
+    Map<String, Integer> plain = new HashMap<>() {{ put("dbl", 1); }};
+    ValueMap<KeyRec> values = new ValueMap<>();
+    MapFields() { named.put("n", 1); values.put("v", new KeyRec("x", 2)); }
+  }
+
+  static class IdField { java.util.UUID id = new java.util.UUID(1L, 2L); }
+
+  static Map<String, Integer> fill(Map<String, Integer> map) {
+    for (String key : new String[] {"zeta", "a", "key4", "Q", "mid", "dbl", "m1", "m2", "longer key", "e"}) {
+      map.put(key, key.length());
+    }
+    return map;
+  }
+
+  static <K> Map<K, Integer> one(K key) {
+    Map<K, Integer> map = new LinkedHashMap<>();
+    map.put(key, 1);
+    return map;
+  }
+
+  static Map<String, Integer> dropped() {
+    Map<String, Integer> map = fill(new NamedMap());
+    map.remove("a");
+    map.remove("mid");
+    map.put("again", 0);
+    return map;
+  }
+
+  static Map<String, KeyRec> nulls() {
+    NullMap map = new NullMap();
+    map.put("none", null);
+    map.put("some", new KeyRec(null, 1));
+    return map;
+  }
+
+  static Map<String, Map<String, Integer>> one2(Map<String, Integer> value) {
+    Map<String, Map<String, Integer>> map = new LinkedHashMap<>();
+    map.put("in", value);
+    return map;
+  }
+
+  static List<String> shout() {
+    ShoutList list = new ShoutList();
+    list.add("quiet");
+    return list;
+  }
+
+  public static String mapSubAnonymous() {
+    return new Gson().toJson(new HashMap<String, Integer>() {{ put("dbl", 1); }});
+  }
+
+  public static String mapSubAnonymousPretty() {
+    return new GsonBuilder().setPrettyPrinting().create().toJson(new HashMap<String, Integer>() {{ put("dbl", 1); put("b", 2); }});
+  }
+
+  public static String mapSubAnonymousTree() {
+    return new Gson().toJsonTree(new HashMap<String, Integer>() {{ put("dbl", 1); }}).toString();
+  }
+
+  public static String mapSubNamed() {
+    return new Gson().toJson(fill(new NamedMap()));
+  }
+
+  public static String mapSubRemoved() {
+    return new Gson().toJson(dropped());
+  }
+
+  public static String mapSubLinked() {
+    return new Gson().toJson(fill(new LinkedHashMap<>() {}));
+  }
+
+  public static String mapSubSorted() {
+    return new Gson().toJson(fill(new TreeMap<String, Integer>(Comparator.reverseOrder()) {}));
+  }
+
+  public static String mapSubEmpty() {
+    return new Gson().toJson(new NamedMap());
+  }
+
+  public static String mapSubNull() {
+    return new Gson().toJson(nulls());
+  }
+
+  public static String mapSubNullKept() {
+    return new GsonBuilder().serializeNulls().create().toJson(nulls());
+  }
+
+  public static String mapSubFields() {
+    return new Gson().toJson(new MapFields());
+  }
+
+  public static String mapSubFieldsTree() {
+    return new Gson().toJsonTree(new MapFields()).toString();
+  }
+
+  public static String mapSubInList() {
+    return new Gson().toJson(new ArrayList<>(List.of(fill(new NamedMap()), new NamedMap())));
+  }
+
+  public static String mapSubInMap() {
+    return new Gson().toJson(one2(fill(new NamedMap())));
+  }
+
+  public static String mapSubHiding() {
+    return new Gson().toJson(fill(new HidingMap()));
+  }
+
+  public static String listSubIterator() {
+    return new Gson().toJson(shout());
+  }
+
+  public static String mapKeyEnum() {
+    return new Gson().toJson(one(KeyMode.SLOW));
+  }
+
+  public static String mapKeyEnumMap() {
+    return new Gson().toJson(new EnumMap<KeyMode, Integer>(Map.of(KeyMode.SLOW, 1)));
+  }
+
+  public static String mapKeyEnumTree() {
+    return new Gson().toJsonTree(one(KeyMode.SLOW)).toString();
+  }
+
+  public static String mapKeyEnumPlain() {
+    return new Gson().toJson(one(KeyMode.FAST));
+  }
+
+  public static String mapKeyEnumText() {
+    return new Gson().toJson(one(KeyLoud.TWO));
+  }
+
+  public static String mapKeyEnumTextBody() {
+    return new Gson().toJson(one(KeyLoud.ONE));
+  }
+
+  public static String mapKeyEnumBody() {
+    return new Gson().toJson(one(KeyBody.RIGHT));
+  }
+
+  public static String mapKeyRecord() {
+    return new Gson().toJson(one(new KeyRec("x", 2)));
+  }
+
+  public static String mapKeyText() {
+    return new Gson().toJson(one(new KeyText()));
+  }
+
+  public static String mapKeyTextTree() {
+    return new Gson().toJsonTree(one(new KeyText())).toString();
+  }
+
+  public static String mapKeyUuid() {
+    return new Gson().toJson(one(new java.util.UUID(1L, 2L)));
+  }
+
+  public static String mapKeyUuidTree() {
+    return new Gson().toJsonTree(one(new java.util.UUID(1L, 2L))).toString();
+  }
+
+  public static String mapKeyFloat() {
+    return new Gson().toJson(one(1.5f));
+  }
+
+  public static String mapKeyDouble() {
+    return new Gson().toJson(one(2.0));
+  }
+
+  public static String mapKeyChar() {
+    return new Gson().toJson(one('c'));
+  }
+
+  public static String mapKeyBoolean() {
+    return new Gson().toJson(one(true));
+  }
+
+  public static String mapKeyLong() {
+    return new Gson().toJson(one(5L));
+  }
+
+  public static String mapKeyNull() {
+    return new Gson().toJson(one((String) null));
+  }
+
+  public static String mapKeyList() {
+    return new Gson().toJson(one(new ArrayList<>(List.of(1, "a"))));
+  }
+
+  public static String mapKeySpelled() {
+    return new Gson().toJson(one("java/util/UUID#1"));
+  }
+
+  public static String uuidField() {
+    return new Gson().toJson(new IdField());
+  }
+
+  public static String uuidFieldTree() {
+    return new Gson().toJsonTree(new IdField()).toString();
+  }
+
+  public static String uuidTree() {
+    return new Gson().toJsonTree(new java.util.UUID(1L, 2L)).toString();
+  }
+
+  public static String uuidListTree() {
+    return new Gson().toJsonTree(new ArrayList<>(List.of(new java.util.UUID(1L, 2L)))).toString();
+  }
+
+  public static String builderTree() {
+    return new Gson().toJsonTree(new StringBuilder("sb")).toString();
+  }
+
+  static class CharsetField { Object charset = StandardCharsets.UTF_16LE; }
+
+  static class LazyField { Object number = new LazilyParsedNumber("12.50"); }
+
+  static class TextFields { String id = "java/util/UUID#1"; String at = "a/b#c"; Object text = "path/x"; }
+
+  public static String charsetTree() {
+    return new Gson().toJsonTree(new CharsetField()).toString();
+  }
+
+  public static String lazyFieldTree() {
+    return new Gson().toJsonTree(new LazyField()).toString();
+  }
+
+  public static String stringFieldTree() {
+    return new Gson().toJsonTree(new TextFields()).toString();
+  }
+
   public static String rows() {
     StringBuilder b = new StringBuilder();
     row(b, "defaultConfig", Probe::defaultConfig);
@@ -3815,6 +4079,50 @@ public final class Probe {
     row(b, "paramOkSame", Probe::paramOkSame);
     row(b, "paramOkInterface", Probe::paramOkInterface);
     row(b, "paramDate", Probe::paramDate);
+    row(b, "mapSubAnonymous", Probe::mapSubAnonymous);
+    row(b, "mapSubAnonymousPretty", Probe::mapSubAnonymousPretty);
+    row(b, "mapSubAnonymousTree", Probe::mapSubAnonymousTree);
+    row(b, "mapSubNamed", Probe::mapSubNamed);
+    row(b, "mapSubRemoved", Probe::mapSubRemoved);
+    row(b, "mapSubLinked", Probe::mapSubLinked);
+    row(b, "mapSubSorted", Probe::mapSubSorted);
+    row(b, "mapSubEmpty", Probe::mapSubEmpty);
+    row(b, "mapSubNull", Probe::mapSubNull);
+    row(b, "mapSubNullKept", Probe::mapSubNullKept);
+    row(b, "mapSubFields", Probe::mapSubFields);
+    row(b, "mapSubFieldsTree", Probe::mapSubFieldsTree);
+    row(b, "mapSubInList", Probe::mapSubInList);
+    row(b, "mapSubInMap", Probe::mapSubInMap);
+    row(b, "mapSubHiding", Probe::mapSubHiding);
+    row(b, "listSubIterator", Probe::listSubIterator);
+    row(b, "mapKeyEnum", Probe::mapKeyEnum);
+    row(b, "mapKeyEnumMap", Probe::mapKeyEnumMap);
+    row(b, "mapKeyEnumTree", Probe::mapKeyEnumTree);
+    row(b, "mapKeyEnumPlain", Probe::mapKeyEnumPlain);
+    row(b, "mapKeyEnumText", Probe::mapKeyEnumText);
+    row(b, "mapKeyEnumTextBody", Probe::mapKeyEnumTextBody);
+    row(b, "mapKeyEnumBody", Probe::mapKeyEnumBody);
+    row(b, "mapKeyRecord", Probe::mapKeyRecord);
+    row(b, "mapKeyText", Probe::mapKeyText);
+    row(b, "mapKeyTextTree", Probe::mapKeyTextTree);
+    row(b, "mapKeyUuid", Probe::mapKeyUuid);
+    row(b, "mapKeyUuidTree", Probe::mapKeyUuidTree);
+    row(b, "mapKeyFloat", Probe::mapKeyFloat);
+    row(b, "mapKeyDouble", Probe::mapKeyDouble);
+    row(b, "mapKeyChar", Probe::mapKeyChar);
+    row(b, "mapKeyBoolean", Probe::mapKeyBoolean);
+    row(b, "mapKeyLong", Probe::mapKeyLong);
+    row(b, "mapKeyNull", Probe::mapKeyNull);
+    row(b, "mapKeyList", Probe::mapKeyList);
+    row(b, "mapKeySpelled", Probe::mapKeySpelled);
+    row(b, "uuidField", Probe::uuidField);
+    row(b, "uuidFieldTree", Probe::uuidFieldTree);
+    row(b, "uuidTree", Probe::uuidTree);
+    row(b, "uuidListTree", Probe::uuidListTree);
+    row(b, "builderTree", Probe::builderTree);
+    row(b, "charsetTree", Probe::charsetTree);
+    row(b, "lazyFieldTree", Probe::lazyFieldTree);
+    row(b, "stringFieldTree", Probe::stringFieldTree);
     return b.toString();
   }
 

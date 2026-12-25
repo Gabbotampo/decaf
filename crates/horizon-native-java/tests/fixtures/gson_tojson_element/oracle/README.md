@@ -127,3 +127,10 @@ component comes from the declared type, an `Object`'s array from its own class, 
 runtime class. An unbound variable is `Object` whatever its bound.
 `ok*`: ordinary fields, records, self-referencing generics, arrays in a tree and a parameterised collection interface,
 which stay answered.
+
+`mapSub*`, `listSubIterator`: a program class that extends a map, named or anonymous (`new HashMap<>() {{ put(…); }}`),
+is written as a map, in its own order; one that overrides the `entrySet` or `iterator` Gson reads is counted.
+`mapKey*`: a map key is named by `String.valueOf`, so an enum constant by its `toString` and not by its
+`@SerializedName`, and a record or `UUID` by its text. `uuid*`, `builderTree`, `charsetTree`, `lazyFieldTree`: a JDK or
+Gson object the model cannot write is counted in `toJsonTree` as in `toJson`. `stringFieldTree`: strings spelled like
+such an object are strings.

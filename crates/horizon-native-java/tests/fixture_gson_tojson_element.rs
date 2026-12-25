@@ -63,7 +63,22 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 ///   over the value's class (and `Date`'s adapter wins over a subclass). `*Ok*` rows are answered.
 /// - `attack*` rows listed below: attack rows a reviewer added (NaN through the
 ///   `Object`/`Appendable` paths, typed writes, a null tree).
+/// - `mapSubHiding`, `listSubIterator`: a program collection that overrides the `entrySet` or
+///   `iterator` Gson reads. `mapSubFieldsTree`: a record in a tree. The other `mapSub*` and all
+///   `mapKey*` rows are answered.
+/// - `uuid*`, `builderTree`, `charsetTree`, `lazyFieldTree`: a `UUID`, `StringBuilder`, `Charset`
+///   or `LazilyParsedNumber` value; a tree used to hold its marker text.
 const COUNTED: &[&str] = &[
+    "mapSubHiding",
+    "listSubIterator",
+    "mapSubFieldsTree",
+    "uuidField",
+    "uuidFieldTree",
+    "uuidTree",
+    "uuidListTree",
+    "builderTree",
+    "charsetTree",
+    "lazyFieldTree",
     "nanDefault",
     "infinityInArray",
     "objectWithAdapter",
@@ -362,6 +377,18 @@ public class FormattingStyle {
         "package com.google.gson;\npublic enum ToNumberPolicy implements ToNumberStrategy { DOUBLE, BIG_DECIMAL }\n",
     ),
     (
+        "com/google/gson/annotations/SerializedName.java",
+        r#"package com.google.gson.annotations;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.FIELD, ElementType.METHOD})
+public @interface SerializedName {
+    String value();
+    String[] alternate() default {};
+}
+"#,
+    ),
+    (
         "com/google/gson/annotations/JsonAdapter.java",
         r#"package com.google.gson.annotations;
 @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
@@ -576,7 +603,9 @@ fn every_probe_row_is_java_25_text_or_counted() {
 /// the runtime does not model; covers `typed*`, `typedCount*` and `attackTyped*`), or the plain
 /// tree write. A row that calls `toJsonTree` counts it and then the write of its unknown result.
 fn counted_call_prefix(label: &str) -> &'static str {
-    if label.starts_with("tree") || label == "genSuperNumber" || label == "genSuperArray" {
+    if label.ends_with("Tree") {
+        "com/google/gson/Gson#toJsonTree("
+    } else if label.starts_with("tree") || label == "genSuperNumber" || label == "genSuperArray" {
         "com/google/gson/Gson#toJson"
     } else if label.starts_with("typed") || label.starts_with("attackTyped") {
         "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
@@ -673,7 +702,8 @@ fn objects_held_as_text_are_counted() {
 }
 
 /// Two classes made each other's superclass by patching `Cycle$First`'s `super_class` (no JVM
-/// loads them): the walk for the element type argument ends.
+/// loads them, so there is no answer to give): the walks over the chain end, and the call is
+/// counted.
 #[test]
 fn a_cyclic_superclass_chain_ends() {
     const CYCLE: &str = r#"package demo;
@@ -703,8 +733,11 @@ public class Cycle {
         &[],
         &mut host,
     );
+    assert!(text.is_ok(), "{text:?}");
     assert!(
-        matches!(&text, Ok(Value::Ref(Some(text))) if text == "[]"),
+        host.unknown_host_calls()
+            .iter()
+            .any(|(call, _)| call.starts_with("com/google/gson/Gson#toJson(")),
         "{text:?}"
     );
 }
