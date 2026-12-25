@@ -24,7 +24,7 @@ $J/java -cp "out:$G" demo.Probe > crates/horizon-native-java/tests/fixtures/gson
 The Rust fixture compiles the same `Probe.java` with `javac --release 21` against signature-only copies of the Gson
 API it calls and ships only `demo/`, so each Gson call reaches the runtime's model. Compiled against the real jar and
 against the copies, `javap -c -p` of `demo.Probe` and its nested classes gives the same `invoke*`, `getstatic`, `new`,
-`ldc` and `checkcast` instructions (3723 lines, identical apart from constant-pool indices).
+`ldc` and `checkcast` instructions (5253 such instructions, identical apart from constant-pool indices).
 
 ## What the rows show
 
@@ -120,3 +120,10 @@ or map), keeps a declared type's adapter for a `null` and over a reflective runt
 local class's, a `@JsonAdapter`'s, `Number`'s), and runs a `@JsonAdapter` of a class, an enum or a field. The runtime
 answers `null` for an excluded value and counts what a `@JsonAdapter` or such a declared type would write. A
 `@JsonAdapter` that only deserializes changes nothing on the way out. `markerCharset`: a `Charset`, counted.
+`tree*`, `gen*`, `wild*`, `param*`: `toJsonTree` of program collections and arrays; fields whose type variables a
+generic superclass or parameterised type binds; wildcards and parameterised types, under which Gson keeps the declared
+adapter whatever the value's class is (only the declared class's fields, `{}` for an interface). An array field's
+component comes from the declared type, an `Object`'s array from its own class, and each element is asked for its
+runtime class. An unbound variable is `Object` whatever its bound.
+`ok*`: ordinary fields, records, self-referencing generics, arrays in a tree and a parameterised collection interface,
+which stay answered.

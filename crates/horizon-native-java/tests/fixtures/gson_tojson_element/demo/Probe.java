@@ -34,6 +34,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -2844,6 +2845,583 @@ public final class Probe {
     return plain(StandardCharsets.UTF_8);
   }
 
+  /* ---------------- `toJsonTree`, arrays, type variables and held generic types ---------------- */
+
+  static String tree(Object src) {
+    return new Gson().toJson(new Gson().toJsonTree(src));
+  }
+
+  static Seven2 seven() {
+    return new Seven2();
+  }
+
+  static final class HoldTags {
+    NullTags l = with(new NullTags(), null);
+  }
+
+  static final class IntArrays extends ArrayList<int[]> {}
+
+  static final class Rows extends ArrayList<List<String>> {}
+
+  static final class ObjectSlot {
+    Object a;
+
+    ObjectSlot(Object a) {
+      this.a = a;
+    }
+  }
+
+  static final class ObjectArraySlot {
+    Object[] a = new Number[] {seven()};
+  }
+
+  static final class NumberArraySlot {
+    Number[] a = new Seven2[] {seven()};
+  }
+
+  static class Gen<T> {
+    T v;
+
+    Gen() {}
+
+    Gen(T v) {
+      this.v = v;
+    }
+  }
+
+  static final class NumGen extends Gen<Number> {
+    NumGen() {
+      super(seven());
+    }
+  }
+
+  static final class StringGen extends Gen<String> {
+    StringGen() {
+      super("s");
+    }
+  }
+
+  static class MidGen<U> extends Gen<U> {
+    MidGen(U u) {
+      super(u);
+    }
+  }
+
+  static final class LowGen extends MidGen<Number> {
+    LowGen() {
+      super(seven());
+    }
+  }
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  static final class RawGen extends Gen {
+    RawGen() {
+      super(seven());
+    }
+  }
+
+  static final class TagGen extends Gen<NullTagged> {}
+
+  static class GenList<T> {
+    List<T> l = new ArrayList<>();
+  }
+
+  static final class NumGenList extends GenList<Number> {
+    NumGenList() {
+      l.add(seven());
+    }
+  }
+
+  static class GenMap<T> {
+    Map<String, T> m = new LinkedHashMap<>();
+  }
+
+  static final class NumGenMap extends GenMap<Number> {
+    NumGenMap() {
+      m.put("k", seven());
+    }
+  }
+
+  static class GenArray<T> {
+    T[] a;
+
+    GenArray(T[] a) {
+      this.a = a;
+    }
+  }
+
+  static final class NumGenArray extends GenArray<Number> {
+    NumGenArray() {
+      super(new Number[] {seven()});
+    }
+  }
+
+  static final class HoldGenNumber {
+    Gen<Number> g = new Gen<>(seven());
+  }
+
+  static final class HoldGenString {
+    Gen<String> g = new Gen<>("s");
+  }
+
+  static final class HoldGenTag {
+    Gen<NullTagged> g = new Gen<>();
+  }
+
+  static final class HoldGenList {
+    List<Gen<Number>> l = with(new ArrayList<>(), new Gen<Number>(seven()));
+  }
+
+  static final class HoldGenGen {
+    Gen<Gen<Number>> g = new Gen<>(new Gen<Number>(seven()));
+  }
+
+  static final class Gens extends ArrayList<Gen<Number>> {}
+
+  static final class StringGens extends ArrayList<Gen<String>> {}
+
+  static class BoundedGen<T extends Number> {
+    T v;
+
+    BoundedGen(T v) {
+      this.v = v;
+    }
+  }
+
+  static final class BoundedSlots {
+    Object o = new BoundedGen<>(seven());
+    BoundedGen<Seven2> t = new BoundedGen<>(seven());
+    Gen<?> w = new Gen<>(seven());
+  }
+
+  static class GBase {
+    int a = 1;
+  }
+
+  static final class GSub extends GBase {
+    int b = 2;
+  }
+
+  static final class GenSub<T> extends Gen<T> {
+    int extra = 3;
+
+    GenSub(T v) {
+      super(v);
+    }
+  }
+
+  static final class GenSame<T> extends Gen<T> {
+    GenSame(T v) {
+      super(v);
+    }
+  }
+
+  static final class WildList {
+    List<? extends GBase> l = with(new ArrayList<>(), new GSub());
+  }
+
+  static final class WildExact {
+    List<? extends GBase> l = with(new ArrayList<>(), new GBase());
+  }
+
+  static final class WildGen {
+    Gen<? extends GBase> g = new Gen<>(new GSub());
+  }
+
+  static final class WildNumber {
+    List<? extends Number> l = with(new ArrayList<>(), seven());
+  }
+
+  static final class WildBoxes {
+    List<? extends Number> n = with(new ArrayList<>(), 1);
+    List<? extends String> s = with(new ArrayList<>(), "w");
+    List<?> q = with(new ArrayList<>(), new GSub());
+  }
+
+  static final class WildTag {
+    List<? extends NullTagged> l = with(new ArrayList<>(), null);
+  }
+
+  static final class ParamSub {
+    Gen<String> g = new GenSub<>("s");
+  }
+
+  static final class ParamAnonymous {
+    Gen<String> g = new Gen<String>("s") {};
+  }
+
+  static final class ParamSame {
+    Gen<String> g = new GenSame<>("s");
+  }
+
+  static final class ParamText {
+    Comparable<String> c = "x";
+  }
+
+  static final class ParamIterable {
+    Iterable<String> i = with(new ArrayList<>(), "z");
+  }
+
+  static final class NoFields implements java.util.function.Supplier<String> {
+    public String get() {
+      return "";
+    }
+  }
+
+  static final class ParamInterface {
+    java.util.function.Supplier<String> s = new NoFields();
+  }
+
+  static final class Dated extends java.util.Date {
+    int x = 1;
+
+    Dated() {
+      super(0);
+    }
+  }
+
+  static final class DateSlot {
+    java.util.Date d = new Dated();
+  }
+
+  public static String treeTagList() {
+    return tree(with(new NullTags(), null));
+  }
+
+  public static String treeNumList() {
+    return tree(sevens());
+  }
+
+  public static String treeNumListField() {
+    return tree(new NumsField());
+  }
+
+  public static String treeTagListField() {
+    return tree(new HoldTags());
+  }
+
+  public static String treeOkBoxList() {
+    return tree(with(new Nums(), 1));
+  }
+
+  public static String treeOkIntArrayList() {
+    return tree(with(new IntArrays(), new int[] {1}));
+  }
+
+  public static String treeOkListList() {
+    return tree(with(new Rows(), with(new ArrayList<>(), "r")));
+  }
+
+  public static String treeTagArray() {
+    return tree(new NullTagged[] {null});
+  }
+
+  public static String treeTagImplArray() {
+    return tree(new NullTagged[] {new Impl()});
+  }
+
+  public static String treeNumberArray() {
+    return tree(new Number[] {seven()});
+  }
+
+  public static String treeNumberArray2() {
+    return tree(new Number[][] {{seven()}});
+  }
+
+  public static String treeObjectNumberArray() {
+    return tree(new ObjectSlot(new Number[] {seven()}));
+  }
+
+  public static String treeObjectTagArray() {
+    return tree(new ObjectSlot(new NullTagged[] {null}));
+  }
+
+  public static String treeListNumberArray() {
+    return tree(with(new ArrayList<Object>(), new Number[] {seven()}));
+  }
+
+  public static String treeNumberArrayField() {
+    return tree(new NumberArraySlot());
+  }
+
+  public static String treeOkObjectArray() {
+    return tree(new Object[] {seven(), new GSub()});
+  }
+
+  public static String treeOkSevenArray() {
+    return tree(new Seven2[] {seven()});
+  }
+
+  public static String treeOkNestedSevenArray() {
+    return tree(new Number[][] {new Seven2[] {seven()}});
+  }
+
+  public static String treeOkObjectArrayField() {
+    return tree(new ObjectArraySlot());
+  }
+
+  public static String treeOkBoxArray() {
+    return tree(new Number[] {1, 2L});
+  }
+
+  public static String treeOkBaseArray() {
+    return tree(new GBase[] {new GSub()});
+  }
+
+  public static String genSuperNumber() {
+    return plain(new NumGen()) + "|" + tree(new NumGen());
+  }
+
+  public static String genSuperNumberDeep() {
+    return plain(new LowGen());
+  }
+
+  public static String genSuperList() {
+    return plain(new NumGenList());
+  }
+
+  public static String genSuperMap() {
+    return plain(new NumGenMap());
+  }
+
+  public static String genSuperArray() {
+    return tree(new NumGenArray());
+  }
+
+  public static String genSuperTagNull() {
+    return plain(new TagGen());
+  }
+
+  public static String genSuperTagNulls() {
+    return nulls(new TagGen());
+  }
+
+  public static String genHeldNumber() {
+    return plain(new HoldGenNumber());
+  }
+
+  public static String genHeldTagNull() {
+    return plain(new HoldGenTag());
+  }
+
+  public static String genHeldList() {
+    return plain(new HoldGenList());
+  }
+
+  public static String genHeldNested() {
+    return plain(new HoldGenGen());
+  }
+
+  public static String genElements() {
+    return plain(with(new Gens(), new Gen<Number>(seven())));
+  }
+
+  public static String genOkSuperString() {
+    return plain(new StringGen()) + "|" + tree(new StringGen());
+  }
+
+  public static String genOkSuperRaw() {
+    return plain(new RawGen());
+  }
+
+  public static String genOkRoot() {
+    return plain(new Gen<Number>(seven()));
+  }
+
+  public static String genOkHeldString() {
+    return plain(new HoldGenString());
+  }
+
+  public static String genOkElements() {
+    return plain(with(new StringGens(), new Gen<>("e")));
+  }
+
+  public static String genOkBounded() {
+    return plain(new BoundedSlots());
+  }
+
+  public static String wildListSub() {
+    return plain(new WildList());
+  }
+
+  public static String wildGenSub() {
+    return plain(new WildGen());
+  }
+
+  public static String wildNumber() {
+    return plain(new WildNumber());
+  }
+
+  public static String wildTagNull() {
+    return plain(new WildTag());
+  }
+
+  public static String wildOkExact() {
+    return plain(new WildExact());
+  }
+
+  public static String wildOkBoxes() {
+    return plain(new WildBoxes());
+  }
+
+  public static String paramSub() {
+    return plain(new ParamSub());
+  }
+
+  public static String paramAnonymous() {
+    return plain(new ParamAnonymous());
+  }
+
+  public static String paramText() {
+    return plain(new ParamText());
+  }
+
+  public static String paramIterable() {
+    return plain(new ParamIterable());
+  }
+
+  public static String paramOkSame() {
+    return plain(new ParamSame());
+  }
+
+  public static String paramOkInterface() {
+    return plain(new ParamInterface());
+  }
+
+  public static String paramDate() {
+    return plain(new DateSlot()).substring(0, 6);
+  }
+
+  enum Color {
+    RED,
+    BLUE {
+      int q;
+    }
+  }
+
+  interface Kind2 {}
+
+  static final class Kind2Dot implements Kind2 {
+    int r = 1;
+  }
+
+  record Pair<A, B>(A a, B b) {}
+
+  static class Node<T> {
+    T v;
+    Node<T> next;
+
+    Node(T v, Node<T> next) {
+      this.v = v;
+      this.next = next;
+    }
+  }
+
+  static final class Common {
+    List<String> words = with(new ArrayList<>(), "w");
+    Set<Integer> ints = with(new LinkedHashSet<>(), 3);
+    Map<String, Integer> counts = new LinkedHashMap<>();
+    Map<Color, List<Kind2>> shapes = new LinkedHashMap<>();
+    List<List<Kind2>> nested = with(new ArrayList<>(), with(new ArrayList<>(), (Kind2) new Kind2Dot()));
+    Color color = Color.BLUE;
+    Kind2 shape = new Kind2Dot();
+    GBase base = new GSub();
+    List<GBase> bases = with(new ArrayList<>(), new GSub());
+    Object any = with(new ArrayList<>(), (Object) 1);
+    JsonObject tree = new JsonObject();
+    Map<String, Object> m = new LinkedHashMap<>();
+    Kind2 none;
+
+    Common() {
+      counts.put("a", 1);
+      shapes.put(Color.RED, with(new ArrayList<>(), new Kind2Dot()));
+      m.put("x", Color.RED);
+      m.put("y", new GSub());
+    }
+  }
+
+  static final class Generic {
+    Pair<String, Integer> p = new Pair<>("a", 1);
+    Pair<Color, List<Kind2>> q = new Pair<>(Color.RED, with(new ArrayList<>(), new Kind2Dot()));
+    Node<String> n = new Node<>("h", new Node<>("t", null));
+    List<Pair<String, GBase>> ps = with(new ArrayList<>(), new Pair<>("k", new GSub()));
+    Gen<List<String>> gl = new Gen<>(with(new ArrayList<>(), "s"));
+    Gen<Map<String, GBase>> gm = new Gen<>(new LinkedHashMap<>());
+    Gen<Object> go = new Gen<>(new GSub());
+    Gen<Kind2> gs = new Gen<>(new Kind2Dot());
+    Gen<GBase> gb = new Gen<>(new GSub());
+  }
+
+  static final class ArrayFields {
+    int[] ia = {1};
+    String[][] ss = {{"q"}};
+    Kind2[] sa = {new Kind2Dot()};
+    Gen<int[]> arr = new Gen<>(new int[] {2});
+  }
+
+  interface Bag<T> extends List<T> {}
+
+  static final class NumberBag extends ArrayList<Number> implements Bag<Number> {}
+
+  static final class StringBag extends ArrayList<String> implements Bag<String> {}
+
+  static final class HoldNumberBag {
+    Bag<Number> b = with(new NumberBag(), seven());
+  }
+
+  static final class HoldStringBag {
+    Bag<String> b = with(new StringBag(), "b");
+  }
+
+  static final class PairList extends ArrayList<Pair<String, Integer>> {}
+
+  static final class Comparables extends ArrayList<Comparable<?>> {}
+
+  public static String okCommon() {
+    return plain(new Common());
+  }
+
+  public static String okCommonNulls() {
+    return nulls(new Common());
+  }
+
+  public static String okCommonTree() {
+    return tree(new Common());
+  }
+
+  public static String okGeneric() {
+    return plain(new Generic());
+  }
+
+  public static String okPairList() {
+    return plain(with(new PairList(), new Pair<>("p", 2)));
+  }
+
+  public static String okBoxArrayTree() {
+    return tree(new Object[] {1, "s", Color.BLUE, new int[] {4}, with(new ArrayList<>(), 2)});
+  }
+
+  public static String genHeldInterface() {
+    return plain(new HoldNumberBag());
+  }
+  public static String okHeldInterface() {
+    return plain(new HoldStringBag());
+  }
+  public static String okArrayFieldsTree() {
+    return tree(new ArrayFields());
+  }
+  public static String okShapeArrayTree() {
+    return tree(new Kind2[] {new Kind2Dot(), null});
+  }
+
+  public static String okColorArrayTree() {
+    return tree(new Color[] {Color.RED, Color.BLUE});
+  }
+
+  public static String okLongArrayTree() {
+    return tree(new long[] {5L}) + tree(new int[] {6}) + tree(new String[] {"z"});
+  }
+
   /* ---------------- the rows ---------------- */
 
   interface Row {
@@ -3173,6 +3751,70 @@ public final class Probe {
     row(b, "adaptReadOnlyRoot", Probe::adaptReadOnlyRoot);
     row(b, "adaptReadOnlyElements", Probe::adaptReadOnlyElements);
     row(b, "adaptReadOnlyFields", Probe::adaptReadOnlyFields);
+    row(b, "okCommon", Probe::okCommon);
+    row(b, "okCommonNulls", Probe::okCommonNulls);
+    row(b, "okCommonTree", Probe::okCommonTree);
+    row(b, "okGeneric", Probe::okGeneric);
+    row(b, "okPairList", Probe::okPairList);
+    row(b, "okBoxArrayTree", Probe::okBoxArrayTree);
+    row(b, "genHeldInterface", Probe::genHeldInterface);
+    row(b, "okHeldInterface", Probe::okHeldInterface);
+    row(b, "okArrayFieldsTree", Probe::okArrayFieldsTree);
+    row(b, "okShapeArrayTree", Probe::okShapeArrayTree);
+    row(b, "okColorArrayTree", Probe::okColorArrayTree);
+    row(b, "okLongArrayTree", Probe::okLongArrayTree);
+    row(b, "treeTagList", Probe::treeTagList);
+    row(b, "treeNumList", Probe::treeNumList);
+    row(b, "treeNumListField", Probe::treeNumListField);
+    row(b, "treeTagListField", Probe::treeTagListField);
+    row(b, "treeOkBoxList", Probe::treeOkBoxList);
+    row(b, "treeOkIntArrayList", Probe::treeOkIntArrayList);
+    row(b, "treeOkListList", Probe::treeOkListList);
+    row(b, "treeTagArray", Probe::treeTagArray);
+    row(b, "treeTagImplArray", Probe::treeTagImplArray);
+    row(b, "treeNumberArray", Probe::treeNumberArray);
+    row(b, "treeNumberArray2", Probe::treeNumberArray2);
+    row(b, "treeObjectNumberArray", Probe::treeObjectNumberArray);
+    row(b, "treeObjectTagArray", Probe::treeObjectTagArray);
+    row(b, "treeListNumberArray", Probe::treeListNumberArray);
+    row(b, "treeNumberArrayField", Probe::treeNumberArrayField);
+    row(b, "treeOkObjectArray", Probe::treeOkObjectArray);
+    row(b, "treeOkSevenArray", Probe::treeOkSevenArray);
+    row(b, "treeOkNestedSevenArray", Probe::treeOkNestedSevenArray);
+    row(b, "treeOkObjectArrayField", Probe::treeOkObjectArrayField);
+    row(b, "treeOkBoxArray", Probe::treeOkBoxArray);
+    row(b, "treeOkBaseArray", Probe::treeOkBaseArray);
+    row(b, "genSuperNumber", Probe::genSuperNumber);
+    row(b, "genSuperNumberDeep", Probe::genSuperNumberDeep);
+    row(b, "genSuperList", Probe::genSuperList);
+    row(b, "genSuperMap", Probe::genSuperMap);
+    row(b, "genSuperArray", Probe::genSuperArray);
+    row(b, "genSuperTagNull", Probe::genSuperTagNull);
+    row(b, "genSuperTagNulls", Probe::genSuperTagNulls);
+    row(b, "genHeldNumber", Probe::genHeldNumber);
+    row(b, "genHeldTagNull", Probe::genHeldTagNull);
+    row(b, "genHeldList", Probe::genHeldList);
+    row(b, "genHeldNested", Probe::genHeldNested);
+    row(b, "genElements", Probe::genElements);
+    row(b, "genOkSuperString", Probe::genOkSuperString);
+    row(b, "genOkSuperRaw", Probe::genOkSuperRaw);
+    row(b, "genOkRoot", Probe::genOkRoot);
+    row(b, "genOkHeldString", Probe::genOkHeldString);
+    row(b, "genOkElements", Probe::genOkElements);
+    row(b, "genOkBounded", Probe::genOkBounded);
+    row(b, "wildListSub", Probe::wildListSub);
+    row(b, "wildGenSub", Probe::wildGenSub);
+    row(b, "wildNumber", Probe::wildNumber);
+    row(b, "wildTagNull", Probe::wildTagNull);
+    row(b, "wildOkExact", Probe::wildOkExact);
+    row(b, "wildOkBoxes", Probe::wildOkBoxes);
+    row(b, "paramSub", Probe::paramSub);
+    row(b, "paramAnonymous", Probe::paramAnonymous);
+    row(b, "paramText", Probe::paramText);
+    row(b, "paramIterable", Probe::paramIterable);
+    row(b, "paramOkSame", Probe::paramOkSame);
+    row(b, "paramOkInterface", Probe::paramOkInterface);
+    row(b, "paramDate", Probe::paramDate);
     return b.toString();
   }
 

@@ -55,6 +55,12 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 ///   type, whose adapter Java keeps over the value's own.
 /// - `badNumber*`: a number Gson rejects after it has written a name or an element.
 /// - `markerCharset`: a `Charset`, which the runtime holds as text.
+/// - `tree*` rows listed below: `toJsonTree` of a program collection or an array whose element or
+///   component type has its own adapter (`@JsonAdapter`, `Number`). `treeOk*` rows are answered.
+/// - `gen*` rows listed below: a type variable bound by a generic superclass or a parameterised
+///   type to `Number` or a `@JsonAdapter` interface. `genOk*` rows are answered.
+/// - `wild*`, `param*` rows listed below: a wildcard or parameterised type keeps its own adapter
+///   over the value's class (and `Date`'s adapter wins over a subclass). `*Ok*` rows are answered.
 /// - `attack*` rows listed below: attack rows a reviewer added (NaN through the
 ///   `Object`/`Appendable` paths, typed writes, a null tree).
 const COUNTED: &[&str] = &[
@@ -143,6 +149,40 @@ const COUNTED: &[&str] = &[
     "badNumberArrayToAppendable",
     "badNumberListToAppendable",
     "markerCharset",
+    "treeTagList",
+    "treeNumList",
+    "treeNumListField",
+    "treeTagListField",
+    "treeTagArray",
+    "treeTagImplArray",
+    "treeNumberArray",
+    "treeNumberArray2",
+    "treeObjectNumberArray",
+    "treeObjectTagArray",
+    "treeListNumberArray",
+    "treeNumberArrayField",
+    "genSuperNumber",
+    "genSuperNumberDeep",
+    "genSuperList",
+    "genSuperMap",
+    "genSuperArray",
+    "genSuperTagNull",
+    "genSuperTagNulls",
+    "genHeldNumber",
+    "genHeldTagNull",
+    "genHeldList",
+    "genHeldNested",
+    "genElements",
+    "wildListSub",
+    "wildGenSub",
+    "wildNumber",
+    "wildTagNull",
+    "paramSub",
+    "paramAnonymous",
+    "paramText",
+    "paramIterable",
+    "paramDate",
+    "genHeldInterface",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -408,6 +448,7 @@ import com.google.gson.stream.JsonWriter;
 public final class Gson {
     public Gson() {}
     public String toJson(Object src) { return null; }
+    public JsonElement toJsonTree(Object src) { return null; }
     public void toJson(Object src, Appendable writer) {}
     public String toJson(JsonElement jsonElement) { return null; }
     public void toJson(JsonElement jsonElement, Appendable writer) {}
@@ -533,9 +574,11 @@ fn every_probe_row_is_java_25_text_or_counted() {
 
 /// The call a counted row must count: a typed write (a `Type` argument selects the adapter, which
 /// the runtime does not model; covers `typed*`, `typedCount*` and `attackTyped*`), or the plain
-/// tree write.
+/// tree write. A row that calls `toJsonTree` counts it and then the write of its unknown result.
 fn counted_call_prefix(label: &str) -> &'static str {
-    if label.starts_with("typed") || label.starts_with("attackTyped") {
+    if label.starts_with("tree") || label == "genSuperNumber" || label == "genSuperArray" {
+        "com/google/gson/Gson#toJson"
+    } else if label.starts_with("typed") || label.starts_with("attackTyped") {
         "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
     } else {
         "com/google/gson/Gson#toJson("
