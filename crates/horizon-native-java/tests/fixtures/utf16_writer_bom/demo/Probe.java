@@ -510,6 +510,34 @@ public final class Probe {
         "r6.ps.anon.file", "r6.open.fos.deleted", "r6.open.fw.deleted", "r6.open.fis.reader", "r6.sw.anon.under",
     };
 
+    /** Strings whose text looks like a name, a path or an object's key: they are only text. */
+    static final String[] R7_ROUTES = {
+        "r7.ws.cont", "r7.ws.hash", "r7.ws.slash", "r7.ws.url", "r7.ws.json",
+        "r7.ws.id", "r7.ws.tex", "r7.ws.enum", "r7.ws.typed", "r7.ws.file",
+        "r7.ws.klass", "r7.ws.klasshash", "r7.ws.at", "r7.ws.indy", "r7.ws.stream",
+        "r7.ws.sbkey", "r7.ws.path", "r7.ws.array", "r7.ws.payload", "r7.ws.holder",
+        "r7.app.cont", "r7.app.hash", "r7.app.slash", "r7.app.url", "r7.app.json",
+        "r7.app.id", "r7.app.tex", "r7.app.enum", "r7.app.typed", "r7.app.file",
+        "r7.app.klass", "r7.app.klasshash", "r7.app.at", "r7.app.indy", "r7.app.stream",
+        "r7.app.sbkey", "r7.app.path", "r7.app.array", "r7.app.payload", "r7.app.holder",
+        "r7.cs.cont", "r7.cs.hash", "r7.cs.slash", "r7.cs.url", "r7.cs.json",
+        "r7.cs.id", "r7.cs.tex", "r7.cs.enum", "r7.cs.typed", "r7.cs.file",
+        "r7.cs.klass", "r7.cs.klasshash", "r7.cs.at", "r7.cs.indy", "r7.cs.stream",
+        "r7.cs.sbkey", "r7.cs.path", "r7.cs.array", "r7.cs.payload", "r7.cs.holder",
+        "r7.cl.fw.cont", "r7.cl.fw.hash", "r7.cl.fw.slash", "r7.cl.fw.url", "r7.cl.fw.json",
+        "r7.cl.fw.id", "r7.cl.fw.tex", "r7.cl.fw.enum", "r7.cl.fw.typed", "r7.cl.fw.file",
+        "r7.cl.fw.klass", "r7.cl.fw.klasshash", "r7.cl.fw.at", "r7.cl.fw.indy", "r7.cl.fw.stream",
+        "r7.cl.fw.sbkey", "r7.cl.fw.path", "r7.cl.fw.array", "r7.cl.fw.payload", "r7.cl.fw.holder",
+        "r7.cl.app.cont", "r7.cl.app.hash", "r7.cl.app.slash", "r7.cl.app.url", "r7.cl.app.json",
+        "r7.cl.app.id", "r7.cl.app.tex", "r7.cl.app.enum", "r7.cl.app.typed", "r7.cl.app.file",
+        "r7.cl.app.klass", "r7.cl.app.klasshash", "r7.cl.app.at", "r7.cl.app.indy", "r7.cl.app.stream",
+        "r7.cl.app.sbkey", "r7.cl.app.path", "r7.cl.app.array", "r7.cl.app.payload", "r7.cl.app.holder",
+        "r7.cl.bw.cont", "r7.cl.bw.hash", "r7.cl.bw.slash", "r7.cl.bw.url", "r7.cl.bw.json",
+        "r7.cl.bw.id", "r7.cl.bw.tex", "r7.cl.bw.enum", "r7.cl.bw.typed", "r7.cl.bw.file",
+        "r7.cl.bw.klass", "r7.cl.bw.klasshash", "r7.cl.bw.at", "r7.cl.bw.indy", "r7.cl.bw.stream",
+        "r7.cl.bw.sbkey", "r7.cl.bw.path", "r7.cl.bw.array", "r7.cl.bw.payload", "r7.cl.bw.holder",
+    };
+
     static String[][][] blocks;
 
     /**
@@ -539,6 +567,7 @@ public final class Probe {
             {R4_ROUTES, R4_CHARSETS, ascii},
             {R5_ROUTES, R4_CHARSETS, ascii},
             {R6_ROUTES, R4_CHARSETS, ascii},
+            {R7_ROUTES, R4_CHARSETS, ascii},
         };
         return blocks;
     }
@@ -3440,6 +3469,9 @@ public final class Probe {
         if (route.startsWith("r6.")) {
             return r6(route.substring("r6.".length()));
         }
+        if (route.startsWith("r7.")) {
+            return r7(route.substring("r7.".length()));
+        }
         if (route.startsWith("u8.mal.")) {
             String[] part = route.split("\\.");
             byte[] bytes = malformed(part[3]);
@@ -4809,6 +4841,66 @@ public final class Probe {
             }
             default: new ByteArrayOutputStream(Integer.MIN_VALUE); return "ok";
         }
+    }
+
+    // ---- Strings spelled like something else (`R7_ROUTES`). ----
+
+    static String r7text(String name) {
+        switch (name) {
+            case "cont": return "a=one\\\n#two\n";
+            case "hash": return "# comment\nkey#1=value";
+            case "slash": return "a/b";
+            case "url": return "http://example.org/x#y";
+            case "json": return "{\"id\": \"minecraft:stone\", \"n\": 1}";
+            case "id": return "minecraft:stone";
+            case "tex": return "textures/block/stone.png";
+            case "enum": return "enum/demo/Color#RED";
+            case "typed": return "typed/x";
+            case "file": return "file/config.json";
+            case "klass": return "java/util/ArrayList";
+            case "klasshash": return "java/util/ArrayList#3";
+            case "at": return "user@host";
+            case "indy": return "@indy:1";
+            case "stream": return "stream/1";
+            case "sbkey": return "java/lang/StringBuilder#1";
+            case "path": return "path/a/b";
+            case "array": return "[Ljava/lang/String;#2";
+            case "payload": return "payload/demo:x";
+            default: return "holder/minecraft:stone";
+        }
+    }
+
+    static String r7(String shape) throws Exception {
+        int dot = shape.lastIndexOf('.');
+        String text = r7text(shape.substring(dot + 1));
+        Path path = path();
+        switch (shape.substring(0, dot)) {
+            case "ws": Files.writeString(path, text); break;
+            case "app":
+                Files.writeString(path, "<");
+                Files.writeString(path, text, StandardOpenOption.APPEND);
+                break;
+            case "cs": Files.writeString(path, text, StandardCharsets.UTF_16BE); break;
+            case "cl.fw": {
+                FileWriter out = new FileWriter(path.toFile());
+                out.close();
+                out.write(text, 1, 2);
+                break;
+            }
+            case "cl.app": {
+                FileWriter out = new FileWriter(path.toFile());
+                out.close();
+                out.append(text, 1, 3);
+                break;
+            }
+            default: {
+                BufferedWriter out = new BufferedWriter(new FileWriter(path.toFile()));
+                out.close();
+                out.write(text, 1, 2);
+                break;
+            }
+        }
+        return fileHex(path);
     }
 
     // ---- Program subclasses of the writers and streams (`R6_ROUTES`). ----

@@ -269,3 +269,10 @@ its class does. A subclass that declares `write` or `append` is not given its cl
 closed writer's exception, say), as the model would not call the override; a `FileOutputStream` calls neither. A writer
 built over a subclass is not modelled, and what the subclass holds is counted from then on. Reading a
 `StringWriter` or `ByteArrayOutputStream` subclass stays counted.
+
+## Strings spelled like something else (`R7_ROUTES`)
+
+The `r7.*` rows write twenty strings whose text looks like a name, a path or an object's key (`a=one\` over `#two`,
+`http://example.org/x#y`, `minecraft:stone`, `textures/block/stone.png`) through `Files.writeString`, whole, appended and
+in `UTF-16BE`, and through a range write on a closed writer. They are only text, and all 120 rows are answered. A first
+version of the `r5.ws.*` fix took such a string for an object and counted the call; `fixture_properties_load` found it.

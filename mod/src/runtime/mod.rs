@@ -36395,6 +36395,18 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// Whether `value`, an argument typed `String` or `CharSequence`, is a `String` whose text
+    /// is known: every text that is no builder and no result of a counted call. Its spelling
+    /// says nothing (`a=one#two`, `textures/x.png`, `http://x#y`): only a builder is kept
+    /// as a text that is not its own contents, any other sequence is a handle.
+    fn is_exact_string(&self, value: &Value) -> bool {
+        matches!(value, Value::Ref(Some(text)) if !text.starts_with("string-builder/"))
+            && !crate::runtime::is_unknown_value(value)
+            && !self.is_counted_string(value)
+            && !crate::runtime::jar_object::is_object(value)
+            && self.builder_text(value).is_none()
+    }
+
     /// A `write`, `append` or `flush` on a closed `OutputStreamWriter`, `FileWriter` or
     /// `BufferedWriter` (`class`). Operands Java looks at before the stream throw their own
     /// exception: a `null` string or array is the `NullPointerException` an open writer throws,
@@ -36409,11 +36421,8 @@ impl<H: Host> Runtime<'_, H> {
         let null = matches!(args.first(), Some(Value::Ref(None)));
         let int = |index: usize| args.get(index).and_then(|value| expect_int(r, value).ok());
         let units = match args.first() {
-            Some(Value::Ref(Some(text)))
-                if crate::runtime::value_class::is_plain_string(text)
-                    && !self.is_counted_string(&args[0]) =>
-            {
-                Some(text.encode_utf16().count() as i64)
+            Some(value) if self.is_exact_string(value) => {
+                Some(expect_string(value).encode_utf16().count() as i64)
             }
             // `append` writes a `null` sequence as "null".
             Some(Value::Ref(None)) if r.name == "append" => Some(4),
@@ -37137,6 +37146,9 @@ impl<H: Host> Runtime<'_, H> {
                         // before it looks at the file. A `null` operand is counted before this
                         // (`open_options.rs`).
                         let text = match args.get(1) {
+                            Some(value) if self.is_exact_string(value) => {
+                                expect_string(value).to_owned()
+                            }
                             Some(value) => {
                                 match self.java_text(
                                     value,
