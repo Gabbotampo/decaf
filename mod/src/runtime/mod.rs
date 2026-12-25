@@ -34383,9 +34383,10 @@ impl<H: Host> Runtime<'_, H> {
             let method = receiver.and_then(host_reflect::method_of).ok_or_else(|| {
                 NativeError::Metadata("malformed java/lang/reflect/Method handle".into())
             })?;
-            // Java may never have made this handle (`<unsettled>` lookup): no
-            // body runs for it.
-            if method.unsettled {
+            // Java may never have made this handle (`<unsettled>` lookup): no jar
+            // body runs for it. Without a jar class only a loader method the
+            // host models is answered below, as its direct call is.
+            if method.unsettled && self.class(&method.class).is_some() {
                 return self.host.unknown_operand_call(r).map(Some);
             }
             let (owner, name, descriptor) = (
