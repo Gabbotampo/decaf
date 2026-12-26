@@ -1497,6 +1497,22 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.mark_host_collection_uncertain(marker)
     }
 
+    fn hold_unknown_contents(&mut self, marker: &str, owner: &str, call: MethodRef) {
+        self.inner.hold_unknown_contents(marker, owner, call)
+    }
+
+    fn unknown_contents(&self, marker: &str) -> Option<MethodRef> {
+        self.inner.unknown_contents(marker)
+    }
+
+    fn forget_unknown_contents(&mut self, marker: &str) {
+        self.inner.forget_unknown_contents(marker)
+    }
+
+    fn unknown_contents_only(&self, marker: &str) -> bool {
+        self.inner.unknown_contents_only(marker)
+    }
+
     fn mark_all_host_collections_uncertain(&mut self) {
         self.inner.mark_all_host_collections_uncertain()
     }

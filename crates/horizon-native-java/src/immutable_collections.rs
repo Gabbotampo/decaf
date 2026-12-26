@@ -807,6 +807,18 @@ impl<H: Host> Runtime<'_, H> {
         self.count_if_uncertain_identity_operand(r, 0xb9, Some(receiver), args)
     }
 
+    /// An append to a list whose only uncertainty is the unknown contents it
+    /// was constructed from (#745): it answers exactly and is not counted.
+    fn appends_to_unknown_contents(&self, r: &MethodRef, receiver: &Value) -> bool {
+        crate::appends_without_reading(r)
+            && crate::jar_object::object_key(receiver)
+                .is_some_and(|marker| self.host.unknown_contents_only(marker))
+            && !Self::uncertain_key(receiver).is_some_and(|key| self.fields.contains_key(&key))
+            && !self
+                .fields
+                .contains_key(crate::reachable_taint::ALL_UNCERTAIN)
+    }
+
     #[inline(never)]
     pub(crate) fn count_if_uncertain_identity_operand(
         &mut self,
@@ -820,6 +832,7 @@ impl<H: Host> Runtime<'_, H> {
         }
         if matches!(op, 0xb6 | 0xb9)
             && let Some(receiver) = receiver
+            && !self.appends_to_unknown_contents(r, receiver)
             && let Some(root) = self.uncertain_identity_root(receiver, r)
         {
             return self.count_identity_call(r, &root).map(Some);
@@ -2467,7 +2480,9 @@ impl<H: Host> Runtime<'_, H> {
             return self.unordered_argument(r, args);
         };
         // A counted call may have changed this collection or its root (#464): its contents are unknown.
-        if let Some(root) = self.uncertain_identity_root(receiver, r) {
+        if !self.appends_to_unknown_contents(r, receiver)
+            && let Some(root) = self.uncertain_identity_root(receiver, r)
+        {
             return self.count_identity_call(r, &root).map(Some);
         }
         // Exact identity `hashCode()` / `equals(Object)` for identity collections

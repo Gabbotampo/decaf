@@ -314,7 +314,10 @@ fn identity_set_printed_inside_another_value_is_counted() {
                 "java/lang/Object#toString",
             ),
             ("identityNestedList", "java/util/List#of"),
-            ("identityNestedArrayList", "java/lang/Object#toString"),
+            // `new ArrayList<>(List.of(s))` is a list of unknown contents, not a
+            // bare object (#745): Java renders it as a list, so the call that
+            // refuses is the one rendering it.
+            ("identityNestedArrayList", "java/lang/String#valueOf"),
             ("identityNestedListAdd", "java/lang/Object#toString"),
             ("identityNestedAsList", "java/lang/Object#toString"),
             ("identityNestedStreamList", "java/lang/Object#toString"),

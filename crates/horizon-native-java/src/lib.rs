@@ -3525,6 +3525,25 @@ pub trait Host {
     /// Conservatively mark every host collection when a bounded reachability
     /// walk cannot prove that the remaining graph is unreachable.
     fn mark_all_host_collections_uncertain(&mut self) {}
+
+    /// Give the list `marker`, built by a counted copy constructor, a state that
+    /// stands for contents no model knows, produced by `call` (#745).
+    fn hold_unknown_contents(&mut self, _marker: &str, _owner: &str, _call: MethodRef) {}
+
+    /// The call that produced the unknown contents of `marker`, if it has any.
+    fn unknown_contents(&self, _marker: &str) -> Option<MethodRef> {
+        None
+    }
+
+    /// `clear()` makes such a list exactly empty.
+    fn forget_unknown_contents(&mut self, _marker: &str) {}
+
+    /// Whether `marker` holds unknown contents and no counted call has since
+    /// marked it uncertain.
+    fn unknown_contents_only(&self, _marker: &str) -> bool {
+        false
+    }
+
     fn reachability_epoch(&self) -> u64 {
         0
     }
@@ -4749,6 +4768,10 @@ pub struct StdHost {
     /// Collections tainted by a counted host fallback (`#598`), checked on
     /// every subsequent host or runtime read.
     uncertain_collections: BTreeSet<String>,
+    /// Lists a counted copy constructor built (`new ArrayList<>(unknown)`), each
+    /// with the call that produced their contents (#745). Reading one refuses
+    /// naming that call, or is counted; `clear()` forgets it.
+    unknown_contents: BTreeMap<String, MethodRef>,
     saturated_generation: Option<u64>,
     /// `subList` copies and where they sit in their parents.
     sub_lists: BTreeMap<String, mod_count::SubListLink>,
@@ -5185,6 +5208,7 @@ impl StdHost {
             iterator_guards: BTreeMap::new(),
             mod_stamps: BTreeMap::new(),
             uncertain_collections: BTreeSet::new(),
+            unknown_contents: BTreeMap::new(),
             saturated_generation: None,
             sub_lists: BTreeMap::new(),
             list_iterators: BTreeMap::new(),
@@ -10442,15 +10466,16 @@ impl Host for StdHost {
     }
 
     fn has_uncertain_collections(&self) -> bool {
-        !self.uncertain_collections.is_empty()
+        !self.uncertain_collections.is_empty() || !self.unknown_contents.is_empty()
     }
 
     fn is_host_collection_uncertain(&self, marker: &str) -> bool {
-        if self.uncertain_collections.is_empty() {
+        if !Host::has_uncertain_collections(self) {
             return false;
         }
         let target = self.synchronized_target(marker);
         self.uncertain_collections.contains(target)
+            || Host::unknown_contents(self, target).is_some()
             || self.view_copy_source(target).is_some_and(|src| {
                 self.uncertain_collections
                     .contains(self.synchronized_target(&src))
@@ -10459,6 +10484,46 @@ impl Host for StdHost {
 
     fn mark_host_collection_uncertain(&mut self, marker: &str) {
         StdHost::mark_host_collection_uncertain(self, marker);
+    }
+
+    fn hold_unknown_contents(&mut self, marker: &str, owner: &str, call: MethodRef) {
+        self.mutable_collections
+            .entry(marker.to_owned())
+            .or_default();
+        if matches!(owner, "java/util/ArrayList" | "java/util/Vector") {
+            self.mutable_collections.set_capacity(
+                marker.to_owned(),
+                0,
+                owner == "java/util/Vector",
+            );
+        }
+        self.unknown_contents.insert(marker.to_owned(), call);
+    }
+
+    fn unknown_contents(&self, marker: &str) -> Option<MethodRef> {
+        if self.unknown_contents.is_empty() {
+            return None;
+        }
+        let target = self.synchronized_target(marker);
+        self.unknown_contents
+            .get(target)
+            .or_else(|| {
+                let source = self.view_copy_source(target)?;
+                self.unknown_contents.get(self.synchronized_target(&source))
+            })
+            .cloned()
+    }
+
+    fn forget_unknown_contents(&mut self, marker: &str) {
+        let target = self.synchronized_target(marker).to_owned();
+        self.unknown_contents.remove(&target);
+    }
+
+    fn unknown_contents_only(&self, marker: &str) -> bool {
+        Host::unknown_contents(self, marker).is_some()
+            && !self
+                .uncertain_collections
+                .contains(self.synchronized_target(marker))
     }
 
     fn mark_all_host_collections_uncertain(&mut self) {
@@ -14350,9 +14415,13 @@ impl Host for StdHost {
             if let Some(answer) = self.unmodifiable_member(r, marker, args) {
                 return answer;
             }
-            if !self.uncertain_collections.is_empty()
+            if Host::has_uncertain_collections(self)
                 && r.name != "getClass"
                 && self.is_host_collection_uncertain(marker)
+                // Appending to unknown contents answers exactly and leaves
+                // them unknown. A count would keep the list uncertain after
+                // the `clear()` that makes it exactly empty.
+                && !(appends_without_reading(r) && Host::unknown_contents_only(self, marker))
             {
                 let _ = self.unknown_host_call(r)?;
             }
@@ -20903,6 +20972,23 @@ fn checked_list_insert(index: i32, length: usize) -> Result<usize, NativeError> 
             message: Some(format!("Index: {index}, Size: {length}")),
             frame: None,
         })
+}
+
+/// A list member that adds an element at an end: it reads nothing of what the
+/// list holds, and its answer does not depend on it.
+fn appends_without_reading(r: &MethodRef) -> bool {
+    matches!(
+        (r.name.as_str(), r.descriptor.as_str()),
+        ("add", "(Ljava/lang/Object;)Z")
+            | (
+                "add" | "addFirst" | "addLast" | "push",
+                "(Ljava/lang/Object;)V"
+            )
+            | (
+                "offer" | "offerFirst" | "offerLast",
+                "(Ljava/lang/Object;)Z"
+            )
+    )
 }
 
 /// A value read as a collection that is none: the host keeps every
@@ -32244,7 +32330,11 @@ impl<H: Host> Runtime<'_, H> {
         stack: &mut Vec<Value>,
     ) -> Result<bool, NativeError> {
         let opaque_argument = args.iter().any(is_unknown_value);
+        // A list built by a counted copy constructor holds contents no model
+        // knows (#745).
+        let unknown_receiver = self.unknown_receiver_contents(receiver);
         if !opaque_argument
+            && unknown_receiver.is_none()
             && (!unknown_observation::observes(r) || !self.host.has_unknown_values())
         {
             return Ok(false);
@@ -32267,6 +32357,9 @@ impl<H: Host> Runtime<'_, H> {
                 })
         {
             return Ok(false);
+        }
+        if let (Some(call), Some(receiver)) = (unknown_receiver, receiver) {
+            self.check_unknown_contents_use(r, receiver, call)?;
         }
         if opaque_argument {
             self.host.note_unknown_values();
@@ -32318,6 +32411,15 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         self.post_dispatch_counted_taint(r, false, true, receiver, args, &Value::Void);
+        // The counted copy constructor still has to leave a list behind: one
+        // with no state would end its first use in an internal error.
+        if r.name == "<init>"
+            && is_list_owner(&r.owner)
+            && let Some(key) = receiver.and_then(jar_object::object_key)
+            && let Some(call) = args.iter().find_map(unknown_value_call)
+        {
+            self.host.hold_unknown_contents(key, &r.owner, call);
+        }
         if return_desc(&r.descriptor) != "V" {
             stack.push(if return_desc(&r.descriptor).starts_with(['L', '[']) {
                 unknown_value(r)
@@ -32326,6 +32428,41 @@ impl<H: Host> Runtime<'_, H> {
             });
         }
         Ok(true)
+    }
+
+    #[inline(never)]
+    #[cold]
+    fn unknown_receiver_contents(&self, receiver: Option<&Value>) -> Option<MethodRef> {
+        if !self.host.has_uncertain_collections() {
+            return None;
+        }
+        self.host
+            .unknown_contents(jar_object::object_key(receiver?)?)
+    }
+
+    /// What a host list member may do to unknown contents. `clear()` makes the
+    /// list exactly empty. Appending reads nothing and leaves them unknown.
+    /// Every other member answers from the contents, so it refuses naming the
+    /// call that produced them.
+    #[inline(never)]
+    #[cold]
+    fn check_unknown_contents_use(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        call: MethodRef,
+    ) -> Result<(), NativeError> {
+        match (r.name.as_str(), r.descriptor.as_str()) {
+            ("clear", "()V") => {
+                if let Some(key) = jar_object::object_key(receiver) {
+                    self.host.forget_unknown_contents(key);
+                }
+                Ok(())
+            }
+            ("getClass", "()Ljava/lang/Class;") => Ok(()),
+            _ if appends_without_reading(r) => Ok(()),
+            _ => Err(NativeError::UnknownValueUsed { call }),
+        }
     }
 
     #[inline(never)]
