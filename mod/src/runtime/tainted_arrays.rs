@@ -34,23 +34,48 @@ impl<H: Host> Runtime<'_, H> {
         self.push_array_views(key);
     }
 
-    /// The arrays held by compiler-made static fields, which no callee writes.
-    pub(crate) fn compiler_static_arrays(&self) -> BTreeSet<String> {
+    /// The arrays no callee can write: those of compiler-made static fields
+    /// and of private tables that never leave their class (`private_tables.rs`).
+    pub(crate) fn unreachable_static_arrays(&self) -> BTreeSet<String> {
         self.static_fields
             .iter()
             .filter_map(|(field, value)| {
                 let key = host_array::array_key(value)?;
-                let (owner, member) = field.split_once('#')?;
-                self.class(owner)?
-                    .fields
-                    .iter()
-                    .any(|declared| {
-                        declared.access & COMPILER_STATIC == COMPILER_STATIC
-                            && member.strip_prefix(&*declared.name) == Some(&*declared.descriptor)
-                    })
-                    .then(|| key.to_owned())
+                self.field_keeps_its_array(field).then(|| key.to_owned())
             })
             .collect()
+    }
+
+    /// Whether `key` is such an array.
+    pub(crate) fn is_unreachable_static_array(&self, key: &str) -> bool {
+        self.static_fields.iter().any(|(field, value)| {
+            host_array::array_key(value) == Some(key) && self.field_keeps_its_array(field)
+        })
+    }
+
+    fn field_keeps_its_array(&self, field: &str) -> bool {
+        let Some((owner, member)) = field.split_once('#') else {
+            return false;
+        };
+        let Some(class) = self.class(owner) else {
+            return false;
+        };
+        class.fields.iter().any(|declared| {
+            declared.access & COMPILER_STATIC == COMPILER_STATIC
+                && member.strip_prefix(&*declared.name) == Some(&*declared.descriptor)
+        }) || class
+            .meta
+            .private_tables
+            .get_or_init(|| {
+                private_tables::analyse(class, &|name| self.class(name), &|name| {
+                    !self.has_class(name) && !self.linked.contains_key(name)
+                })
+            })
+            .contains(member)
+            // Mixin code and accessors name a target's private fields, and are
+            // not among the methods that analysis read.
+            && self.mixins_targeting(owner).is_empty()
+            && self.mixin_targets(owner).is_empty()
     }
 
     pub(crate) fn holds_unknown_elements(&self, value: &Value) -> bool {
@@ -274,16 +299,88 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// Whether a counted call can write no array: a JDK member that keeps and
+    /// writes none of what it is given and runs no jar code (`pure_jdk.rs`
+    /// argues the same for its list). The reachability walk then marks no
+    /// array, and arrays a callee kept are not marked again.
+    #[inline(never)]
+    pub(crate) fn writes_no_array(
+        &self,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) -> bool {
+        if self.has_class(&r.owner) || self.linked.contains_key(&r.owner) {
+            return false;
+        }
+        // Text, primitives, host values and arrays whose elements run no code.
+        let inert = |value: &Value| match value {
+            Value::Ref(Some(text)) if value_class::is_plain_string(text) => true,
+            _ => match host_array::array_key(value) {
+                Some(key) => {
+                    let class = host_array::class_of_key(key);
+                    class.len() == 2 || class == "[Ljava/lang/String;"
+                }
+                None => {
+                    !jar_object::is_object(value)
+                        && !matches!(value, Value::Host(handle) if handle.kind() == HostKind::Callback)
+                        && self.host_collection_kind(value).is_none()
+                        && !self.host.holds_collection(value)
+                        && !expect_ref(value).is_some_and(|marker| self.is_live_stream(marker))
+                }
+            },
+        };
+        let reader = match r.owner.as_str() {
+            "java/lang/String" => {
+                matches!(r.name.as_str(), "<init>" | "valueOf" | "copyValueOf")
+            }
+            "java/lang/StringBuilder" | "java/lang/StringBuffer" => {
+                matches!(r.name.as_str(), "<init>" | "append" | "insert")
+            }
+            "java/util/Arrays" => matches!(
+                r.name.as_str(),
+                "toString"
+                    | "hashCode"
+                    | "equals"
+                    | "stream"
+                    | "binarySearch"
+                    | "mismatch"
+                    | "compare"
+                    | "compareUnsigned"
+            ),
+            "java/lang/reflect/Array" => r.name.starts_with("get"),
+            "java/util/regex/Matcher" => true,
+            // `equals`, `hashCode` and `toString` of a value the host models,
+            // under whichever of its types the call names.
+            _ => {
+                matches!(
+                    (r.name.as_str(), r.descriptor.as_str()),
+                    ("equals", "(Ljava/lang/Object;)Z")
+                        | ("hashCode", "()I")
+                        | ("toString", "()Ljava/lang/String;")
+                ) && matches!(receiver, Some(Value::Host(_)))
+            }
+        };
+        // A builder or a `String` under construction is an object of this
+        // runtime; a matcher holds only the text the host took from it.
+        let receiver_runs_no_code = match r.owner.as_str() {
+            "java/lang/String" | "java/lang/StringBuilder" | "java/lang/StringBuffer" => true,
+            _ => {
+                receiver.is_none_or(|value| host_array::array_key(value).is_none() && inert(value))
+            }
+        };
+        reader && receiver_runs_no_code && args.iter().all(inert)
+    }
+
     /// Whether this counted call only read unknown elements of primitive
-    /// arrays (with `strings`, of `String[]` too): a JDK reader given nothing a
-    /// jar's code could run from changes nothing.
+    /// arrays: a JDK reader given nothing a jar's code could run from changes
+    /// nothing, so the walk has nothing to do at all.
     #[inline(never)]
     pub(crate) fn only_reads_elements(
         &self,
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
-        strings: bool,
     ) -> bool {
         let reader = match r.owner.as_str() {
             "java/util/Arrays" => matches!(
@@ -323,8 +420,7 @@ impl<H: Host> Runtime<'_, H> {
                 Value::Ref(Some(text)) if value_class::is_plain_string(text) => true,
                 _ => host_array::array_key(value).is_some_and(|key| {
                     // `[I`, `[C`, …: elements that run no code.
-                    let class = host_array::class_of_key(key);
-                    class.len() == 2 || strings && class == "[Ljava/lang/String;"
+                    host_array::class_of_key(key).len() == 2
                 }),
             })
     }

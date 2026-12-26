@@ -763,4 +763,73 @@ public final class Probe {
         Mutator.write(a);
         return "" + new String(a).length();
     }
+
+    enum Colour { RED, GREEN }
+
+    // Private tables: the first group never leaves the class.
+    private static final int[] TABLE_READ = {1};
+    private static final String[] TABLE_NAMES = {"a"};
+    private static final int[] TABLE_COPIED = {1, 2};
+    private static final Colour[] TABLE_VALUES = Colour.values();
+    private static final int[] TABLE_RETURNED = {1};
+    private static final int[] TABLE_PASSED = {1};
+    private static final int[] TABLE_CAPTURED = {1};
+    private static final String[] TABLE_LISTED = {"a"};
+    private static final int[][] TABLE_ROWS = {{1}};
+
+    public static String privateTableRead() {
+        Mutator.write(new int[1]);
+        return "" + TABLE_READ[0] + TABLE_READ.length;
+    }
+
+    public static String privateTableStrings() {
+        Mutator.write(new Object[1]);
+        String all = "";
+        for (String name : TABLE_NAMES) {
+            all += name;
+        }
+        return all + TABLE_NAMES[0];
+    }
+
+    public static String privateTableCopied() {
+        Mutator.write(new int[1]);
+        int[] into = new int[2];
+        System.arraycopy(TABLE_COPIED, 0, into, 0, 2);
+        return "" + TABLE_COPIED.clone()[0] + Arrays.copyOf(TABLE_COPIED, 2)[1] + into[0]
+                + Arrays.toString(TABLE_COPIED);
+    }
+
+    public static String privateTableOfValues() {
+        Mutator.write(new Object[1]);
+        return TABLE_VALUES[0].name() + TABLE_VALUES.length;
+    }
+
+    private static int[] returnedTable() {
+        return TABLE_RETURNED;
+    }
+
+    public static String privateTableReturned() {
+        Mutator.write(returnedTable());
+        return "" + TABLE_RETURNED[0];
+    }
+
+    public static String privateTablePassed() {
+        Mutator.write(TABLE_PASSED);
+        return "" + TABLE_PASSED[0];
+    }
+
+    public static String privateTableCaptured() {
+        Mutator.writeCaptured(() -> TABLE_CAPTURED);
+        return "" + TABLE_CAPTURED[0];
+    }
+
+    public static String privateTableListed() {
+        Mutator.writeFirst(Arrays.asList((Object[]) TABLE_LISTED));
+        return TABLE_LISTED[0];
+    }
+
+    public static String privateTableRow() {
+        Mutator.write(TABLE_ROWS[0]);
+        return "" + TABLE_ROWS[0][0];
+    }
 }

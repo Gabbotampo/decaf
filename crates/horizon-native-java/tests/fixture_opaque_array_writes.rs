@@ -94,6 +94,11 @@ const COUNTED: &[(&str, &str)] = &[
     ("causeList", "java/util/List#get("),
     ("builderLength", "java/lang/StringBuilder#length()"),
     ("stringLength", "java/lang/String#length()"),
+    ("privateTableReturned", "java/lang/reflect/Array#getInt("),
+    ("privateTablePassed", "java/lang/reflect/Array#getInt("),
+    ("privateTableCaptured", "java/lang/reflect/Array#getInt("),
+    ("privateTableListed", "java/lang/reflect/Array#get("),
+    ("privateTableRow", "java/lang/reflect/Array#getInt("),
 ];
 
 /// Rows that use an element the callee may have written: the use is refused

@@ -319,6 +319,7 @@ mod memo_cache_tests;
 mod number_format;
 mod number_format_model;
 mod priority_queue;
+mod private_tables;
 mod pure_helpers;
 mod random_source;
 #[cfg(test)]
@@ -22373,6 +22374,7 @@ struct ClassParsedMeta {
     /// Byte offset in [`ClassFile::raw`] immediately following the constant pool.
     pool_end: usize,
     pool_refs: PoolRefCache,
+    private_tables: private_tables::PrivateTables,
 }
 
 /// A parsed class file.
@@ -22555,6 +22557,7 @@ impl ClassFile {
                     interfaces,
                     pool_end,
                     pool_refs: PoolRefCache::default(),
+                    private_tables: private_tables::PrivateTables::default(),
                 },
             }
             .into(),
@@ -22854,6 +22857,18 @@ impl ClassFile {
             owner: class_name(&self.pool, class)?,
             name,
             descriptor,
+        })
+    }
+
+    /// Whether the pool holds a method handle on a field of `owner`.
+    fn has_field_handle(&self, owner: &str) -> bool {
+        self.pool.iter().any(|entry| match entry {
+            Cp::MethodHandle {
+                reference_index, ..
+            } => self
+                .field_ref(*reference_index)
+                .is_ok_and(|field| field.owner == owner),
+            _ => false,
         })
     }
 
@@ -32274,6 +32289,12 @@ impl<H: Host> Runtime<'_, H> {
         if !opaque_argument
             && (!unknown_observation::observes(r) || !self.host.has_unknown_values())
         {
+            return Ok(false);
+        }
+        // A view of a changed array is counted whole by the collection gate
+        // (`collection_uncertain`); the unknown values pushed into its copy
+        // must not refuse the call before that gate answers it.
+        if !opaque_argument && receiver.is_some_and(|value| self.views_tainted_array(value)) {
             return Ok(false);
         }
         // Resolution errors belong to the invocation's normal Java catch

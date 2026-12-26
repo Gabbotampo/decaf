@@ -18,8 +18,9 @@ struct Walk {
     seen: BTreeSet<String>,
     edges: usize,
     exhausted: bool,
-    /// Arrays of compiler-made static fields: followed, never marked.
-    compiler_arrays: BTreeSet<String>,
+    /// Arrays no callee can write (`unreachable_static_arrays`): followed,
+    /// never marked.
+    unmarked_arrays: BTreeSet<String>,
 }
 
 impl Walk {
@@ -248,7 +249,7 @@ impl<H: Host> Runtime<'_, H> {
         // These operations cannot invoke user code or change their operands.
         // Every other opaque call is treated as a possible mutation.
         if (self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
-            && self.only_reads_elements(r, receiver, args, false))
+            && self.only_reads_elements(r, receiver, args))
             || self.counted_factory_cannot_mutate(r, args)
             || known_read_only
             || context_hand_read
@@ -264,6 +265,9 @@ impl<H: Host> Runtime<'_, H> {
         {
             return;
         }
+        // Such a call is walked for the collections it may change, never for
+        // arrays.
+        let marks_arrays = !self.writes_no_array(r, receiver, args);
         let mut walk = Walk::default();
         walk.extend(receiver);
         walk.extend(args);
@@ -271,16 +275,17 @@ impl<H: Host> Runtime<'_, H> {
         // Once tainted, its collections stay uncertain on subsequent calls.
         let graph_epoch = self.host.reachability_epoch() as i64;
         if self.fields.get(STATICS_SCANNED) != Some(&Value::Long(graph_epoch)) {
-            walk.compiler_arrays = self.compiler_static_arrays();
+            if marks_arrays {
+                walk.unmarked_arrays = self.unreachable_static_arrays();
+                // Only a scan that marked the arrays may stand for the next one.
+                self.fields
+                    .insert(STATICS_SCANNED.into(), Value::Long(graph_epoch));
+            }
             walk.extend(self.static_fields.values());
-            self.fields
-                .insert(STATICS_SCANNED.into(), Value::Long(graph_epoch));
         }
         // A callee may have kept any array it was once given. The cost follows
         // the stores since the last opaque call, so these spend no edges here.
-        if self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
-            && !self.only_reads_elements(r, receiver, args, true)
-        {
+        if self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0 && marks_arrays {
             let kept: Vec<String> = self
                 .fields
                 .range(KEPT_STORED.to_owned()..)
@@ -366,7 +371,7 @@ impl<H: Host> Runtime<'_, H> {
                     // An opaque reference array has no known element snapshot.
                     walk.exhausted = true;
                 }
-                if !walk.compiler_arrays.contains(key) {
+                if marks_arrays && !walk.unmarked_arrays.contains(key) {
                     self.taint_array(key, r);
                 }
                 continue;
@@ -464,11 +469,14 @@ impl<H: Host> Runtime<'_, H> {
         self.fields.insert(ALL_UNCERTAIN.into(), Value::Int(1));
         self.host.mark_all_host_collections_uncertain();
         // Likewise every array there is now.
-        let compiler_arrays = self.compiler_static_arrays();
+        if !marks_arrays {
+            return;
+        }
+        let unmarked = self.unreachable_static_arrays();
         let arrays: Vec<String> = self
             .arrays
             .keys()
-            .filter(|key| !compiler_arrays.contains(*key))
+            .filter(|key| !unmarked.contains(*key))
             .cloned()
             .collect();
         for key in arrays {

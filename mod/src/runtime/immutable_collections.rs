@@ -346,6 +346,8 @@ impl<H: Host> Runtime<'_, H> {
                 || matches!(collection, Value::Host(handle) if handle.kind() == HostKind::GuavaMultimap))
             && !expect_ref(collection)
                 .is_some_and(|marker| self.host.collection_contents_fixed(marker))
+            && !crate::runtime::host_array::array_key(collection)
+                .is_some_and(|key| self.is_unreachable_static_array(key))
         {
             return true;
         }
