@@ -413,10 +413,11 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 let at = slot(int(index)?)?;
                 let array = crate::host_array::handle(key.clone());
                 self.check_array_store(&array, value)?;
-                let old = self
-                    .array_data_mut(&key)
-                    .and_then(|array| array.refs_mut()?.get_mut(at))
-                    .map(|element| std::mem::replace(element, value.clone()));
+                // One element's store: the others keep what they are, unknown or not.
+                let old = self.array_data_mut(&key).and_then(|array| {
+                    let old = array.load(at)?;
+                    array.store(at, value.clone()).then_some(old)
+                });
                 self.push_array_views(&key);
                 old
             }

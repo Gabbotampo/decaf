@@ -4,7 +4,7 @@
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
 
-use horizon_native_java::{StdHost, Value};
+use horizon_native_java::{NativeError, StdHost, Value};
 use javac_fixture::Fixture;
 
 const PROBE: &str = include_str!("fixtures/opaque_array_writes/demo/Probe.java");
@@ -79,7 +79,26 @@ const COUNTED: &[(&str, &str)] = &[
     ("addedAll", "java/util/Collections#addAll("),
     ("inputStream", "java/io/ByteArrayInputStream#read("),
     ("bufferedStream", "java/io/ByteArrayInputStream#read("),
+    ("keptStored", "java/lang/reflect/Array#getInt("),
+    ("keptBytes", "java/lang/reflect/Array#getByte("),
+    ("keptStrings", "java/lang/reflect/Array#get("),
+    ("keptFilled", "java/lang/reflect/Array#getInt("),
+    ("keptCopiedInto", "java/lang/reflect/Array#getInt("),
+    ("keptTwice", "java/lang/reflect/Array#getInt("),
+    ("keptElement", "java/lang/reflect/Array#getInt("),
+    ("methodReferenceStream", "java/lang/reflect/Array#getInt("),
+    ("mappedStream", "java/lang/reflect/Array#getInt("),
+    ("mapperCapture", "java/lang/reflect/Array#getInt("),
+    ("throwableCause", "java/lang/reflect/Array#getInt("),
+    ("throwableSuppressed", "java/lang/reflect/Array#getInt("),
+    ("causeList", "java/util/List#get("),
+    ("builderLength", "java/lang/StringBuilder#length()"),
+    ("stringLength", "java/lang/String#length()"),
 ];
+
+/// Rows that use an element the callee may have written: the use is refused
+/// with the callee's name, with nothing further to count.
+const REFUSED: &[&str] = &["viewSetOld"];
 
 #[test]
 fn arrays_an_opaque_callee_reaches_count_when_read() {
@@ -108,6 +127,12 @@ fn arrays_an_opaque_callee_reaches_count_when_read() {
             .iter()
             .filter(|(call, _)| !call.starts_with("lib/Mutator#"))
             .collect();
+        if REFUSED.contains(&method) {
+            if !matches!(&actual, Err(NativeError::UnknownValueUsed { .. })) {
+                failures.push(format!("{method}: want a refusal, got {actual:?}"));
+            }
+            continue;
+        }
         match COUNTED.iter().find(|(name, _)| *name == method) {
             Some((_, read)) => {
                 // Counted at the read, and never a different plain answer.

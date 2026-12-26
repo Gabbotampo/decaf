@@ -3910,6 +3910,10 @@ pub trait Host {
     }
 
     fn record_throwable_suppressed(&mut self, _marker: &str, _value: Value) {}
+    /// A throwable's cause and suppressed throwables: what a holder of it can reach.
+    fn throwable_links(&self, _marker: &str) -> Vec<Value> {
+        Vec::new()
+    }
 
     /// Record the cause of a host-created wrapper throwable. The default host
     /// has no throwable table, so it keeps the older message-only behavior.
@@ -11024,6 +11028,15 @@ impl Host for StdHost {
                     .cloned()
                     .unwrap_or_default()
             })
+    }
+
+    fn throwable_links(&self, marker: &str) -> Vec<Value> {
+        let cause = self.throwable_causes.get(marker).cloned().flatten();
+        let suppressed = self.throwable_suppressed.get(marker);
+        cause
+            .into_iter()
+            .chain(suppressed.into_iter().flatten().cloned())
+            .collect()
     }
 
     fn record_throwable_suppressed(&mut self, marker: &str, value: Value) {
@@ -40804,6 +40817,11 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         if !self.contains_counted_string(receiver, args) {
             return Ok(None);
+        }
+        if self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+            && let Some(refused) = self.dispatch_array_text_call(r, receiver, args)?
+        {
+            return Ok(Some(refused));
         }
         let counted_write = matches!(
             (r.owner.as_str(), r.name.as_str()),

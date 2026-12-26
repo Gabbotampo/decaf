@@ -11,6 +11,10 @@ use super::*;
 /// `$SwitchMap$…`. Only its class initializer writes such an array.
 const COMPILER_STATIC: u16 = 0x0008 | 0x0010 | 0x1000;
 
+/// `<text object>|<this>`: a `String` or builder made from unknown elements. The
+/// host's neutral answer for its length or a character would look real.
+const ARRAY_TEXT: &str = "|<text-of-changed-array>";
+
 /// The elements of a copied range that the source could not vouch for, as
 /// offsets into the range, with the call that may have written them.
 pub(crate) type ChangedRange = Option<(MethodRef, Vec<usize>)>;
@@ -230,6 +234,8 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(key) = receiver.and_then(jar_object::object_key)
         {
             self.counted_strings.insert(key.to_owned());
+            self.fields
+                .insert(format!("{key}{ARRAY_TEXT}"), Value::Int(1));
         }
         Ok(Some(match receiver {
             Some(builder) if appends => builder.clone(),
@@ -238,15 +244,46 @@ impl<H: Host> Runtime<'_, H> {
         }))
     }
 
-    /// Whether this counted call only read unknown elements of primitive
-    /// arrays: a JDK reader given nothing a jar's code could run from changes
-    /// nothing, so the reachability walk has nothing to mark.
+    /// A call that takes text made from unknown elements: a primitive result
+    /// (`length`, `charAt`) is refused rather than answered neutrally, and a
+    /// text object it builds is marked in turn. `None` for any other call.
     #[inline(never)]
-    pub(crate) fn only_reads_primitive_elements(
+    pub(crate) fn dispatch_array_text_call(
+        &mut self,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let marked = receiver.into_iter().chain(args).any(|value| {
+            jar_object::object_key(value)
+                .is_some_and(|key| self.fields.contains_key(&format!("{key}{ARRAY_TEXT}")))
+        });
+        if !marked {
+            return Ok(None);
+        }
+        let result = return_desc(&r.descriptor);
+        if !(result.starts_with(['L', '[']) || result == "V") {
+            return self.host.refused_call(r).map(Some);
+        }
+        if (r.name == "<init>" || matches!(r.name.as_str(), "append" | "insert"))
+            && let Some(key) = receiver.and_then(jar_object::object_key)
+        {
+            self.fields
+                .insert(format!("{key}{ARRAY_TEXT}"), Value::Int(1));
+        }
+        Ok(None)
+    }
+
+    /// Whether this counted call only read unknown elements of primitive
+    /// arrays (with `strings`, of `String[]` too): a JDK reader given nothing a
+    /// jar's code could run from changes nothing.
+    #[inline(never)]
+    pub(crate) fn only_reads_elements(
         &self,
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
+        strings: bool,
     ) -> bool {
         let reader = match r.owner.as_str() {
             "java/util/Arrays" => matches!(
@@ -286,7 +323,8 @@ impl<H: Host> Runtime<'_, H> {
                 Value::Ref(Some(text)) if value_class::is_plain_string(text) => true,
                 _ => host_array::array_key(value).is_some_and(|key| {
                     // `[I`, `[C`, …: elements that run no code.
-                    host_array::class_of_key(key).len() == 2
+                    let class = host_array::class_of_key(key);
+                    class.len() == 2 || strings && class == "[Ljava/lang/String;"
                 }),
             })
     }

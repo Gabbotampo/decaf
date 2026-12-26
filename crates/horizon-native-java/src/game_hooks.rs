@@ -2044,6 +2044,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.throwable_suppressed(marker)
     }
 
+    fn throwable_links(&self, marker: &str) -> Vec<Value> {
+        self.inner.throwable_links(marker)
+    }
+
     fn record_throwable_suppressed(&mut self, marker: &str, value: Value) {
         self.inner.record_throwable_suppressed(marker, value);
     }

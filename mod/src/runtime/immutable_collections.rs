@@ -495,6 +495,14 @@ impl<H: Host> Runtime<'_, H> {
         if r.name == "setValue" && self.host.unwrapped_view_entry(value).is_some() {
             return None;
         }
+        // An `Arrays.asList` view cannot change length, and its `set` stores one
+        // element whatever the others hold.
+        if matches!(r.name.as_str(), "size" | "isEmpty" | "set")
+            && crate::runtime::expect_ref(value)
+                .is_some_and(|marker| self.host.array_view_of(marker).is_some())
+        {
+            return None;
+        }
         if self.collection_uncertain(value) {
             return Some(value.clone());
         }

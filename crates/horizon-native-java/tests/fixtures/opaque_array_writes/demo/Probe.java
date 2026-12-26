@@ -24,6 +24,14 @@ public final class Probe {
         public int[] values = {1};
     }
 
+    public static final class Carrier extends RuntimeException {
+        public final Object value;
+
+        public Carrier(Object value) {
+            this.value = value;
+        }
+    }
+
     enum Color {
         RED,
         GREEN
@@ -592,5 +600,167 @@ public final class Probe {
         Mutator.touch();
         Mutator.write(new int[1]);
         return Arrays.toString(a) + a.length;
+    }
+
+    public static String keptStored() {
+        int[] a = {0};
+        Mutator.keep(a);
+        a[0] = 1;
+        Mutator.writeKept();
+        return "" + a[0];
+    }
+
+    public static String keptBytes() {
+        byte[] a = {0};
+        Mutator.keep(a);
+        a[0] = 1;
+        Mutator.writeKept();
+        return "" + a[0];
+    }
+
+    public static String keptStrings() {
+        String[] a = {"a"};
+        Mutator.keep(a);
+        a[0] = "c";
+        Mutator.writeKept();
+        return a[0];
+    }
+
+    public static String keptFilled() {
+        int[] a = {0};
+        Mutator.keep(a);
+        Arrays.fill(a, 1);
+        Mutator.writeKept();
+        return "" + a[0];
+    }
+
+    public static String keptCopiedInto() {
+        int[] a = {0};
+        Mutator.keep(a);
+        System.arraycopy(new int[] {1}, 0, a, 0, 1);
+        Mutator.writeKept();
+        return "" + a[0];
+    }
+
+    public static String keptTwice() {
+        int[] a = {0};
+        Mutator.keep(a);
+        a[0] = 1;
+        Mutator.writeKept();
+        a[0] = 1;
+        Mutator.writeKept();
+        return "" + a[0];
+    }
+
+    public static String keptElement() {
+        Object[] outer = new Object[1];
+        Mutator.keep(outer);
+        int[] a = {1};
+        outer[0] = a;
+        Mutator.writeKept();
+        return "" + a[0];
+    }
+
+    public static String keptStoredAfter() {
+        int[] a = {0};
+        Mutator.keep(a);
+        a[0] = 1;
+        return "" + a[0];
+    }
+
+    public static String keptPureReader() {
+        int[] a = {0};
+        Mutator.keep(a);
+        a[0] = 1;
+        int[] other = {3};
+        Mutator.write(new int[1]);
+        a[0] = 1;
+        return Arrays.toString(other) + a[0];
+    }
+
+    public static String keptCollectedOther() {
+        int[] a = {0};
+        int[] b = {5};
+        Mutator.keep(a);
+        b[0] = 6;
+        Mutator.writeKept();
+        return "" + b[0];
+    }
+
+    public static String methodReferenceStream() {
+        int[] a = {1};
+        Stream<int[]> s = Stream.of(a, a);
+        Iterable<int[]> it = s::iterator;
+        Mutator.writeArrays(it);
+        return "" + a[0];
+    }
+
+    public static String mappedStream() {
+        int[] a = {1};
+        Mutator.writeStream(List.of(a).stream().map(x -> x));
+        return "" + a[0];
+    }
+
+    public static String mapperCapture() {
+        int[] a = {1};
+        Mutator.writeStream(Stream.of("x").map(x -> a));
+        return "" + a[0];
+    }
+
+    public static String throwableCause() {
+        int[] a = {1};
+        Mutator.writeThrown(new RuntimeException("m", new Carrier(a)));
+        return "" + a[0];
+    }
+
+    public static String throwableSuppressed() {
+        int[] a = {1};
+        RuntimeException e = new RuntimeException("m");
+        e.addSuppressed(new Carrier(a));
+        Mutator.writeThrown(e);
+        return "" + a[0];
+    }
+
+    public static String causeList() {
+        List<String> list = new ArrayList<>(List.of("a"));
+        Mutator.writeThrown(new RuntimeException("m", new Carrier(list)));
+        return list.get(0);
+    }
+
+    public static String viewSize() {
+        int[] a = {1};
+        List<int[]> view = Arrays.asList(a, a);
+        Mutator.write(a);
+        return "" + view.size() + view.isEmpty() + Arrays.asList(new Object[] {a}).size();
+    }
+
+    public static String viewSetStores() {
+        String[] a = {"a", "c"};
+        List<String> view = Arrays.asList(a);
+        Mutator.write((Object[]) a);
+        view.set(0, "d");
+        return a[0] + view.size();
+    }
+
+    public static String viewSetOld() {
+        String[] a = {"a"};
+        List<String> view = Arrays.asList(a);
+        Mutator.write((Object[]) a);
+        String old = view.set(0, "d");
+        return old;
+    }
+
+    public static String builderLength() {
+        char[] a = {'a'};
+        Mutator.write(a);
+        StringBuilder b = new StringBuilder("k");
+        b.append(a);
+        return "" + b.length();
+    }
+
+    public static String stringLength() {
+        char[] a = {'a'};
+        Mutator.write(a);
+        return "" + new String(a).length();
     }
 }

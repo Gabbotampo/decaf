@@ -972,6 +972,43 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         }
     }
 
+    /// What a holder of the live stream `marker` can get at: the functions its
+    /// stages run, what its source reads, and the elements themselves. An array
+    /// source hands out elements, never the array, so only those are visited.
+    pub(crate) fn stream_reachable(&self, marker: &str, visit: &mut dyn FnMut(&Value)) {
+        let mut at = marker;
+        while let Some(link) = self.pipelines.links.get(at) {
+            match &link.stage {
+                Stage::Map(function, _)
+                | Stage::Filter(function, _)
+                | Stage::Peek(function, _)
+                | Stage::FlatMap(function, _)
+                | Stage::Sorted(function) => visit(function),
+                Stage::Skip(_)
+                | Stage::Limit(_)
+                | Stage::Distinct
+                | Stage::Pass
+                | Stage::Widen(_) => {}
+            }
+            at = &link.upstream;
+        }
+        for origin in self.pipelines.source_origins(at).into_iter().flatten() {
+            visit(&origin);
+        }
+        if let Some(data) = self
+            .pipelines
+            .arrays
+            .get(at)
+            .and_then(|source| crate::host_array::array_key(&source.array))
+            .and_then(|key| self.arrays.get(key))
+        {
+            data.references().iter().for_each(&mut *visit);
+        }
+        if let Some(entry) = self.streams.get(at) {
+            entry.values.iter().for_each(visit);
+        }
+    }
+
     /// The array live source `root` reads, if it reads one.
     pub(crate) fn array_source_of(&self, root: &str) -> Option<&Value> {
         self.pipelines.arrays.get(root).map(|source| &source.array)

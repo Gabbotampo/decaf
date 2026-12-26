@@ -76,7 +76,9 @@ pub(crate) enum ArrayData {
 /// element of [`ArrayData::values`], answers an unknown value instead. `inner` still keeps the
 /// old values, because the callee may have left them there and the reachability walk and the
 /// heap collector have to follow them. The length cannot change. Once every element has been
-/// stored again the array goes back to `inner`.
+/// stored again the array goes back to `inner`, unless a callee reached it: the callee may
+/// have kept it, so it stays in this form and each later opaque call marks it whole again once
+/// the program has stored into it ([`ArrayData::queue_kept`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TaintedArray {
     inner: ArrayData,
@@ -85,6 +87,10 @@ pub(crate) struct TaintedArray {
     /// Which elements may hold something else, and how many.
     changed: Vec<bool>,
     remaining: usize,
+    /// An opaque callee has been given the array, not only a copy of its elements.
+    reached: bool,
+    /// Already listed for the next opaque call to mark again.
+    queued: bool,
 }
 
 impl TaintedArray {
@@ -126,6 +132,8 @@ impl ArrayData {
             tainted.call.clone_from(call);
             tainted.changed.fill(true);
             tainted.remaining = length;
+            tainted.reached = true;
+            tainted.queued = false;
             return;
         }
         let inner = std::mem::replace(self, Self::Byte(Vec::new()));
@@ -134,6 +142,8 @@ impl ArrayData {
             call: call.clone(),
             changed: vec![true; length],
             remaining: length,
+            reached: true,
+            queued: false,
         }));
     }
 
@@ -150,6 +160,8 @@ impl ArrayData {
                 call: call.clone(),
                 changed: vec![false; length],
                 remaining: 0,
+                reached: false,
+                queued: false,
             }));
         }
         if let Self::Tainted(tainted) = self
@@ -162,8 +174,19 @@ impl ArrayData {
     /// The call that may have written an element that is still unknown.
     pub(crate) fn tainted_by(&self) -> Option<&MethodRef> {
         match self {
-            Self::Tainted(tainted) => Some(&tainted.call),
+            Self::Tainted(tainted) if tainted.remaining != 0 => Some(&tainted.call),
             _ => None,
+        }
+    }
+
+    /// The array is about to be borrowed for writing. `true` the first time since the last
+    /// opaque call for an array a callee may have kept: the caller lists it.
+    pub(crate) fn queue_kept(&mut self) -> bool {
+        match self {
+            Self::Tainted(tainted) if tainted.reached => {
+                !std::mem::replace(&mut tainted.queued, true)
+            }
+            _ => false,
         }
     }
 
@@ -185,10 +208,11 @@ impl ArrayData {
         }
     }
 
-    /// Drop the taint once every element has been stored again.
+    /// Drop the taint of a copy once every element has been stored again.
     fn settle(&mut self) {
         if let Self::Tainted(tainted) = self
             && tainted.remaining == 0
+            && !tainted.reached
         {
             *self = std::mem::replace(&mut tainted.inner, Self::Byte(Vec::new()));
         }
@@ -348,6 +372,7 @@ impl ArrayData {
                     return false;
                 }
                 tainted.remaining = 0;
+                tainted.changed.fill(false);
                 self.settle();
                 true
             }
@@ -365,6 +390,7 @@ impl ArrayData {
                     .map(|byte| Value::Int(i32::from(*byte)))
                     .collect(),
             ),
+            Self::Tainted(tainted) if tainted.remaining == 0 => tainted.inner.values(),
             Self::Tainted(tainted) => {
                 let unknown = tainted.unknown();
                 let mut values = tainted.inner.values().into_owned();
@@ -382,19 +408,30 @@ impl ArrayData {
     /// views, `toArray(T[])`); `None` for a typed array.
     pub(crate) fn refs_mut(&mut self) -> Option<&mut Vec<Value>> {
         // A borrower may move elements around: keep each unknown one as an unknown value.
-        if let Self::Tainted(tainted) = self {
+        if let Self::Tainted(tainted) = self
+            && tainted.remaining != 0
+        {
             if !matches!(tainted.inner, Self::Ref(_)) {
                 return None;
             }
             let values = self.values().into_owned();
-            *self = Self::Ref(values.into());
+            if let Self::Tainted(tainted) = self {
+                if !tainted.reached {
+                    *self = Self::Ref(values.into());
+                } else {
+                    tainted.inner = Self::Ref(values.into());
+                    tainted.changed.fill(false);
+                    tainted.remaining = 0;
+                }
+            }
         }
         match self {
             Self::Ref(values) => {
                 values.may_unknown = true;
                 Some(&mut values.values)
             }
-            Self::Byte(_) | Self::Tainted(_) => None,
+            Self::Tainted(tainted) => tainted.inner.refs_mut(),
+            Self::Byte(_) => None,
         }
     }
 
@@ -402,6 +439,7 @@ impl ArrayData {
     pub(crate) fn bytes(&self) -> Option<&[i8]> {
         match self {
             Self::Byte(bytes) => Some(bytes),
+            Self::Tainted(tainted) if tainted.remaining == 0 => tainted.inner.bytes(),
             Self::Ref(_) | Self::Tainted(_) => None,
         }
     }
@@ -409,6 +447,7 @@ impl ArrayData {
     pub(crate) fn bytes_mut(&mut self) -> Option<&mut Vec<i8>> {
         match self {
             Self::Byte(bytes) => Some(bytes),
+            Self::Tainted(tainted) if tainted.remaining == 0 => tainted.inner.bytes_mut(),
             Self::Ref(_) | Self::Tainted(_) => None,
         }
     }
@@ -466,17 +505,18 @@ pub(crate) fn for_write<'a>(
     key: &str,
 ) -> Option<&'a mut ArrayData> {
     let class = crate::host_array::class_of_key(key);
-    // A store into a tainted array makes an element known that the next opaque call can write
-    // again, so that call has to walk the statics again, primitive arrays included.
-    if class.starts_with("[L")
-        || class.starts_with("[[")
-        || arrays
-            .get(key)
-            .is_some_and(|data| data.tainted_by().is_some())
-    {
+    if class.starts_with("[L") || class.starts_with("[[") {
         fields.remove(crate::reachable_taint::STATICS_SCANNED);
     }
-    arrays.get_mut(key)
+    let data = arrays.get_mut(key)?;
+    // A store into an array a callee may have kept: the next opaque call marks it again.
+    if data.queue_kept() {
+        fields.insert(
+            format!("{}{key}", crate::reachable_taint::KEPT_STORED),
+            Value::Int(1),
+        );
+    }
+    Some(data)
 }
 
 #[cfg(test)]

@@ -7,6 +7,9 @@ use super::*;
 // same uncertainty flag and read gates as individually tainted collections.
 pub(crate) const ALL_UNCERTAIN: &str = "<counted-reachability-bound>";
 pub(crate) const STATICS_SCANNED: &str = "<counted-static-graph-scanned>";
+// `<prefix><array key>`: an array a callee may have kept and the program has
+// stored into since. A field entry, so it survives heap collection like the rest.
+pub(crate) const KEPT_STORED: &str = "<counted-kept-array>|";
 const MAX_EDGES: usize = 4096;
 
 #[derive(Default)]
@@ -245,7 +248,7 @@ impl<H: Host> Runtime<'_, H> {
         // These operations cannot invoke user code or change their operands.
         // Every other opaque call is treated as a possible mutation.
         if (self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
-            && self.only_reads_primitive_elements(r, receiver, args))
+            && self.only_reads_elements(r, receiver, args, false))
             || self.counted_factory_cannot_mutate(r, args)
             || known_read_only
             || context_hand_read
@@ -272,6 +275,21 @@ impl<H: Host> Runtime<'_, H> {
             walk.extend(self.static_fields.values());
             self.fields
                 .insert(STATICS_SCANNED.into(), Value::Long(graph_epoch));
+        }
+        // A callee may have kept any array it was once given. The cost follows
+        // the stores since the last opaque call, so these spend no edges here.
+        if self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+            && !self.only_reads_elements(r, receiver, args, true)
+        {
+            let kept: Vec<String> = self
+                .fields
+                .range(KEPT_STORED.to_owned()..)
+                .map_while(|(field, _)| field.strip_prefix(KEPT_STORED).map(str::to_owned))
+                .collect();
+            for key in kept {
+                self.fields.remove(&format!("{KEPT_STORED}{key}"));
+                walk.pending.push(host_array::handle(key));
+            }
         }
         while !walk.exhausted {
             let Some(value) = walk.pending.pop() else {
@@ -330,9 +348,13 @@ impl<H: Host> Runtime<'_, H> {
                 walk.extend(origin.as_ref());
             }
             if self.is_live_stream(marker) {
-                let root = self.pipelines.root_stream(marker);
-                for origin in self.pipelines.source_origins(root).into_iter().flatten() {
-                    walk.push(&origin);
+                self.stream_reachable(marker, &mut |child| {
+                    walk.push(child);
+                });
+            }
+            if let Some(key) = jar_object::object_key(&value) {
+                for link in self.host.throwable_links(key) {
+                    walk.push(&link);
                 }
             }
             if let Some(key) = host_array::array_key(&value) {
