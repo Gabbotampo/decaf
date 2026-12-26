@@ -126,6 +126,29 @@ const ROWS: &[(&str, Expect)] = &[
         Exact(&["javax/crypto/spec/SecretKeySpec#<init>([BLjava/lang/String;)V"]),
     ),
     ("jdkLogFormatter", Exact(&[])),
+    ("jdkBox", Counted(&["java/lang/Integer#<init>(I)V"])),
+    ("jdkJoinerPlain", Exact(&[])),
+    (
+        "jdkJoinerBuilder",
+        Counted(&[
+            SIZE,
+            "java/util/StringJoiner#<init>(Ljava/lang/CharSequence;)V",
+        ]),
+    ),
+    (
+        "jdkJoinerNull",
+        Counted(&["java/util/StringJoiner#<init>(Ljava/lang/CharSequence;)V"]),
+    ),
+    ("jdkEvent", Exact(&[])),
+    (
+        "jdkEventNull",
+        Counted(&["java/util/EventObject#<init>(Ljava/lang/Object;)V"]),
+    ),
+    ("jdkZipName", Exact(&[])),
+    (
+        "jdkZipLongName",
+        Counted(&["java/util/zip/ZipEntry#<init>(Ljava/lang/String;)V"]),
+    ),
 ];
 
 #[test]

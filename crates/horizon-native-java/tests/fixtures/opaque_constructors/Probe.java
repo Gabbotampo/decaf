@@ -114,4 +114,26 @@ public class Probe {
         @Override public String format(java.util.logging.LogRecord r) { return "" + lines.size(); }
     }
     public static String jdkLogFormatter() { List<String> l = abc(); return new Lines(l).format(null) + l.size(); }
+    @SuppressWarnings({"removal", "deprecation"})
+    public static String jdkBox() { global = abc(); return new Integer(5).equals(5) + "" + global.size(); }
+    public static String jdkJoinerPlain() {
+        global = abc(); Object a = new java.util.StringJoiner(","), b = new java.util.StringJoiner(",", "[", "]");
+        return (a == b) + "" + global.size();
+    }
+    public static String jdkJoinerBuilder() {
+        List<String> l = abc(); global = l; StringBuilder d = new StringBuilder("-");
+        new java.util.StringJoiner(d); return "" + l.size();
+    }
+    public static String jdkJoinerNull() {
+        try { new java.util.StringJoiner(null); return "made"; } catch (NullPointerException e) { return "NPE"; }
+    }
+    static class Event extends java.util.EventObject { Event(Object source) { super(source); } }
+    public static String jdkEvent() { List<String> l = abc(); new Event(l); return "" + l.size(); }
+    public static String jdkEventNull() {
+        try { new Event(null); return "made"; } catch (IllegalArgumentException e) { return "IAE"; }
+    }
+    public static String jdkZipName() { global = abc(); new java.util.zip.ZipEntry("a/b"); return "" + global.size(); }
+    public static String jdkZipLongName() {
+        try { new java.util.zip.ZipEntry("a".repeat(65536)); return "made"; } catch (IllegalArgumentException e) { return "IAE"; }
+    }
 }

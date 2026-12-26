@@ -220,12 +220,125 @@ fn jdk_constructor_is_isolated(r: &MethodRef, receiver: &Value) -> bool {
             || !CONSTRUCTORS_CALLING_BACK.contains(&r.owner.as_str()))
 }
 
+/// The operands a constructor of [`STORING_CONSTRUCTORS`] takes without looking into them.
+enum Accepts {
+    /// Every value, `null` included.
+    Anything,
+    /// It rejects `null`.
+    NotNull,
+    /// Plain `String`s up to [`MAX_PLAIN_TEXT`]: it rejects `null`, and calls `toString`
+    /// on any other `CharSequence`.
+    PlainText,
+}
+
+/// Well under the length `ZipEntry` rejects, which is just below 64 KiB.
+const MAX_PLAIN_TEXT: usize = 1024;
+
+/// Other constructors that only store their operands and call no method a subclass can
+/// override. Measured like [`MEASURED_PACKAGES`], on JDK 25 with the libraries of the
+/// 26.3 server.
+///
+/// Reading what the object stored is counted. Comparing two objects is not always, so
+/// every class here has the `equals` and `hashCode` of `Object`, except `Date`, whose
+/// comparisons are counted. `Integer(int)` and `Vec2` are absent for that reason: two
+/// equal ones would answer `false` without counting.
+const STORING_CONSTRUCTORS: &[(&str, &str, Accepts)] = &[
+    ("com/google/gson/TypeAdapter", "()V", Accepts::Anything),
+    (
+        "com/mojang/serialization/MapCodec",
+        "()V",
+        Accepts::Anything,
+    ),
+    (
+        "com/mojang/serialization/codecs/RecordCodecBuilder$Instance",
+        "()V",
+        Accepts::Anything,
+    ),
+    ("java/util/Date", "(J)V", Accepts::Anything),
+    (
+        "java/util/EventObject",
+        "(Ljava/lang/Object;)V",
+        Accepts::NotNull,
+    ),
+    (
+        "java/util/StringJoiner",
+        "(Ljava/lang/CharSequence;)V",
+        Accepts::PlainText,
+    ),
+    (
+        "java/util/StringJoiner",
+        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)V",
+        Accepts::PlainText,
+    ),
+    (
+        "java/util/zip/ZipEntry",
+        "(Ljava/lang/String;)V",
+        Accepts::PlainText,
+    ),
+    (
+        "net/minecraft/core/RegistrySetBuilder",
+        "()V",
+        Accepts::Anything,
+    ),
+    (
+        "net/minecraft/world/effect/MobEffect",
+        "(Lnet/minecraft/world/effect/MobEffectCategory;I)V",
+        Accepts::Anything,
+    ),
+    (
+        "net/minecraft/world/level/saveddata/SavedData",
+        "()V",
+        Accepts::Anything,
+    ),
+    (
+        "org/apache/logging/log4j/message/AbstractMessageFactory",
+        "()V",
+        Accepts::Anything,
+    ),
+    (
+        "org/apache/logging/log4j/message/FormattedMessageFactory",
+        "()V",
+        Accepts::Anything,
+    ),
+    (
+        "org/apache/logging/log4j/message/ParameterizedMessageFactory",
+        "()V",
+        Accepts::Anything,
+    ),
+];
+
 /// Whether a constructor no model answered is exact as a no-op, so it is not counted:
-/// a measured JDK constructor without parameters. None of them throws, and what the
-/// object then does is a call of its own. One with parameters may reject them or do
-/// I/O, and is counted.
-pub(crate) fn constructor_is_no_op(r: &MethodRef, receiver: &Value) -> bool {
-    r.descriptor == "()V" && jdk_constructor_is_isolated(r, receiver)
+/// a measured JDK constructor without parameters (none of them throws), or one of
+/// [`STORING_CONSTRUCTORS`] given operands it accepts. What the object then does is a
+/// call of its own. Any other constructor may reject its operands or do I/O, and is
+/// counted.
+pub(crate) fn constructor_is_no_op(r: &MethodRef, receiver: &Value, args: &[Value]) -> bool {
+    if r.descriptor == "()V" && jdk_constructor_is_isolated(r, receiver) {
+        return true;
+    }
+    STORING_CONSTRUCTORS
+        .iter()
+        .find(|(owner, descriptor, _)| r.owner == *owner && r.descriptor == *descriptor)
+        .is_some_and(|(_, _, accepts)| match accepts {
+            Accepts::Anything => true,
+            Accepts::NotNull => !args.iter().any(|value| matches!(value, Value::Ref(None))),
+            Accepts::PlainText => args.iter().all(|value| {
+                spells_plain_string(value)
+                    && expect_ref(value).is_some_and(|text| text.len() <= MAX_PLAIN_TEXT)
+            }),
+        })
+}
+
+/// Whether a reference is a `String` by its text alone: no object, builder or view marker.
+fn spells_plain_string(value: &Value) -> bool {
+    !jar_object::is_object(value)
+        && expect_ref(value).is_some_and(|text| {
+            value_class::string_shape(text) == value_class::Shape::String
+                && matches!(
+                    class_of_text(text).as_deref(),
+                    None | Some("java/lang/String")
+                )
+        })
 }
 
 impl<H: Host> Runtime<'_, H> {
@@ -249,11 +362,7 @@ impl<H: Host> Runtime<'_, H> {
                         && self.host.view_copy_source(text).is_none()
                         && self.host.reversed_view_source(text).is_none()
                         && self.host.sub_list_link(text).is_none()
-                        && value_class::string_shape(text) == value_class::Shape::String
-                        && matches!(
-                            class_of_text(text).as_deref(),
-                            None | Some("java/lang/String")
-                        )
+                        && spells_plain_string(value)
                 }
                 Value::Host(_) => false,
             }

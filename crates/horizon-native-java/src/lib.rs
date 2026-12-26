@@ -9362,7 +9362,14 @@ impl StdHost {
                     &mut self.item_property_builders
                 };
                 let Some(properties) = builders.get(builder).cloned() else {
-                    return Ok(None);
+                    // A builder past `MAX_PROPERTY_BUILDERS` has no recorded settings.
+                    // The constructor is still this model's: no opaque call (#720).
+                    let descriptor = if is_block {
+                        BLOCK_PROPERTIES_DESC
+                    } else {
+                        ITEM_PROPERTIES_DESC
+                    };
+                    return Ok((r.descriptor == format!("({descriptor})V")).then_some(Value::Void));
                 };
                 let copied = is_block
                     && self.block_copied_properties.contains(builder)
@@ -18018,8 +18025,8 @@ impl Host for StdHost {
                 // `new` has already made the object (its marker). A constructor no
                 // model answered runs code nobody here can see, so it is counted and
                 // taints what it can reach (#720). `super()` into `Object` and the
-                // other JDK constructors that do nothing a program can see are exact.
-                if r.name == "<init>" && pure_jdk::constructor_is_no_op(r, receiver) {
+                // other constructors that do nothing a program can see are exact.
+                if r.name == "<init>" && pure_jdk::constructor_is_no_op(r, receiver, args) {
                     return Ok(Value::Void);
                 }
                 // Any other unmodelled instance call is an unknown host call,
