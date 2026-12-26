@@ -1,18 +1,22 @@
-//! `private static final` arrays that never leave their class (#712): lookup
-//! tables no opaque callee can get at, so the reachability walk does not mark
-//! them. Their elements are still walked, since an element object that was
-//! handed out can be changed by the callee.
+//! `private static final` arrays that never leave their class and that only
+//! `<clinit>` writes (#712): lookup tables no opaque callee can change, so the
+//! reachability walk does not mark them. Their elements are still walked, since
+//! an element object that was handed out can be changed by the callee.
 //!
 //! A field qualifies when, over every method of its class's nest, each store of
 //! it is a new array stored by `<clinit>`, and neither that array nor a value
-//! read from the field is used for anything but element loads and stores,
-//! `arraylength`, identity and null tests, `clone()`, `System.arraycopy` and
-//! the `java.util.Arrays` members that keep no reference. A forward dataflow
-//! over operand stack and locals decides it; whatever it does not recognise
-//! counts as an escape. A callee that uses reflection (or a `VarHandle`) to
-//! reach a private field is out of scope. Mixin code can name a target's
-//! private fields from outside the nest, so the caller gives no Mixin and no
-//! Mixin target this exemption.
+//! read from the field is used for anything but element loads, `arraylength`,
+//! identity and null tests, `clone()`, `System.arraycopy` and the
+//! `java.util.Arrays` members that keep no reference. Element stores, and being
+//! the destination of `arraycopy`, `fill` or `sort`, are allowed in `<clinit>`
+//! only: an opaque callee may run any other method, through a callback it was
+//! given or a public member, and that method then writes the table for it.
+//!
+//! A forward dataflow over operand stack and locals decides it; whatever it
+//! does not recognise counts as an escape. A callee that uses reflection (or a
+//! `VarHandle`) to reach a private field is out of scope. Mixin code can name a
+//! target's private fields from outside the nest, so the caller gives no Mixin
+//! and no Mixin target this exemption.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -362,7 +366,8 @@ impl Flow<'_, '_> {
                 let value = pop!();
                 analysis.escape(&value);
                 pop!();
-                pop!();
+                let array = pop!();
+                self.written(&array, analysis);
             }
             0x57 => {
                 pop!();
@@ -563,6 +568,9 @@ impl Flow<'_, '_> {
                     analysis.escape(argument);
                 }
             }
+            if matches!(name, "fill" | "sort") {
+                self.written(arguments.first()?, analysis);
+            }
             if matches!(name, "copyOf" | "copyOfRange") {
                 stack.push(analysis.site(self.method, at));
             } else {
@@ -571,6 +579,7 @@ impl Flow<'_, '_> {
             return Some(());
         }
         if op == 0xb8 && library && callee.owner == "java/lang/System" && name == "arraycopy" {
+            self.written(arguments.get(2)?, analysis);
             return Some(());
         }
         for argument in receiver.iter().chain(&arguments) {
@@ -582,6 +591,13 @@ impl Flow<'_, '_> {
             push_result(&callee.descriptor, stack);
         }
         Some(())
+    }
+
+    /// The elements of `array` are stored to here.
+    fn written(&self, array: &Slot, analysis: &mut Analysis<'_>) {
+        if !self.clinit {
+            analysis.escape(array);
+        }
     }
 
     /// An enum's own `values()`: `getstatic $VALUES; invokevirtual clone;

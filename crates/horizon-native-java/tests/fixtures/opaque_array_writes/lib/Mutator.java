@@ -8,6 +8,10 @@ import java.util.function.Supplier;
 public final class Mutator {
     private static Object kept;
 
+    public static void run(Runnable callback) {
+        callback.run();
+    }
+
     public static void write(Object[] a) {
         a[0] = "b";
     }

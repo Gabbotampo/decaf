@@ -832,4 +832,52 @@ public final class Probe {
         Mutator.write(TABLE_ROWS[0]);
         return "" + TABLE_ROWS[0][0];
     }
+
+    // Only the initializer writes this one.
+    private static final int[] TABLE_BUILT = new int[4];
+    // The callee writes these through a method of `Probe` it is given.
+    private static final int[] TABLE_STORED = {1};
+    private static final int[] TABLE_FILLED = {1};
+    private static final int[] TABLE_SORTED = {2, 1};
+    private static final int[] TABLE_COPIED_INTO = {1};
+    private static final String[] TABLE_ALIASED = {"a"};
+
+    static {
+        for (int i = 0; i < TABLE_BUILT.length; i++) {
+            TABLE_BUILT[i] = i * i;
+        }
+    }
+
+    public static String privateTableBuilt() {
+        Mutator.run(() -> {});
+        return "" + TABLE_BUILT[3];
+    }
+
+    public static String privateTableStored() {
+        Mutator.run(() -> TABLE_STORED[0]++);
+        return "" + TABLE_STORED[0];
+    }
+
+    public static String privateTableFilled() {
+        Mutator.run(() -> Arrays.fill(TABLE_FILLED, 2));
+        return "" + TABLE_FILLED[0];
+    }
+
+    public static String privateTableSorted() {
+        Mutator.run(() -> Arrays.sort(TABLE_SORTED));
+        return "" + TABLE_SORTED[0];
+    }
+
+    public static String privateTableCopiedInto() {
+        Mutator.run(() -> System.arraycopy(new int[] {2}, 0, TABLE_COPIED_INTO, 0, 1));
+        return "" + TABLE_COPIED_INTO[0];
+    }
+
+    public static String privateTableAliased() {
+        Mutator.run(() -> {
+            String[] table = TABLE_ALIASED;
+            table[0] = "b";
+        });
+        return TABLE_ALIASED[0];
+    }
 }

@@ -99,6 +99,12 @@ const COUNTED: &[(&str, &str)] = &[
     ("privateTableCaptured", "java/lang/reflect/Array#getInt("),
     ("privateTableListed", "java/lang/reflect/Array#get("),
     ("privateTableRow", "java/lang/reflect/Array#getInt("),
+    // The callee writes the table through a callback it was given.
+    ("privateTableStored", "java/lang/reflect/Array#getInt("),
+    ("privateTableFilled", "java/lang/reflect/Array#getInt("),
+    ("privateTableSorted", "java/lang/reflect/Array#getInt("),
+    ("privateTableCopiedInto", "java/lang/reflect/Array#getInt("),
+    ("privateTableAliased", "java/lang/reflect/Array#get("),
 ];
 
 /// Rows that use an element the callee may have written: the use is refused
