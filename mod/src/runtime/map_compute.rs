@@ -500,8 +500,17 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         let entries = self.collection_elements(map)?;
-        let Some(found_idx) = self.find_entry_index(&entries, key, kind)? else {
-            return self.count_and_taint_collection(r, map).map(Some);
+        // A record, a `new UUID(..)` and the like are found by value
+        // (`value_keys.rs`), with the hash kept for an insertion.
+        let absent_only = name == "computeIfAbsent";
+        let keyed = self.value_compute_lookup(map, key, absent_only)?;
+        let (found_idx, hash) = match keyed {
+            Some(Some(found)) => found,
+            Some(None) => return self.count_and_taint_collection(r, map).map(Some),
+            None => match self.find_entry_index(&entries, key, kind)? {
+                Some(found_idx) => (found_idx, None),
+                None => return self.count_and_taint_collection(r, map).map(Some),
+            },
         };
         let old = found_idx.map_or(Value::Ref(None), |idx| entries[idx * 2 + 1].clone());
         let null = Value::Ref(None);
@@ -519,6 +528,10 @@ impl<H: Host> Runtime<'_, H> {
                 if kind == OtherMapKind::EnumMap && *key == null {
                     return Err(enum_map_null_key_npe());
                 }
+                // `Map.merge`, which `WeakHashMap` inherits: `put` looks again.
+                if keyed.is_some() && kind == OtherMapKind::WeakHashMap {
+                    self.value_compute_lookup(map, key, false)?;
+                }
                 let mut live = self.collection_elements(map)?;
                 if let Some(idx) = found_idx {
                     live[idx * 2 + 1] = val.clone();
@@ -529,6 +542,9 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 self.host.replace_mutable_collection(map, live);
+                if keyed.is_some() && found_idx.is_none() {
+                    self.value_compute_inserted(map, key, hash)?;
+                }
                 return Ok(Some(val));
             }
             _ => {}
@@ -581,8 +597,23 @@ impl<H: Host> Runtime<'_, H> {
         }
 
         let mut live = self.collection_elements(map)?;
-        let Some(live_idx) = self.find_entry_index(&live, key, kind)? else {
-            return self.count_and_taint_collection(r, map).map(Some);
+        let live_idx = if keyed.is_some() {
+            // `WeakHashMap`'s defaults `put`/`remove` by key; the other two
+            // keep the node they found.
+            if kind == OtherMapKind::WeakHashMap && !(name == "computeIfAbsent" && new_val == null)
+            {
+                self.value_compute_lookup(map, key, false)?;
+            }
+            found_idx.and_then(|at| {
+                let held = collection_item_marker(&entries[at * 2]);
+                live.chunks(2)
+                    .position(|pair| collection_item_marker(&pair[0]) == held)
+            })
+        } else {
+            match self.find_entry_index(&live, key, kind)? {
+                Some(live_idx) => live_idx,
+                None => return self.count_and_taint_collection(r, map).map(Some),
+            }
         };
         if new_val == null {
             match name {
@@ -620,6 +651,9 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         self.host.replace_mutable_collection(map, live);
+        if keyed.is_some() && live_idx.is_none() {
+            self.value_compute_inserted(map, key, hash)?;
+        }
         Ok(Some(new_val))
     }
 

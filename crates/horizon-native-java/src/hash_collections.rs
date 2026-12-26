@@ -547,6 +547,9 @@ impl<H: Host> Runtime<'_, H> {
             }
             return Ok(Lookup::Found(key.clone()));
         };
+        if let Some(rule) = table.foreign {
+            return self.value_table_lookup(table, rule, key, hash, displaced_misses);
+        }
         if table.lookups_unknown() && !self.pure_equality(key) {
             return Ok(Lookup::Unknown);
         }
@@ -679,6 +682,14 @@ impl<H: Host> Runtime<'_, H> {
         let Some(kind) = receiver_kind else {
             if tainted_argument && self.shows_argument_order(r) {
                 return self.count_and_continue(r);
+            }
+            // The maps and sets that are no `HashMap` (`value_keys.rs`).
+            let counted = self.host.counted_unknown_calls();
+            if let Some(answer) = self.value_keyed_call(r, opcode, receiver, args)? {
+                return Ok(Some(answer));
+            }
+            if self.host.counted_unknown_calls() > counted {
+                return Ok(None);
             }
             return self.snapshot_set_contains(r, opcode, receiver, args);
         };
@@ -1308,7 +1319,8 @@ impl<H: Host> Runtime<'_, H> {
         table: &HashTable,
         key: &Value,
     ) -> Result<Lookup, NativeError> {
-        if !table.allocated() {
+        // Only `HashMap.getNode` hashes nothing while it has no table.
+        if !table.allocated() && table.foreign.is_none() {
             return Ok(Lookup::Absent);
         }
         let hash = self.java_hash(key)?;

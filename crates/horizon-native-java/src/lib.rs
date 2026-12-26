@@ -354,6 +354,7 @@ mod tim_sort;
 mod tree_map;
 mod type_switch;
 mod value_class;
+mod value_keys;
 mod vanilla_block_items;
 mod vanilla_block_shapes;
 mod vanilla_block_state_definers;
@@ -40441,6 +40442,11 @@ impl<H: Host> Runtime<'_, H> {
         if self.uncertain_reachable(receiver, r).is_some()
             || self.uncertain_reachable(other, r).is_some()
         {
+            return None;
+        }
+        // A `ConcurrentHashMap`'s key set checks both ways round
+        // (`value_keys.rs`).
+        if self.host.is_chm_set(receiver) && self.holds_value_keys(receiver) {
             return None;
         }
         Some(
