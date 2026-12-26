@@ -1,0 +1,596 @@
+package demo;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+import lib.Mutator;
+
+public final class Probe {
+    public static Object[] objects;
+    public static int[] ints;
+    public static int[] table;
+
+    public record Box(int[] values) {}
+
+    public static final class Holder {
+        public int[] values = {1};
+    }
+
+    enum Color {
+        RED,
+        GREEN
+    }
+
+    public static String objectArgument() {
+        Object[] a = {"a"};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String intArgument() {
+        int[] a = {1};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String objectStatic() {
+        objects = new Object[] {"a"};
+        ints = new int[] {1};
+        Mutator.writeStatics();
+        return "" + objects[0];
+    }
+
+    public static String intStatic() {
+        objects = new Object[] {"a"};
+        ints = new int[] {1};
+        Mutator.writeStatics();
+        return "" + ints[0];
+    }
+
+    public static String booleanElement() {
+        boolean[] a = {true};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String byteElement() {
+        byte[] a = {1};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String charElement() {
+        char[] a = {'a'};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String shortElement() {
+        short[] a = {1};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String longElement() {
+        long[] a = {1L};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String floatElement() {
+        float[] a = {1.5f};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String doubleElement() {
+        double[] a = {1.5};
+        Mutator.write(a);
+        return "" + a[0];
+    }
+
+    public static String innerWritten() {
+        int[][] grid = {{1}};
+        Mutator.writeInner(grid);
+        return "" + grid[0][0];
+    }
+
+    public static String innerReplaced() {
+        int[][] grid = {{1}};
+        Mutator.replaceInner(grid);
+        return "" + grid[0][0];
+    }
+
+    public static String innerHeld() {
+        int[] inner = {1};
+        int[][] grid = {inner};
+        Mutator.writeInner(grid);
+        return "" + inner[0];
+    }
+
+    public static String inRecord() {
+        Box box = new Box(new int[] {1});
+        Mutator.writeBox(box);
+        return "" + box.values()[0];
+    }
+
+    public static String inList() {
+        List<int[]> list = new ArrayList<>();
+        list.add(new int[] {1});
+        Mutator.writeList(list);
+        return "" + list.get(0)[0];
+    }
+
+    public static String inMap() {
+        Map<String, int[]> map = new HashMap<>();
+        map.put("k", new int[] {1});
+        Mutator.writeMap(map);
+        return "" + map.get("k")[0];
+    }
+
+    public static String inField() {
+        Holder holder = new Holder();
+        Mutator.writeHolder(holder);
+        return "" + holder.values[0];
+    }
+
+    public static String inLambda() {
+        int[] a = {1};
+        Supplier<int[]> supplier = () -> a;
+        Mutator.writeCaptured(supplier);
+        return "" + a[0];
+    }
+
+    public static String asListAfter() {
+        Object[] a = {"a"};
+        Mutator.write(a);
+        List<Object> view = Arrays.asList(a);
+        return "" + view.get(0);
+    }
+
+    public static String asListBefore() {
+        Object[] a = {"a"};
+        List<Object> view = Arrays.asList(a);
+        Mutator.write(a);
+        return "" + view.get(0);
+    }
+
+    public static String asListPassed() {
+        Object[] a = {"a"};
+        Mutator.writeFirst(Arrays.asList(a));
+        return "" + a[0];
+    }
+
+    public static String cloned() {
+        int[] a = {1};
+        Mutator.write(a);
+        int[] b = a.clone();
+        return "" + b[0];
+    }
+
+    public static String copiedOf() {
+        int[] a = {1};
+        Mutator.write(a);
+        int[] b = Arrays.copyOf(a, 2);
+        return "" + b[0];
+    }
+
+    public static String copiedRange() {
+        Object[] a = {"z", "a"};
+        Mutator.write(a);
+        Object[] b = Arrays.copyOfRange(a, 0, 1);
+        return "" + b[0];
+    }
+
+    public static String copiedPadding() {
+        int[] a = {1};
+        Mutator.write(a);
+        int[] b = Arrays.copyOf(a, 2);
+        return "" + b[1] + "/" + b.length;
+    }
+
+    public static String arraycopied() {
+        int[] a = {1};
+        Mutator.write(a);
+        int[] b = new int[2];
+        System.arraycopy(a, 0, b, 1, 1);
+        return "" + b[1];
+    }
+
+    public static String arraycopiedBytes() {
+        byte[] a = {1};
+        Mutator.write(a);
+        byte[] b = new byte[2];
+        System.arraycopy(a, 0, b, 1, 1);
+        return "" + b[1];
+    }
+
+    public static String copiedByHand() {
+        byte[] a = {1};
+        Mutator.write(a);
+        byte[] b = new byte[1];
+        for (int i = 0; i < a.length; i++) {
+            b[i] = a[i];
+        }
+        return "" + b[0];
+    }
+
+    public static String streamed() {
+        int[] a = {1};
+        Mutator.write(a);
+        return "" + Arrays.stream(a).sum();
+    }
+
+    public static String streamedBefore() {
+        Object[] a = {"a"};
+        Stream<Object> stream = Arrays.stream(a);
+        Mutator.write(a);
+        return "" + stream.findFirst().get();
+    }
+
+    public static String printed() {
+        int[] a = {1};
+        Mutator.write(a);
+        return Arrays.toString(a);
+    }
+
+    public static String printedDeep() {
+        int[][] grid = {{1}};
+        Mutator.writeInner(grid);
+        return Arrays.deepToString(grid);
+    }
+
+    public static String hashed() {
+        int[] a = {1};
+        Mutator.write(a);
+        return "" + Arrays.hashCode(a);
+    }
+
+    public static String equalArrays() {
+        int[] a = {1};
+        int[] b = {1};
+        Mutator.write(a);
+        return "" + Arrays.equals(a, b);
+    }
+
+    public static String valueOfChars() {
+        char[] a = {'a'};
+        Mutator.write(a);
+        return String.valueOf(a);
+    }
+
+    public static String stringOfChars() {
+        char[] a = {'a'};
+        Mutator.write(a);
+        return new String(a);
+    }
+
+    public static String stringOfBytes() {
+        byte[] a = {65};
+        Mutator.writeText(a);
+        return new String(a);
+    }
+
+    public static String appended() {
+        char[] a = {'a'};
+        Mutator.write(a);
+        return new StringBuilder().append(a).toString();
+    }
+
+    public static String formatted() {
+        Object[] a = {"a"};
+        Mutator.write(a);
+        return String.format("%s", a);
+    }
+
+    public static String reflected() {
+        int[] a = {1};
+        Mutator.write(a);
+        return "" + java.lang.reflect.Array.get(a, 0);
+    }
+
+    public static String reflectiveWrite() {
+        int[] a = {1};
+        Mutator.writeAny(a);
+        return "" + a[0];
+    }
+
+    public static String forEach() {
+        int[] a = {1};
+        Mutator.write(a);
+        int sum = 0;
+        for (int value : a) {
+            sum += value;
+        }
+        return "" + sum;
+    }
+
+    public static String listOf() {
+        Object[] a = {"a"};
+        Mutator.write(a);
+        return List.of(a).toString();
+    }
+
+    public static String sorted() {
+        int[] a = {3, 1};
+        Mutator.write(a);
+        a[0] = 9;
+        Arrays.sort(a);
+        return "" + a[0];
+    }
+
+    public static String partlyStored() {
+        int[] a = {1, 1};
+        Mutator.write(a);
+        a[1] = 9;
+        return "" + a[0];
+    }
+
+    public static String writtenAgain() {
+        objects = new Object[] {"a"};
+        ints = new int[] {1};
+        Mutator.writeStatics();
+        ints[0] = 5;
+        Mutator.writeStatics();
+        return "" + ints[0];
+    }
+
+    public static String beyondBound() {
+        table = new int[] {1};
+        Object[] wide = new Object[5000];
+        Mutator.writeBeyondBound(wide);
+        return "" + table[0];
+    }
+
+    public static String length() {
+        int[] a = {1, 2, 3};
+        Object[] b = {"a"};
+        Mutator.write(a);
+        Mutator.write(b);
+        return a.length + "/" + b.length + "/" + java.lang.reflect.Array.getLength(a);
+    }
+
+    public static String storedAfter() {
+        int[] a = {1};
+        Mutator.write(a);
+        a[0] = 7;
+        return "" + a[0];
+    }
+
+    public static String storedOtherElement() {
+        int[] a = {1, 1};
+        Mutator.write(a);
+        a[1] = 9;
+        return "" + a[1];
+    }
+
+    public static String filledAfter() {
+        int[] a = {1, 1};
+        byte[] b = {1, 1};
+        Mutator.write(a);
+        Mutator.write(b);
+        Arrays.fill(a, 3);
+        Arrays.fill(b, (byte) 4);
+        return a[0] + a[1] + "/" + (b[0] + b[1]) + "/" + Arrays.toString(a);
+    }
+
+    public static String overwrittenByCopy() {
+        int[] a = {1, 1};
+        byte[] b = {1, 1};
+        Mutator.write(a);
+        Mutator.write(b);
+        System.arraycopy(new int[] {5, 6}, 0, a, 0, 2);
+        System.arraycopy(new byte[] {7, 8}, 0, b, 0, 2);
+        return Arrays.toString(a) + Arrays.toString(b);
+    }
+
+    public static String reusedBuffer() {
+        int[] buffer = new int[2];
+        String out = "";
+        for (int i = 0; i < 3; i++) {
+            Mutator.write(buffer);
+            buffer[0] = i;
+            buffer[1] = i + 1;
+            out += buffer[0] + buffer[1];
+        }
+        return out;
+    }
+
+    public static String viewStoredAfter() {
+        Object[] a = {"a"};
+        List<Object> view = Arrays.asList(a);
+        Mutator.write(a);
+        a[0] = "c";
+        return "" + view.get(0) + a[0];
+    }
+
+    public static String comparedIdentity() {
+        Object[] a = {"a"};
+        Mutator.write(a);
+        return a[0] == "a" ? "same" : "other";
+    }
+
+    public static String comparedNull() {
+        Object[] a = {null};
+        Mutator.write(a);
+        return a[0] == null ? "null" : "set";
+    }
+
+    public static String typeTest() {
+        Object[] a = {Integer.valueOf(1)};
+        Mutator.write(a);
+        return a[0] instanceof String ? "string" : "other";
+    }
+
+    public static String branched() {
+        boolean[] a = {true};
+        Mutator.write(a);
+        return a[0] ? "yes" : "no";
+    }
+
+    public static String switched() {
+        int[] a = {1};
+        Mutator.write(a);
+        return switch (a[0]) {
+            case 1 -> "one";
+            case 2 -> "two";
+            default -> "none";
+        };
+    }
+
+    public static String doubledStore() {
+        double[] a = {1.5};
+        Mutator.write(a);
+        double x;
+        double y = x = a[0];
+        return "" + (x + y);
+    }
+
+    public static String viewContains() {
+        Object[] a = {"a"};
+        List<Object> view = Arrays.asList(a);
+        Mutator.write(a);
+        return "" + view.contains("a");
+    }
+
+    public static String viewText() {
+        Object[] a = {"a"};
+        List<Object> view = Arrays.asList(a);
+        Mutator.write(a);
+        return view.toString();
+    }
+
+    public static String viewIterated() {
+        Object[] a = {"a"};
+        List<Object> view = Arrays.asList(a);
+        Iterator<Object> iterator = view.iterator();
+        Mutator.write(a);
+        return "" + iterator.next();
+    }
+
+    public static String unmodifiableView() {
+        Object[] a = {"a"};
+        List<Object> view = Collections.unmodifiableList(Arrays.asList(a));
+        Mutator.write(a);
+        return "" + view.get(0);
+    }
+
+    public static String subListView() {
+        Object[] a = {"a", "z"};
+        List<Object> view = Arrays.asList(a).subList(0, 1);
+        Mutator.write(a);
+        return "" + view.get(0);
+    }
+
+    public static String copiedView() {
+        Object[] a = {"a"};
+        List<Object> view = Arrays.asList(a);
+        Mutator.write(a);
+        return "" + new ArrayList<>(view).get(0);
+    }
+
+    public static String viewWrittenAfter() {
+        Object[] a = {"a", "a"};
+        List<Object> view = Arrays.asList(a);
+        Mutator.write(a);
+        a[1] = "d";
+        return "" + a[0];
+    }
+
+    public static String joined() {
+        String[] a = {"a"};
+        Mutator.write((Object[]) a);
+        return String.join(",", a);
+    }
+
+    public static String addedAll() {
+        Object[] a = {"a"};
+        Mutator.write(a);
+        List<Object> list = new ArrayList<>();
+        Collections.addAll(list, a);
+        return "" + list.get(0);
+    }
+
+    public static String inputStream() throws IOException {
+        byte[] a = {65};
+        ByteArrayInputStream in = new ByteArrayInputStream(a);
+        Mutator.writeText(a);
+        return "" + in.read();
+    }
+
+    public static String bufferedStream() throws IOException {
+        byte[] a = {65};
+        Mutator.writeText(a);
+        ByteArrayInputStream in = new ByteArrayInputStream(a);
+        return "" + in.read();
+    }
+
+    public static String identityKept() {
+        int[] a = {1};
+        Mutator.write(a);
+        List<int[]> list = new ArrayList<>();
+        list.add(a);
+        Map<int[], String> map = new HashMap<>();
+        map.put(a, "kept");
+        return map.get(a) + list.contains(a) + list.indexOf(a) + a.equals(a) + (a.length);
+    }
+
+    public static String readInto() throws IOException {
+        byte[] a = {1, 1};
+        Mutator.write(a);
+        new ByteArrayInputStream(new byte[] {7, 8}).read(a);
+        return Arrays.toString(a);
+    }
+
+    public static String storedIntoView() {
+        Object[] a = {"a", "a"};
+        List<Object> view = Arrays.asList(a);
+        Mutator.write(a);
+        a[0] = "c";
+        a[1] = "d";
+        view.set(1, "e");
+        return "" + a[0] + a[1] + view;
+    }
+
+    public static String enumSwitch() {
+        // The first switch initialises the switch map the callee could reach.
+        String before = letter(Color.GREEN);
+        Mutator.touch();
+        return before + letter(Color.GREEN);
+    }
+
+    private static String letter(Color color) {
+        return switch (color) {
+            case RED -> "r";
+            case GREEN -> "g";
+        };
+    }
+
+    public static String enumValues() {
+        Color first = Color.values()[0];
+        Mutator.touch();
+        return first.name() + Color.values()[1].name() + Color.values().length;
+    }
+
+    public static String madeAfter() {
+        int[] a = {1};
+        Mutator.write(a);
+        int[] b = {4};
+        return "" + b[0];
+    }
+
+    public static String emptyArray() {
+        int[] a = new int[0];
+        Mutator.touch();
+        Mutator.write(new int[1]);
+        return Arrays.toString(a) + a.length;
+    }
+}

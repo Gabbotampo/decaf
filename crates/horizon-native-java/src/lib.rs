@@ -349,6 +349,7 @@ mod string_code_points;
 mod string_constructors;
 mod string_ignore_case;
 mod synchronized_views;
+mod tainted_arrays;
 mod thread_local;
 mod tim_sort;
 mod tree_map;
@@ -3081,6 +3082,12 @@ pub trait Host {
     /// a model was handed a jar object it holds no state for
     /// (`jar_operands.rs`). A host that counts nothing errors instead.
     fn unknown_operand_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        Err(NativeError::UnknownHostCall(r.clone()))
+    }
+
+    /// Count `r` and answer a value that refuses every use, a primitive result
+    /// included: for an answer whose neutral stand-in would be a plausible one.
+    fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
         Err(NativeError::UnknownHostCall(r.clone()))
     }
 
@@ -9799,6 +9806,10 @@ impl Host for StdHost {
             return self.missing_launch_value(r);
         }
         self.unknown_host_call(r)
+    }
+
+    fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        self.missing_launch_value(r)
     }
 
     fn component_states(&self) -> Option<&host_component::States> {
@@ -32164,9 +32175,12 @@ impl<H: Host> Runtime<'_, H> {
             if !seen.insert(key.to_owned()) {
                 return false;
             }
-            runtime
-                .owned_array(value)
-                .is_some_and(|values| values.iter().any(|value| visit(runtime, value, seen)))
+            // The old elements of a tainted array count too: the callee may have left them.
+            runtime.array_data(value).is_ok_and(|data| {
+                data.references()
+                    .iter()
+                    .any(|value| visit(runtime, value, seen))
+            })
         }
         visit(self, value, &mut std::collections::HashSet::new())
     }
@@ -33050,7 +33064,11 @@ impl<H: Host> Runtime<'_, H> {
                 sorted.map(|()| Some(Value::Void))
             }
             ("copyOf", _) | ("copyOfRange", _) => {
-                let source = self.array(StdHost::argument(r, args, 0)?)?.into_owned();
+                // Copied as they were; the unknown ones are marked on the copy below.
+                let data = self.array_data(StdHost::argument(r, args, 0)?)?;
+                let source: Vec<Value> = (0..data.len())
+                    .filter_map(|index| data.copy_load(index))
+                    .collect();
                 // The copy is an array of the original's class, or of the
                 // `Class<? extends T[]> newType` the last argument names. One that is
                 // not known stays counted, before any argument check: Java reads
@@ -33125,20 +33143,26 @@ impl<H: Host> Runtime<'_, H> {
                             .unwrap_or_else(|| Value::default_for(&element)),
                     );
                 }
+                let changed = self.changed_range(StdHost::argument(r, args, 0)?, start, length);
                 // A `newType` the original's component is not a subtype of:
                 // `System.arraycopy` checks each element (`array_store.rs`).
                 if let (Some(source), Some(component)) = (
                     value_class::array_component(StdHost::argument(r, args, 0)?),
                     value_class::component_of_array_class(&class),
                 ) && host_array::class_assignable(&source, &component, self) != Some(true)
-                    && self.first_misfit(&class, &component, &values)?.is_some()
+                    && (changed.is_some()
+                        || self.first_misfit(&class, &component, &values)?.is_some())
                 {
                     return match self.arraycopy_store_exception(&source, &component) {
                         Some(error) => Err(error),
                         None => self.host.unknown_operand_call(r).map(Some),
                     };
                 }
-                Ok(Some(self.new_array_value(&class, values)))
+                let copy = self.new_array_value(&class, values);
+                if let Some(key) = host_array::array_key(&copy) {
+                    self.mark_copied_range(key, 0, &changed);
+                }
+                Ok(Some(copy))
             }
             ("fill", descriptor) if descriptor.starts_with("([") => {
                 let Some(array) = args.first() else {
@@ -33295,7 +33319,7 @@ impl<H: Host> Runtime<'_, H> {
                         frame: None,
                     });
                 }
-                Value::Int(self.array(value)?.len() as i32)
+                Value::Int(self.array_data(value)?.len() as i32)
             }
             ("get", "(Ljava/lang/Object;I)Ljava/lang/Object;")
             | ("getInt", "(Ljava/lang/Object;I)I") => {
@@ -38417,13 +38441,19 @@ impl<H: Host> Runtime<'_, H> {
     fn owned_array(&self, value: &Value) -> Option<std::borrow::Cow<'_, [Value]>> {
         self.arrays
             .get(host_array::array_key(value)?)
+            .filter(|data| data.tainted_by().is_none())
             .map(ArrayData::values)
     }
 
     /// Every element of an array this invocation owns, as `Value`s (a `byte[]`'s built,
-    /// `array_data.rs`); a shared empty array has none.
+    /// `array_data.rs`); a shared empty array has none. Refused for an array an opaque callee
+    /// may have written: a reader that only needs the length asks [`Self::array_data`].
     fn array(&self, value: &Value) -> Result<std::borrow::Cow<'_, [Value]>, NativeError> {
-        self.array_data(value).map(ArrayData::values)
+        let data = self.array_data(value)?;
+        if let Some(call) = data.tainted_by() {
+            return Err(NativeError::UnknownValueUsed { call: call.clone() });
+        }
+        Ok(data.values())
     }
 
     /// The array itself, for the paths that read it by element (`xaload`, `arraylength`).
@@ -41328,6 +41358,17 @@ impl<H: Host> Runtime<'_, H> {
         {
             dispatched = Some(value);
         }
+        // A model that reads the elements of an array an opaque callee may
+        // have written (`tainted_arrays.rs`).
+        if dispatched.is_none()
+            && self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.dispatch_tainted_array_call(&r, op, receiver.as_ref(), &args)
+            )
+        {
+            dispatched = Some(value);
+        }
         // `java.util.Base64` and the encoders and decoders it makes (`jdk_base64.rs`).
         if dispatched.is_none()
             && r.owner.starts_with("java/util/Base64")
@@ -43809,6 +43850,9 @@ impl<H: Host> Runtime<'_, H> {
                     let length = data.len();
                     let boolean_array = value_class::array_component(&array)
                         .is_some_and(|component| component == "boolean");
+                    // An element an opaque callee may have written (`tainted_arrays.rs`).
+                    let changed = self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+                        && usize::try_from(index).is_ok_and(|index| data.possibly_changed(index));
                     let loaded = match usize::try_from(index).ok().and_then(|index| {
                         if boolean_array {
                             data.boolean_load(index)
@@ -43819,7 +43863,9 @@ impl<H: Host> Runtime<'_, H> {
                         Some(value) => Ok(value),
                         None => Err(array_index_out_of_bounds(index, length)),
                     };
-                    let loaded = if op == 0x32 {
+                    let loaded = if changed {
+                        self.count_changed_element_read(op, boolean_array)
+                    } else if op == 0x32 {
                         self.uncertain_array_load(&array, loaded)
                     } else {
                         loaded
@@ -43874,15 +43920,22 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         (_, value) => value,
                     };
+                    // A compact array cannot hold an unknown value (a copy of a possibly
+                    // changed element, say): the element is marked unknown instead.
+                    let unknown = unknown_value_call(&value);
                     let stored = if op == 0x54 && boolean_array {
                         data.boolean_store(index as usize, value)
                     } else {
                         data.store(index as usize, value)
                     };
                     if !stored {
-                        return Err(NativeError::Metadata(format!(
-                            "xastore of a value its array cannot hold ({class}#{method} +{at})"
-                        )));
+                        let Some(call) = unknown else {
+                            return Err(NativeError::Metadata(format!(
+                                "xastore of a value its array cannot hold ({class}#{method} +{at})"
+                            )));
+                        };
+                        data.mark_changed(index as usize, &call);
+                        self.heap_flags |= heap::HEAP_FLAG_UNCERTAIN_COLLECTION;
                     }
                     if op == 0x53 {
                         let marker = marker.to_owned();
@@ -44472,6 +44525,9 @@ fn pop_float(
     pc: usize,
 ) -> Result<f64, NativeError> {
     let value = pop(stack, class, method, pc)?;
+    if matches!(&value, Value::Host(handle) if handle.kind() == HostKind::UnknownValue) {
+        refuse_unknown_value(&value)?;
+    }
     boxed_float(&value).ok_or_else(|| NativeError::TypeMismatch {
         class: class.to_owned(),
         method: method.to_owned(),
@@ -44490,7 +44546,7 @@ fn is_category_2(value: &Value) -> bool {
     matches!(value, Value::Long(_) | Value::Float(_))
         || (matches!(value, Value::Host(handle) if handle.kind() == HostKind::UnknownValue)
             && unknown_value_call(value)
-                .is_some_and(|call| result_descriptor(&call.descriptor) == "J"))
+                .is_some_and(|call| matches!(result_descriptor(&call.descriptor), "J" | "D")))
 }
 
 /// Collapse a floating-point comparison to the JVM's `-1`/`0`/`1`, where a

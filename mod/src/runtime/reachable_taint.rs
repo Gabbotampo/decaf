@@ -15,6 +15,8 @@ struct Walk {
     seen: BTreeSet<String>,
     edges: usize,
     exhausted: bool,
+    /// Arrays of compiler-made static fields: followed, never marked.
+    compiler_arrays: BTreeSet<String>,
 }
 
 impl Walk {
@@ -242,7 +244,9 @@ impl<H: Host> Runtime<'_, H> {
                 if handle.kind() == HostKind::FabricModMetadata);
         // These operations cannot invoke user code or change their operands.
         // Every other opaque call is treated as a possible mutation.
-        if self.counted_factory_cannot_mutate(r, args)
+        if (self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+            && self.only_reads_primitive_elements(r, receiver, args))
+            || self.counted_factory_cannot_mutate(r, args)
             || known_read_only
             || context_hand_read
             || metadata_read
@@ -264,6 +268,7 @@ impl<H: Host> Runtime<'_, H> {
         // Once tainted, its collections stay uncertain on subsequent calls.
         let graph_epoch = self.host.reachability_epoch() as i64;
         if self.fields.get(STATICS_SCANNED) != Some(&Value::Long(graph_epoch)) {
+            walk.compiler_arrays = self.compiler_static_arrays();
             walk.extend(self.static_fields.values());
             self.fields
                 .insert(STATICS_SCANNED.into(), Value::Long(graph_epoch));
@@ -338,6 +343,9 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     // An opaque reference array has no known element snapshot.
                     walk.exhausted = true;
+                }
+                if !walk.compiler_arrays.contains(key) {
+                    self.taint_array(key, r);
                 }
                 continue;
             }
@@ -433,5 +441,16 @@ impl<H: Host> Runtime<'_, H> {
         self.heap_flags |= heap::HEAP_FLAG_UNCERTAIN_COLLECTION;
         self.fields.insert(ALL_UNCERTAIN.into(), Value::Int(1));
         self.host.mark_all_host_collections_uncertain();
+        // Likewise every array there is now.
+        let compiler_arrays = self.compiler_static_arrays();
+        let arrays: Vec<String> = self
+            .arrays
+            .keys()
+            .filter(|key| !compiler_arrays.contains(*key))
+            .cloned()
+            .collect();
+        for key in arrays {
+            self.taint_array(&key, r);
+        }
     }
 }

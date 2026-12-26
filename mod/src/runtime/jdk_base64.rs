@@ -81,7 +81,7 @@ fn illegal_argument(message: &str) -> NativeError {
 fn bytes_of<H: Host>(rt: &Runtime<'_, H>, value: &Value) -> Option<Vec<u8>> {
     match rt.array_data(value).ok()? {
         ArrayData::Byte(bytes) => Some(bytes.iter().map(|byte| *byte as u8).collect()),
-        ArrayData::Ref(_) => None,
+        ArrayData::Ref(_) | ArrayData::Tainted(_) => None,
     }
 }
 
@@ -289,7 +289,7 @@ fn invoke_encoder<H: Host>(
             let Ok(target) = rt.array_data(destination) else {
                 return Ok(None);
             };
-            let Some(capacity) = target.bytes().map(<[i8]>::len) else {
+            let Some(capacity) = target.byte_len() else {
                 return Ok(None);
             };
             let encoded = codec::encode(&config, &bytes);

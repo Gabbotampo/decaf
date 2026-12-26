@@ -972,6 +972,11 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         }
     }
 
+    /// The array live source `root` reads, if it reads one.
+    pub(crate) fn array_source_of(&self, root: &str) -> Option<&Value> {
+        self.pipelines.arrays.get(root).map(|source| &source.array)
+    }
+
     /// Mark a value-list source as the elements of `array` from `from`
     /// (`Arrays.stream(array[, from, to])`, `Stream.of(array)`).
     pub(crate) fn mark_array_source(&mut self, stream: &Value, array: &Value, from: usize) {
@@ -996,7 +1001,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let Some(source) = self.pipelines.arrays.get(marker) else {
             return Ok(None);
         };
-        let data = self.array_data(&source.array)?.values();
+        let data = self.array(&source.array)?;
         Ok(data
             .get(source.from..source.from + len)
             .map(<[Value]>::to_vec))
@@ -1012,7 +1017,14 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let Some(source) = self.pipelines.arrays.get(marker) else {
             return Ok(None);
         };
-        Ok(self.array_data(&source.array)?.load(source.from + index))
+        let data = self.array_data(&source.array)?;
+        let index = source.from + index;
+        match data.tainted_by() {
+            Some(call) if data.possibly_changed(index) => {
+                Err(NativeError::UnknownValueUsed { call: call.clone() })
+            }
+            _ => Ok(data.load(index)),
+        }
     }
 
     /// The host collection's elements now.
@@ -1470,7 +1482,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                     });
                     if sorts
                         && (array == Value::Ref(None)
-                            || self.array(&array).map(|a| a.len() as i64).ok() != Some(size))
+                            || self.array_data(&array).map(|a| a.len() as i64).ok() != Some(size))
                     {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
@@ -1484,7 +1496,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                             frame: None,
                         });
                     }
-                    let length = self.array(&array)?.len();
+                    let length = self.array_data(&array)?.len();
                     if length as i64 != size {
                         return Err(illegal_state(Some(&format!(
                             "Begin size {size} is not equal to fixed size {length}"
@@ -1739,7 +1751,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let Some(class) = crate::runtime::host_array::exact_class(&array).map(str::to_owned) else {
             return self.host.unknown_operand_call(r);
         };
-        if self.array(&array)?.len() < values.len() {
+        if self.array_data(&array)?.len() < values.len() {
             return Err(NativeError::UncaughtException {
                 class: "java/lang/IndexOutOfBoundsException".into(),
                 message: Some("does not fit".into()),

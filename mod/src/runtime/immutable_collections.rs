@@ -354,6 +354,10 @@ impl<H: Host> Runtime<'_, H> {
         {
             return true;
         }
+        // A view of an array an opaque callee may have written (`tainted_arrays.rs`).
+        if has_marked && self.views_tainted_array(collection) {
+            return true;
+        }
         if has_host_marked
             && Self::uncertain_marker(collection)
                 .is_some_and(|marker| self.host.is_host_collection_uncertain(marker))
