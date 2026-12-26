@@ -9,11 +9,18 @@ knows. It used to get no collection state at all, so its first use ended in an i
 into three groups:
 
 - answered exactly as Java: a copy that is never read (identity, null check, passing it on), a copy emptied by
-  `clear()` (also after appends, through a synchronized view and on a jar subclass), and a jar subclass's own override;
-- refused with `UnknownValueUsed` naming the producing call: every member of the list that reads its contents. The set,
+  `clear()` (also after appends, through a synchronized view and on a jar subclass), a jar subclass's own override (also
+  through a method reference), `c.equals(c)`, the mutators of an unmodifiable view (which always throw, whatever the list
+  holds), and `contains`/`indexOf`/`lastIndexOf`/`remove` of an unknown list on a known sequential list, when the search
+  reaches that same list before it meets another list;
+- refused with `UnknownValueUsed` naming the producing call: every member of the list that reads its contents, called
+  directly, through a method reference or through an unmodifiable view, and the same reads of another list copied from it
+  (`new ArrayList<>(copy)`). The set,
   queue and map constructors, `addAll` and `putAll` over an unknown source already refused at the call;
 - counted: the unknown list handed to another collection (`new ArrayList<>(copy)`, `addAll(copy)`,
-  `new HashSet<>(copy)`).
+  `new HashSet<>(copy)`), and a search that has to compare it with another list.
+
+`Collections.unmodifiableCollection` has no model and is counted for any source, so it has no row here.
 
 The lists affected are `ArrayList`, `LinkedList`, `Vector`, `CopyOnWriteArrayList` and jar subclasses of them.
 Appending at an end (`add(e)`, `addFirst`, `addLast`, `push`, `offer`) reads nothing and leaves the contents unknown.

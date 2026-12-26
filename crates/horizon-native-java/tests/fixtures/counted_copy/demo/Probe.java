@@ -2,6 +2,8 @@ package demo;
 
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.*;
+import java.util.stream.Stream;
 
 /**
  * Lists built by a copy constructor over a source the model does not know
@@ -273,6 +275,121 @@ public class Probe {
     List<Object> c = new ArrayList<>(view("b", "a")); return "" + new HashSet<>(c).size();
   }
 
+  enum Kind { ONE }
+
+  static List<Object> copy() { return new ArrayList<>(view("b", "a")); }
+
+  interface Mutation { void run(); }
+
+  static String thrown(Mutation mutation) {
+    try { mutation.run(); return "done"; } catch (UnsupportedOperationException e) { return "UOE"; }
+  }
+
+  static String listMutators(List<Object> u) {
+    return thrown(() -> u.add("x")) + thrown(() -> u.add(0, "x")) + thrown(() -> u.set(0, "x")) + thrown(() -> u.clear()) + thrown(() -> u.remove("a")) + thrown(() -> u.remove(0)) + thrown(() -> u.addAll(List.of("x"))) + thrown(() -> u.addAll(0, List.of())) + thrown(() -> u.addAll(copy())) + thrown(() -> u.removeAll(List.of())) + thrown(() -> u.retainAll(List.of())) + thrown(() -> u.removeIf(e -> false)) + thrown(() -> u.replaceAll(e -> e)) + thrown(() -> u.sort(null)) + thrown(() -> u.addFirst("x")) + thrown(() -> u.addLast("x"));
+  }
+
+  public static String unmodifiableListMutators() {
+    return listMutators(Collections.unmodifiableList(copy()));
+  }
+
+  public static String unmodifiableMapMutators() {
+    Map<Object, Object> u = Collections.unmodifiableMap(grownIdentityMap()); return thrown(() -> u.put("k", "v")) + thrown(() -> u.remove("k")) + thrown(() -> u.clear()) + thrown(() -> u.putIfAbsent("k", "v")) + thrown(() -> u.merge("k", "v", (a, b) -> b));
+  }
+
+  public static String unmodifiableKnownMutators() {
+    return listMutators(Collections.unmodifiableList(new ArrayList<>(List.of("b", "a"))));
+  }
+
+  static String search(Collection<Object> o) {
+    List<Object> c = copy(); o.add("s"); o.add(7); o.add(Kind.ONE); o.add(c); o.add("t");
+    String found = o.contains(c) + " ";
+    if (o instanceof List<Object> l) found += l.indexOf(c) + " " + l.lastIndexOf(c) + " ";
+    return found + o.remove(c) + " " + o.size() + " " + o.contains(c);
+  }
+
+  public static String searchArrayList() { return search(new ArrayList<>()); }
+
+  public static String searchLinkedList() { return search(new LinkedList<>()); }
+
+  public static String searchVector() { return search(new Vector<>()); }
+
+  public static String searchCopyOnWrite() { return search(new CopyOnWriteArrayList<>()); }
+
+  public static String searchArrayDeque() { return search(new ArrayDeque<>()); }
+
+  public static String searchImmutable() {
+    List<Object> c = copy(); List<Object> o = List.of("s", c, "t"); return o.contains(c) + " " + o.indexOf(c) + " " + o.lastIndexOf(c);
+  }
+
+  public static String searchPastNull() {
+    List<Object> c = copy(); List<Object> o = new ArrayList<>(); o.add(null); o.add(c); o.add(null); return o.contains(c) + " " + o.indexOf(c) + " " + o.lastIndexOf(c) + " " + o.remove(c) + " " + o.size();
+  }
+
+  public static String searchKnownList() {
+    List<Object> c = new ArrayList<>(List.of("b", "a")); List<Object> o = new ArrayList<>(); o.add("s"); o.add(c); return o.contains(c) + " " + o.indexOf(c) + " " + o.remove(c) + " " + o.size();
+  }
+
+  public static String searchPastList() {
+    List<Object> c = copy(); List<Object> o = new ArrayList<>(); o.add(new ArrayList<>()); o.add(c); return "" + o.indexOf(c);
+  }
+
+  public static String equalsItself() {
+    List<Object> c = copy(); BiPredicate<Object, Object> same = Object::equals; Predicate<Object> bound = c::equals; return c.equals(c) + " " + same.test(c, c) + " " + bound.test(c);
+  }
+
+  public static String refSize() {
+    IntSupplier size = copy()::size; return "" + size.getAsInt();
+  }
+
+  public static String refContains() {
+    Predicate<Object> contains = copy()::contains; return "" + contains.test("a");
+  }
+
+  public static String refToString() {
+    Supplier<String> text = copy()::toString; return text.get();
+  }
+
+  public static String refForEach() {
+    Consumer<Consumer<Object>> each = copy()::forEach; StringBuilder s = new StringBuilder(); each.accept(s::append); return s.toString();
+  }
+
+  public static String unboundRefSize() {
+    return "" + Stream.of(copy()).mapToInt(Collection::size).sum();
+  }
+
+  public static String unmodifiableViewSize() {
+    return "" + Collections.unmodifiableList(copy()).size();
+  }
+
+  public static String refOverridingSize() {
+    IntSupplier size = new OwnSize(view("a"))::size; return "" + size.getAsInt();
+  }
+
+  public static String refClearThenSize() {
+    List<Object> c = copy(); Runnable clear = c::clear; clear.run(); IntSupplier size = c::size; return "" + size.getAsInt();
+  }
+
+  public static String refKnownList() {
+    List<Object> c = new ArrayList<>(List.of("b", "a")); IntSupplier size = c::size; Predicate<Object> contains = c::contains; return size.getAsInt() + " " + contains.test("a") + " " + Collections.unmodifiableList(c).size() + " " + c.equals(c);
+  }
+
+  public static String linkedCopyOfCopy() {
+    return "" + new LinkedList<>(copy()).size();
+  }
+
+  public static String vectorCopyOfCopy() {
+    return "" + new Vector<>(copy()).size();
+  }
+
+  public static String copyOnWriteCopyOfCopy() {
+    return "" + new CopyOnWriteArrayList<>(copy()).size();
+  }
+
+  public static String copyOfCopyCleared() {
+    List<Object> c = new ArrayList<>(copy()); c.clear(); return "" + (c != null);
+  }
+
   static final String[] NAMES = {
     "listNotUsed",
     "identityNotUsed",
@@ -330,7 +447,33 @@ public class Probe {
     "putAllInto",
     "copyOfCopy",
     "addCopyTo",
-    "setOfCopy"
+    "setOfCopy",
+    "unmodifiableListMutators",
+    "unmodifiableMapMutators",
+    "unmodifiableKnownMutators",
+    "searchArrayList",
+    "searchLinkedList",
+    "searchVector",
+    "searchCopyOnWrite",
+    "searchArrayDeque",
+    "searchImmutable",
+    "searchPastNull",
+    "searchKnownList",
+    "searchPastList",
+    "equalsItself",
+    "refSize",
+    "refContains",
+    "refToString",
+    "refForEach",
+    "unboundRefSize",
+    "unmodifiableViewSize",
+    "refOverridingSize",
+    "refClearThenSize",
+    "refKnownList",
+    "linkedCopyOfCopy",
+    "vectorCopyOfCopy",
+    "copyOnWriteCopyOfCopy",
+    "copyOfCopyCleared"
   };
 
   public static void main(String[] args) throws Exception {

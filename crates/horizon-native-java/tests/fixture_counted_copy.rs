@@ -55,6 +55,21 @@ fn an_unread_or_cleared_copy_answers_as_java() {
         "clearedCopyOnWrite",
         "clearedSubclass",
         "overridingSubclass",
+        "unmodifiableListMutators",
+        "unmodifiableMapMutators",
+        "unmodifiableKnownMutators",
+        "searchArrayList",
+        "searchLinkedList",
+        "searchVector",
+        "searchCopyOnWrite",
+        "searchArrayDeque",
+        "searchImmutable",
+        "searchPastNull",
+        "searchKnownList",
+        "equalsItself",
+        "refOverridingSize",
+        "refClearThenSize",
+        "refKnownList",
     ] {
         assert_eq!(fixture.text(method), expected(method), "{method}");
     }
@@ -105,6 +120,16 @@ fn a_read_of_unknown_contents_refuses_naming_the_producing_call() {
         ("treeMapCopy", "checkedMap"),
         ("addAllInto", "synchronizedCollection"),
         ("putAllInto", "checkedMap"),
+        ("refSize", "synchronizedCollection"),
+        ("refContains", "synchronizedCollection"),
+        ("refToString", "synchronizedCollection"),
+        ("refForEach", "synchronizedCollection"),
+        ("unboundRefSize", "synchronizedCollection"),
+        ("unmodifiableViewSize", "synchronizedCollection"),
+        ("copyOfCopy", "synchronizedCollection"),
+        ("linkedCopyOfCopy", "synchronizedCollection"),
+        ("vectorCopyOfCopy", "synchronizedCollection"),
+        ("copyOnWriteCopyOfCopy", "synchronizedCollection"),
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         match run(&fixture, &mut host, method) {
@@ -121,8 +146,12 @@ fn a_copy_of_unknown_contents_is_counted() {
     let fixture = fixture();
     for (method, counted) in [
         (
-            "copyOfCopy",
+            "copyOfCopyCleared",
             "java/util/ArrayList#<init>(Ljava/util/Collection;)V",
+        ),
+        (
+            "searchPastList",
+            "java/util/List#indexOf(Ljava/lang/Object;)I",
         ),
         (
             "addCopyTo",
@@ -136,8 +165,8 @@ fn a_copy_of_unknown_contents_is_counted() {
         let mut host = fixture.jar.seed_host(StdHost::new());
         run(&fixture, &mut host, method).unwrap_or_else(|error| panic!("{method}: {error}"));
         let calls = host.unknown_host_calls();
-        // The copy constructor is counted once when it takes the source; the
-        // call that reads the copy is counted on top of that.
+        // A copy constructor is counted once when it takes the source; copying
+        // that copy is counted on top of that.
         let times = calls
             .iter()
             .find(|(call, _)| call == counted)

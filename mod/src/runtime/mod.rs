@@ -20977,6 +20977,13 @@ fn checked_list_insert(index: i32, length: usize) -> Result<usize, NativeError> 
         })
 }
 
+/// `x.equals(x)`.
+fn is_self_equals(r: &MethodRef, receiver: &Value, args: &[Value]) -> bool {
+    r.name == "equals"
+        && r.descriptor == "(Ljava/lang/Object;)Z"
+        && matches!(args, [other] if object_methods::identical(receiver, other))
+}
+
 /// A list member that adds an element at an end: it reads nothing of what the
 /// list holds, and its answer does not depend on it.
 fn appends_without_reading(r: &MethodRef) -> bool {
@@ -32361,7 +32368,10 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(false);
         }
-        if let (Some(call), Some(receiver)) = (unknown_receiver, receiver) {
+        if let (Some(call), Some(receiver)) = (unknown_receiver, receiver)
+            && !self.always_rejected_mutator(r, receiver)
+            && !is_self_equals(r, receiver, args)
+        {
             self.check_unknown_contents_use(r, receiver, call)?;
         }
         if opaque_argument {

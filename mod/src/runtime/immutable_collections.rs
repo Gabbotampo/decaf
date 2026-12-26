@@ -819,6 +819,106 @@ impl<H: Host> Runtime<'_, H> {
                 .contains_key(crate::runtime::reachable_taint::ALL_UNCERTAIN)
     }
 
+    /// A mutator that an unmodifiable view or an immutable collection rejects
+    /// whatever it holds and whatever it is given: it throws
+    /// `UnsupportedOperationException`, so unknown contents cannot change its
+    /// answer and it is neither counted nor refused.
+    pub(crate) fn always_rejected_mutator(&self, r: &MethodRef, receiver: &Value) -> bool {
+        let mutator =
+            mutates(&r.name) || matches!(r.name.as_str(), "sort" | "set" | "addFirst" | "addLast");
+        let end_removal = matches!(r.name.as_str(), "removeFirst" | "removeLast");
+        if !mutator && !end_removal {
+            return false;
+        }
+        match self.host_collection_class(receiver).as_deref() {
+            // An empty view's `removeFirst` throws `NoSuchElementException`.
+            Some(
+                "java/util/Collections$UnmodifiableCollection"
+                | "java/util/Collections$UnmodifiableList"
+                | "java/util/Collections$UnmodifiableRandomAccessList"
+                | "java/util/Collections$UnmodifiableSet"
+                | "java/util/Collections$UnmodifiableMap",
+            ) => mutator,
+            Some(
+                "java/util/ImmutableCollections$List12"
+                | "java/util/ImmutableCollections$ListN"
+                | "java/util/ImmutableCollections$SubList"
+                | "java/util/ImmutableCollections$Set12"
+                | "java/util/ImmutableCollections$SetN"
+                | "java/util/ImmutableCollections$Map1"
+                | "java/util/ImmutableCollections$MapN",
+            ) => true,
+            _ => false,
+        }
+    }
+
+    /// `contains`, `indexOf`, `remove(Object)` and the like on a known
+    /// sequential list, for an argument that is a list of unknown contents.
+    /// Java asks `argument.equals(element)`: an identical element matches, and
+    /// an element that is no `List` does not, whatever the argument holds. The
+    /// outer `None` means the search needs those contents. `remove` answers
+    /// `Some(None)`: the ordinary dispatch then removes that element.
+    #[inline(never)]
+    #[cold]
+    fn identity_search(
+        &self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Option<Option<Value>> {
+        let from_end = match (r.name.as_str(), r.descriptor.as_str()) {
+            ("contains" | "remove", "(Ljava/lang/Object;)Z")
+            | ("indexOf", "(Ljava/lang/Object;)I") => false,
+            ("lastIndexOf", "(Ljava/lang/Object;)I") => true,
+            _ => return None,
+        };
+        let [wanted] = args else {
+            return None;
+        };
+        if !matches!(
+            self.host_collection_class(receiver).as_deref(),
+            Some(
+                "java/util/ArrayList"
+                    | "java/util/LinkedList"
+                    | "java/util/Vector"
+                    | "java/util/concurrent/CopyOnWriteArrayList"
+                    | "java/util/ArrayDeque"
+                    | "java/util/ImmutableCollections$List12"
+                    | "java/util/ImmutableCollections$ListN"
+            )
+        ) || self.host_collection_kind(wanted) != Some(object_methods::CollectionKind::List)
+            || self.uncertain_identity_root(wanted, r).is_none()
+        {
+            return None;
+        }
+        let elements = crate::runtime::runtime_collection_values(self.host, receiver).ok()?;
+        let mut order: Vec<usize> = (0..elements.len()).collect();
+        if from_end {
+            order.reverse();
+        }
+        let mut found = None;
+        for index in order {
+            let element = &elements[index];
+            if crate::runtime::object_methods::identical(element, wanted) {
+                found = Some(index);
+                break;
+            }
+            if is_unknown_value(element)
+                || self.value_instance_of(element, "java/util/List")
+                || self.host_collection_kind(element) == Some(object_methods::CollectionKind::List)
+            {
+                return None;
+            }
+        }
+        Some(match r.name.as_str() {
+            "contains" => Some(Value::Int(i32::from(found.is_some()))),
+            "indexOf" | "lastIndexOf" => Some(Value::Int(found.map_or(-1, |index| index as i32))),
+            // Nothing to remove: answer here, without comparing again.
+            _ if found.is_none() => Some(Value::Int(0)),
+            _ => None,
+        })
+    }
+
     #[inline(never)]
     pub(crate) fn count_if_uncertain_identity_operand(
         &mut self,
@@ -832,10 +932,30 @@ impl<H: Host> Runtime<'_, H> {
         }
         if matches!(op, 0xb6 | 0xb9)
             && let Some(receiver) = receiver
-            && !self.appends_to_unknown_contents(r, receiver)
-            && let Some(root) = self.uncertain_identity_root(receiver, r)
         {
-            return self.count_identity_call(r, &root).map(Some);
+            if self.always_rejected_mutator(r, receiver) {
+                return Ok(None);
+            }
+            // A member read through a method reference or a view reaches
+            // here without passing `dispatch_unknown_arguments` (#745).
+            if let Some(root) = self.uncertain_identity_root(receiver, r)
+                && let Some(call) =
+                    jar_object::object_key(&root).and_then(|key| self.host.unknown_contents(key))
+            {
+                if self.resolves_to_jar_body(r, op, Some(receiver)) {
+                    return Ok(None);
+                }
+                // A list is equal to itself whatever it holds.
+                if is_self_equals(r, receiver, args) {
+                    return Ok(Some(Value::Int(1)));
+                }
+                self.check_unknown_contents_use(r, &root, call)?;
+            }
+            if !self.appends_to_unknown_contents(r, receiver)
+                && let Some(root) = self.uncertain_identity_root(receiver, r)
+            {
+                return self.count_identity_call(r, &root).map(Some);
+            }
         }
         // Let jar constructors, static methods, and virtual overrides execute
         // their own bytecode (for example `new Holder(tainted)` storing a field,
@@ -844,6 +964,12 @@ impl<H: Host> Runtime<'_, H> {
         // bodies still counts at the host or collection boundary.
         if self.resolves_to_jar_body(r, op, receiver) {
             return Ok(None);
+        }
+        if matches!(op, 0xb6 | 0xb9)
+            && let Some(receiver) = receiver
+            && let Some(answer) = self.identity_search(r, receiver, args)
+        {
+            return Ok(answer);
         }
         // An enclosing collection / Map.Entry / Optional holding a tainted
         // collection whose operation reads element contents (`toString`,
@@ -1022,7 +1148,19 @@ impl<H: Host> Runtime<'_, H> {
                 self.counted_strings.insert(key.to_owned());
                 return self.dispatch_counted_string_call(r, receiver, args);
             }
-            if matches!(
+            // A list copied from a list of unknown contents holds them too
+            // (#745): its reads refuse like those of the source.
+            if r.name == "<init>"
+                && r.descriptor == "(Ljava/util/Collection;)V"
+                && is_list_owner(&r.owner)
+                && let Some(key) = receiver.and_then(jar_object::object_key)
+                && let Some(call) = args
+                    .first()
+                    .and_then(jar_object::object_key)
+                    .and_then(|source| self.host.unknown_contents(source))
+            {
+                self.host.hold_unknown_contents(key, &r.owner, call);
+            } else if matches!(
                 r.name.as_str(),
                 "putAll" | "addAll" | "removeAll" | "retainAll" | "<init>"
             ) {
@@ -2481,6 +2619,7 @@ impl<H: Host> Runtime<'_, H> {
         };
         // A counted call may have changed this collection or its root (#464): its contents are unknown.
         if !self.appends_to_unknown_contents(r, receiver)
+            && !self.always_rejected_mutator(r, receiver)
             && let Some(root) = self.uncertain_identity_root(receiver, r)
         {
             return self.count_identity_call(r, &root).map(Some);
