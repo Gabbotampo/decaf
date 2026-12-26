@@ -505,13 +505,13 @@ impl<H: Host> Runtime<'_, H> {
                 // compaction).
                 let abstract_sub_list = expect_ref(&source).is_some_and(|marker| {
                     self.host.sub_list_link(marker).is_some()
-                        && (matches!(
+                        && matches!(
                             self.host_collection_class(&crate::jar_object::stored_value(
                                 &self.mod_count_root(marker),
                             ))
                             .as_deref(),
                             Some("java/util/LinkedList" | "java/util/Vector" | "java/util/Stack")
-                        ))
+                        )
                 });
                 if abstract_sub_list {
                     return self.iterator_remove_if(&source, &callback).map(Some);
@@ -763,14 +763,30 @@ impl<H: Host> Runtime<'_, H> {
         let structure = self.structure_of(source, how)?;
         // A reversed view's `forEach` is its iterator's loop: the size it
         // started with, and the check before each `next()` only.
+        // A `subList` inherits the same default.
         let view = self.peel_reversed(&marker) != marker;
+        // A `subList` and a `LinkedList` inherit `Iterable.forEach`:
+        // `hasNext` is `cursor != size`, checked before `next()` checks.
+        let sub_list = self.host.sub_list_link(&marker).is_some();
+        let array_sub_list = sub_list
+            && self
+                .host_collection_class(&crate::jar_object::stored_value(&root))
+                .as_deref()
+                == Some("java/util/ArrayList");
+        let linked = self.host_collection_class(source).as_deref() == Some("java/util/LinkedList");
         // `ArrayList` reads its size once.
         let size = structure.len();
         let mut index = 0;
         loop {
             let verdict = self.mod_verdict(&root, expected, source, how, &structure)?;
             let live = self.collection_elements(source)?;
-            if view && index >= size {
+            let own_size = self.host.sub_list_link(&marker).map(|link| link.size());
+            if view && index >= size
+                || sub_list
+                    && !view
+                    && own_size.is_some_and(|size| index == size || !array_sub_list && index > size)
+                || linked && !view && index >= live.len()
+            {
                 return Ok(Value::Void);
             }
             let done = match how {
@@ -824,6 +840,58 @@ impl<H: Host> Runtime<'_, H> {
         self.host.unknown_operand_call(&counted).map(|_| ())
     }
 
+    /// The `ArrayList` whose array `removeIf` of `source` reads, `source`'s
+    /// place in it, and its size now.
+    fn backing_array(
+        &mut self,
+        source: &Value,
+    ) -> Result<Option<(Value, usize, usize)>, NativeError> {
+        let mut at = expect_ref(source).cloned().unwrap_or_default();
+        let mut offset = 0;
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            let Some(link) = self.host.sub_list_link(&at) else {
+                break;
+            };
+            offset += link.offset();
+            at = link.parent().to_owned();
+        }
+        let list = crate::jar_object::stored_value(&at);
+        if self.host_collection_class(&list).as_deref() != Some("java/util/ArrayList") {
+            return Ok(None);
+        }
+        let size = self.collection_elements(&list)?.len();
+        Ok(Some((list, offset, size)))
+    }
+
+    /// The element `removeIf` tests at `index`. An `ArrayList` reads its
+    /// array, whose slot is null once a removal left the list shorter than
+    /// it; one that grew may have moved to another array.
+    fn remove_if_element(
+        &mut self,
+        source: &Value,
+        initial: &[Value],
+        index: usize,
+        live: bool,
+        array: Option<&(Value, usize, usize)>,
+    ) -> Result<Value, NativeError> {
+        if let Some((list, offset, size)) = array {
+            let elements = self.collection_elements(list)?;
+            return Ok(match elements.get(offset + index) {
+                _ if elements.len() > *size => initial[index].clone(),
+                Some(element) => element.clone(),
+                None => Value::Ref(None),
+            });
+        }
+        if !live {
+            return Ok(initial[index].clone());
+        }
+        Ok(self
+            .collection_elements(source)?
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| initial[index].clone()))
+    }
+
     /// `ArrayList.removeIf` / `ArrayList$SubList.removeIf` / `Vector.bulkRemove`
     /// (`snapshot = false`: reads and compacts live `elementData`, so a
     /// non-structural `set` made inside the predicate is seen by later steps
@@ -854,35 +922,23 @@ impl<H: Host> Runtime<'_, H> {
         let end = initial.len();
         let mut doomed = vec![false; end];
         let mut first = end;
-        let mut order: Vec<usize> = (0..end).collect();
-        if self.is_view_sub_list(&marker) {
-            order.reverse();
-        }
-        let mut order = order.into_iter();
-        for index in order.by_ref() {
-            let element = if snapshot || self.mod_stamp(&root) != expected {
-                initial[index].clone()
-            } else {
-                self.collection_elements(source)?
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(|| initial[index].clone())
-            };
+        let array = if snapshot {
+            None
+        } else {
+            self.backing_array(source)?
+        };
+        for index in 0..end {
+            let live = !snapshot && self.mod_stamp(&root) == expected;
+            let element = self.remove_if_element(source, &initial, index, live, array.as_ref())?;
             if self.predicate_holds(predicate, &element)? {
                 doomed[index] = true;
                 first = index;
                 break;
             }
         }
-        for index in order {
-            let element = if snapshot || self.mod_stamp(&root) != expected {
-                initial[index].clone()
-            } else {
-                self.collection_elements(source)?
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(|| initial[index].clone())
-            };
+        for index in first.saturating_add(1)..end {
+            let live = !snapshot && self.mod_stamp(&root) == expected;
+            let element = self.remove_if_element(source, &initial, index, live, array.as_ref())?;
             if self.predicate_holds(predicate, &element)? {
                 doomed[index] = true;
             }
@@ -942,6 +998,14 @@ impl<H: Host> Runtime<'_, H> {
         let mut structure = self.structure_of(source, FailFast::Cursor)?;
         let mut next_index = 0;
         let mut removed = false;
+        // A predicate that writes to the list under a `subList` is not
+        // followed: the call is counted.
+        let under_sub_list = self
+            .host
+            .sub_list_link(&marker)
+            .filter(|link| self.host.sub_list_link(link.parent()).is_some())
+            .map(|_| crate::jar_object::stored_value(&root));
+        let mut written = false;
         let check = |this: &mut Self, expected: ModStamp, structure: &[String]| match this
             .mod_verdict(&root, expected, source, FailFast::Cursor, structure)?
         {
@@ -955,6 +1019,19 @@ impl<H: Host> Runtime<'_, H> {
             let mut live = self.collection_elements(source)?;
             // `hasNext`: `nextIndex < size`.
             if next_index >= live.len() {
+                // A predicate that changed the list past this `subList`
+                // leaves it stale, which the write back does not follow.
+                let stale = self
+                    .host
+                    .sub_list_link(&marker)
+                    .is_some_and(|link| self.host.mod_stamp(link.parent()) != *link.expected());
+                if written || stale {
+                    self.count_list_member(
+                        source,
+                        "removeIf",
+                        "(Ljava/util/function/Predicate;)Z",
+                    )?;
+                }
                 return Ok(Value::Int(i32::from(removed)));
             }
             if !check(self, expected, &structure)? {
@@ -962,7 +1039,19 @@ impl<H: Host> Runtime<'_, H> {
             }
             let element = live[next_index].clone();
             next_index += 1;
-            if !self.predicate_holds(predicate, &element)? {
+            let before = match &under_sub_list {
+                Some(list) => Some((
+                    self.collection_elements(list)?.to_vec(),
+                    self.mod_stamp(&root),
+                )),
+                None => None,
+            };
+            let holds = self.predicate_holds(predicate, &element)?;
+            if let (Some(list), Some((elements, stamp))) = (&under_sub_list, before) {
+                written |= self.mod_stamp(&root) != stamp
+                    || self.collection_elements(list)?.to_vec() != elements;
+            }
+            if !holds {
                 continue;
             }
             // `it.remove()`: the check, `unlink`, `expectedModCount++`.

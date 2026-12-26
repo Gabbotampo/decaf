@@ -131,12 +131,6 @@ impl<H: Host> Runtime<'_, H> {
                         Some("java/util/Vector" | "java/util/Stack" | "java/util/LinkedList") => {
                             ABSTRACT_LIST
                         }
-                        // A view's `subList` is a view: `AbstractList`'s.
-                        _ if self.host.sub_list_class(value).flatten().as_deref()
-                            == Some(crate::runtime::sequenced::VIEW_SUB_LIST) =>
-                        {
-                            ABSTRACT_LIST
-                        }
                         _ => ARRAY_LIST,
                     }
                 } else {

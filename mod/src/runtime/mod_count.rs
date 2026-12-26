@@ -155,6 +155,17 @@ pub struct SubListLink {
     expected: ModStamp,
 }
 
+impl SubListLink {
+    pub(crate) fn new(parent: &str, offset: usize, size: usize, expected: ModStamp) -> Self {
+        SubListLink {
+            parent: parent.to_owned(),
+            offset,
+            size,
+            expected,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ModRule {
     /// Bumps on every call.
@@ -173,7 +184,7 @@ enum ModRule {
 /// and writes through sibling/nested views), while [`Runtime::has_mod_count`]
 /// still returns `false` because COW iterators and spliterators are snapshot
 /// based rather than fail-fast.
-fn tracked(class: &str) -> bool {
+pub(crate) fn tracked(class: &str) -> bool {
     matches!(
         class,
         "java/util/ArrayList"
@@ -416,6 +427,8 @@ pub(crate) struct ModToken {
     /// A stale `ArrayList.SubList` member that checks `modCount` after its
     /// work (`equals`, `hashCode`, `indexOf`...): throw once it returned.
     throw_after: bool,
+    /// A `sort` of a `SubList` asked for through its reversed view.
+    through_view: bool,
 }
 
 /// What a call does to an `ArrayDeque`'s layout.
@@ -563,19 +576,6 @@ impl<H: Host> Runtime<'_, H> {
         at
     }
 
-    /// Whether `marker` is a `subList` of a reversed view. Its `sort` is
-    /// `List`'s default and `Collections.reverse` swaps with `set`: neither
-    /// bumps `modCount`, so both are written through as they are.
-    pub(crate) fn is_view_sub_list(&self, marker: &str) -> bool {
-        self.host.sub_list_link(marker).is_some()
-            && self
-                .host
-                .sub_list_class(&crate::runtime::jar_object::stored_value(marker))
-                .flatten()
-                .as_deref()
-                == Some(crate::runtime::sequenced::VIEW_SUB_LIST)
-    }
-
     /// The token of a member called on a reversed view: the view has no
     /// counter or range of its own, so the member counts on its list, as the
     /// call Java's view makes to it does.
@@ -634,6 +634,7 @@ impl<H: Host> Runtime<'_, H> {
             deque: DequeStep::None,
             answer: None,
             throw_after,
+            through_view: false,
         }))
     }
 
@@ -758,6 +759,7 @@ impl<H: Host> Runtime<'_, H> {
                         deque: DequeStep::None,
                         answer: None,
                         throw_after: true,
+                        through_view: false,
                     }));
                 }
             }
@@ -789,6 +791,7 @@ impl<H: Host> Runtime<'_, H> {
                 deque: DequeStep::Init(layout),
                 answer: None,
                 throw_after: false,
+                through_view: false,
             }));
         }
         let (target, name) = match op {
@@ -838,7 +841,7 @@ impl<H: Host> Runtime<'_, H> {
         }
         let Some(class) = self
             .host_collection_class(target)
-            .filter(|class| tracked(class) || (creates && crate::runtime::sequenced::is_view_class(class)))
+            .filter(|class| tracked(class))
         else {
             return Ok(None);
         };
@@ -874,7 +877,7 @@ impl<H: Host> Runtime<'_, H> {
         let size_before = self.element_count(target);
         let rule = if is_cow && name == "set" {
             self.cow_set_rule(target, args)
-        } else if name == "sort" && self.is_view_sub_list(marker) {
+        } else if name == "sort" && self.host.view_sort(marker) {
             None
         } else if sub_list {
             sub_list_rule(&root_class, name)
@@ -921,6 +924,7 @@ impl<H: Host> Runtime<'_, H> {
             deque,
             answer: None,
             throw_after,
+            through_view: name == "sort" && self.host.view_sort(marker),
         }))
     }
 
@@ -935,6 +939,7 @@ impl<H: Host> Runtime<'_, H> {
             deque: DequeStep::None,
             answer: Some(answer),
             throw_after: false,
+            through_view: false,
         }
     }
 
@@ -970,7 +975,7 @@ impl<H: Host> Runtime<'_, H> {
         self.host.entries_after_call(&token.marker);
         let counted_sub_list_write = self.host.sub_list_link(&token.marker).is_some()
             && matches!(token.name.as_str(), "replaceAll" | "sort")
-            && !(token.name == "sort" && self.is_view_sub_list(&token.marker));
+            && !token.through_view;
         let sub_list_mutated = !counted_sub_list_write
             && self.host.sub_list_link(&token.marker).is_some()
             && (matches!(token.name.as_str(), "set" | "sort")
@@ -1000,6 +1005,8 @@ impl<H: Host> Runtime<'_, H> {
         }
         if let (Some((from, to)), Some(view)) = (token.creates, expect_ref(value))
             && self.host.holds_collection(value)
+            // A view's `subList` made and linked its own range.
+            && self.host.reversed_view_source(view).is_none()
         {
             // A nested `COWSubList` points directly at the root
             // `CopyOnWriteArrayList` with cumulative offset `parent.offset + from`
@@ -1747,6 +1754,10 @@ impl SubListLink {
         self.size
     }
 
+    pub(crate) fn expected(&self) -> &ModStamp {
+        &self.expected
+    }
+
     pub(crate) fn set_size(&mut self, size: usize) {
         self.size = size;
     }
@@ -1818,17 +1829,20 @@ impl<H: Host> Runtime<'_, H> {
         let marker = expect_ref(collection).map_or("", String::as_str);
         let root = self.mod_count_root(marker);
         self.bump_mod_count(&root, false);
-        let stamp = self.host.mod_stamp(&root);
         let mut view = marker.to_owned();
         for _ in 0..MAX_SUPERCLASS_WALK {
             let Some(mut link) = self.host.sub_list_link(&view) else {
                 break;
             };
-            link.set_expected(stamp);
             let parent = link.parent().to_owned();
+            // A `subList` of a `subList` checks against that one's counter.
+            if parent != root && self.host.sub_list_link(&parent).is_some() {
+                self.bump_mod_count(&parent, false);
+            }
+            link.set_expected(self.host.mod_stamp(&parent));
             self.host.store_sub_list_link(&view, Some(link));
             view = parent;
         }
-        stamp
+        self.host.mod_stamp(&root)
     }
 }

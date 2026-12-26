@@ -867,6 +867,16 @@ impl StdHost {
         marker: &str,
         args: &[Value],
     ) -> Option<Result<Value, NativeError>> {
+        // `Collections.emptyList`/`singletonList` and their `subList`s throw
+        // only when there is something to change.
+        if matches!(
+            r.name.as_str(),
+            "remove" | "removeAll" | "retainAll" | "addAll" | "clear"
+        ) && let Some(values) = self.same_order_elements(marker)
+            && let Some(answer) = self.fixed_write(r, &values, args)
+        {
+            return Some(answer);
+        }
         let class = crate::jar_object::collection_class(marker);
         let repeated = self.repeated_collections.get(marker).cloned();
         let repeated_size = repeated.as_ref().map(|(size, _)| *size);

@@ -523,6 +523,19 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         // (`ImmutableCollections`' and `UnmodifiableList`'s own `sort`), and
         // `Collections.sort` calls it: a sub-list of one is just as
         // unmodifiable (#558 review).
+        // A `subList` of `Collections.singletonList` sorts by `set` too.
+        let fixed_range = key.as_deref().is_some_and(|marker| {
+            self.host.collection_contents_fixed(marker)
+                && self.host_collection_class(&list).as_deref()
+                    == Some("java/util/AbstractList$RandomAccessSubList")
+        }) && !crate::runtime::runtime_collection_values(self.host, &list)?.is_empty();
+        if fixed_range {
+            return Err(NativeError::UncaughtException {
+                class: "java/lang/UnsupportedOperationException".into(),
+                message: None,
+                frame: None,
+            });
+        }
         if key.as_deref().is_some_and(|marker| {
             self.host.is_unmodifiable_collection(marker)
                 || self.host_collection_class(&list).is_some_and(|class| {
@@ -540,12 +553,17 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 frame: None,
             });
         }
+        let through_view = key.as_deref().is_some_and(|marker| {
+            let under = self.peel_reversed(marker);
+            self.host.view_sort(&under)
+        });
+        self.host.note_view_sort(None);
         if key
             .as_deref()
-            .is_some_and(|marker| self.host.is_detached_sub_list(marker))
-            || key.as_deref().is_some_and(|marker| {
-                self.host.sub_list_link(marker).is_some() && !self.is_view_sub_list(marker)
-            })
+            .is_some_and(|marker| !through_view && self.host.is_detached_sub_list(marker))
+            || key
+                .as_deref()
+                .is_some_and(|marker| !through_view && self.host.sub_list_link(marker).is_some())
         {
             if key
                 .as_deref()
@@ -566,7 +584,8 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         // writes nothing back then.
         let in_place = self
             .host_collection_class(&list)
-            .is_some_and(|class| class == "java/util/ArrayList");
+            .is_some_and(|class| class == "java/util/ArrayList")
+            && !through_view;
         // A comparator that changes the list: the JDK sorts its array (or a
         // copy) around the change and then checks `modCount`. Not modelled:
         // counted, with the exception a structural change ends in.
@@ -610,8 +629,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         // goes on to `clear`, which throws.
         let view_set = expect_ref(&list).is_some_and(|marker| {
             let under = self.peel_reversed(marker);
-            self.is_view_sub_list(marker)
-                || (under != *marker && !self.host.collection_contents_fixed(&under))
+            through_view || (under != *marker && !self.host.collection_contents_fixed(&under))
         });
         if view_set
             || matches!(
@@ -689,13 +707,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             }
             return Ok(Some(Value::Void));
         }
-        let view_sub_list = key
+        if key
             .as_deref()
-            .is_some_and(|marker| self.is_view_sub_list(marker));
-        if !view_sub_list
-            && key
-                .as_deref()
-                .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
+            .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
         {
             if let Some(marker) = key.as_deref() {
                 self.mark_sub_list_unknown(marker);
@@ -716,10 +730,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             self.host.unknown_operand_call(r)?;
             return Ok(None);
         };
-        if !view_sub_list
-            && key
-                .as_deref()
-                .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
+        if key
+            .as_deref()
+            .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
         {
             let set = MethodRef {
                 owner: "java/util/List".into(),

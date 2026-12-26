@@ -1561,6 +1561,26 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.store_list_iterator(marker, state)
     }
 
+    fn note_view_sort(&mut self, marker: Option<String>) {
+        self.inner.note_view_sort(marker)
+    }
+
+    fn view_sort(&self, marker: &str) -> bool {
+        self.inner.view_sort(marker)
+    }
+
+    fn collections_equivalent(&mut self, marker: &str, moves_nothing: bool) -> Option<Value> {
+        self.inner.collections_equivalent(marker, moves_nothing)
+    }
+
+    fn collections_elements(&self, marker: &str) -> Option<Vec<Value>> {
+        self.inner.collections_elements(marker)
+    }
+
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        self.inner.empty_list_copy()
+    }
+
     fn sub_lists_of_any(&self) -> usize {
         self.inner.sub_lists_of_any()
     }

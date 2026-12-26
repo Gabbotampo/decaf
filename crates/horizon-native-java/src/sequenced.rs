@@ -59,6 +59,12 @@ pub(crate) fn supertypes(class: &str) -> &'static [&'static str] {
             "java/lang/Iterable",
             "java/util/RandomAccess",
         ],
+        VIEW_SUB_LIST => &[
+            "java/util/List",
+            "java/util/SequencedCollection",
+            "java/util/Collection",
+            "java/lang/Iterable",
+        ],
         LINKED_VIEW => &[
             "java/util/LinkedList",
             "java/util/AbstractSequentialList",
@@ -77,13 +83,13 @@ pub(crate) fn supertypes(class: &str) -> &'static [&'static str] {
     }
 }
 
-/// The class Java makes a `subList` of a reversed view (stored as an
-/// `ArrayList` linked to the view, `jdk_model.rs`).
+/// The class Java makes a `subList` of a reversed view: a view, without
+/// `RandomAccess`, of the list's own `subList`.
 pub(crate) const VIEW_SUB_LIST: &str = "java/util/ReverseOrderListView";
 
-/// Whether `class` is one of the two reversed view classes.
+/// Whether `class` is one of the reversed view classes.
 pub(crate) fn is_view_class(class: &str) -> bool {
-    matches!(class, LINKED_VIEW | RANDOM_ACCESS_VIEW)
+    matches!(class, LINKED_VIEW | RANDOM_ACCESS_VIEW | VIEW_SUB_LIST)
 }
 
 impl<H: Host> Runtime<'_, H> {
@@ -91,7 +97,8 @@ impl<H: Host> Runtime<'_, H> {
     /// own (JDK 25: the callback sees the list's order, `removeIf` and
     /// `modCount` behave as the list's, and `sort` takes the reverse
     /// comparator). Answers the list to call, rewriting `sort`'s comparator;
-    /// over an immutable list, all three throw.
+    /// over `List.of` and its like, all three throw. Over
+    /// `Collections.emptyList`/`singletonList` every write is the list's own.
     pub(crate) fn redirect_reversed_view(
         &mut self,
         r: &MethodRef,
@@ -99,28 +106,71 @@ impl<H: Host> Runtime<'_, H> {
         args: &mut [Value],
     ) -> Result<(), NativeError> {
         let list_sort = r.name == "sort" && r.descriptor == "(Ljava/util/Comparator;)V";
-        let collections_sort =
-            r.owner == "java/util/Collections" && r.name == "sort" && receiver.is_none();
-        if !(list_sort
+        let static_call = receiver.is_none() && r.owner == "java/util/Collections";
+        let collections_sort = static_call && r.name == "sort";
+        let by_callback = list_sort
             || collections_sort
             || (r.name == "removeIf" && r.descriptor == "(Ljava/util/function/Predicate;)Z")
-            || (r.name == "replaceAll" && r.descriptor == "(Ljava/util/function/UnaryOperator;)V"))
-        {
+            || (r.name == "replaceAll" && r.descriptor == "(Ljava/util/function/UnaryOperator;)V");
+        let static_write =
+            static_call && matches!(r.name.as_str(), "reverse" | "swap" | "fill" | "shuffle");
+        if !by_callback && !static_write {
             return Ok(());
         }
         let Some(marker) = receiver
             .as_ref()
-            .or_else(|| args.first().filter(|_| collections_sort))
+            .or_else(|| args.first().filter(|_| static_call))
             .and_then(expect_ref)
         else {
             return Ok(());
         };
         let under = self.peel_reversed(marker);
+        if under.starts_with("java/util/AbstractList$RandomAccessSubList#")
+            && let Some(values) = self.host.collections_elements(&under)
+        {
+            return self.fixed_range_callback(r, receiver, args, &values);
+        }
         if under == *marker {
             return Ok(());
         }
-        if self.host.collection_contents_fixed(&under) {
+        let fixed = self.host.collection_contents_fixed(&under);
+        // Over `Collections.emptyList`/`singletonList` the call is that of a
+        // list with the same elements. Its `sort`, `reverse` and `shuffle`
+        // move nothing, so those of a copy are the same; a `subList` of one
+        // still sorts by `set`, which throws.
+        let same = if fixed {
+            let moves_nothing = self.host.sub_list_link(&under).is_none()
+                && self
+                    .host_collection_class(&crate::jar_object::stored_value(&under))
+                    .is_some_and(|class| !class.ends_with("SubList"))
+                && (list_sort
+                    || collections_sort
+                    || matches!(r.name.as_str(), "reverse" | "shuffle"));
+            self.host.collections_equivalent(&under, moves_nothing)
+        } else {
+            None
+        };
+        if let Some(same) = same {
+            match receiver {
+                Some(receiver) => *receiver = same,
+                None => {
+                    if let Some(first) = args.first_mut() {
+                        *first = same;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if static_write {
+            return Ok(());
+        }
+        if fixed {
             return Err(unsupported());
+        }
+        // `ArrayList.SubList` and `AbstractList.SubList` sort by `set`, which
+        // is exact to write through, unlike a `sort` called on them directly.
+        if (list_sort || collections_sort) && self.host.sub_list_link(&under).is_some() {
+            self.host.note_view_sort(Some(under.clone()));
         }
         // An odd number of views reverses the order once.
         let mut at = marker.clone();
@@ -159,7 +209,88 @@ impl<H: Host> Runtime<'_, H> {
     }
 }
 
+impl<H: Host> Runtime<'_, H> {
+    /// `removeIf`, `replaceAll`, `sort` and the like of a `subList` of
+    /// `Collections.emptyList`/`singletonList`, holding `values`: the
+    /// `AbstractList` defaults, which call the jar code and throw only when
+    /// they come to write. A call that ends in nothing goes on to an empty
+    /// list.
+    fn fixed_range_callback(
+        &mut self,
+        r: &MethodRef,
+        receiver: &mut Option<Value>,
+        args: &mut [Value],
+        values: &[Value],
+    ) -> Result<(), NativeError> {
+        let operand = args.get(usize::from(receiver.is_none())).cloned();
+        let writes = match (r.name.as_str(), values.first()) {
+            _ if operand == Some(Value::Ref(None))
+                && matches!(r.name.as_str(), "removeIf" | "replaceAll") =>
+            {
+                return Ok(());
+            }
+            ("removeIf", Some(value)) => match &operand {
+                Some(predicate) => self.predicate_holds(predicate, value)?,
+                None => return Ok(()),
+            },
+            ("replaceAll", Some(value)) => {
+                let Some(operator) = &operand else {
+                    return Ok(());
+                };
+                self.run_functional(
+                    (
+                        "java/util/function/UnaryOperator",
+                        "apply",
+                        "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    ),
+                    operator,
+                    std::slice::from_ref(value),
+                )?;
+                true
+            }
+            ("sort", Some(_)) => true,
+            ("fill" | "swap", _) => return Ok(()),
+            _ => false,
+        };
+        if writes {
+            return Err(unsupported());
+        }
+        let Some(empty) = self.host.empty_list_copy() else {
+            return Ok(());
+        };
+        match receiver {
+            Some(receiver) => *receiver = empty,
+            None => {
+                if let Some(first) = args.first_mut() {
+                    *first = empty;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl StdHost {
+    /// What a write of a view over `marker` can be made on instead, for the
+    /// `Collections` lists of at most one element: a list of the same class
+    /// and elements, or a copy where the call moves nothing.
+    pub(crate) fn collections_equivalent_of(
+        &mut self,
+        marker: &str,
+        moves_nothing: bool,
+    ) -> Option<Value> {
+        let values = self.same_order_elements(marker)?;
+        if moves_nothing {
+            return Some(self.new_collection("java/util/ArrayList", values));
+        }
+        let name = if values.is_empty() {
+            "emptyList"
+        } else {
+            "singletonList"
+        };
+        Some(self.factory_unmodifiable("java/util/Collections", name, "list", values))
+    }
+
     /// The list under `marker` with every reversed view peeled off (`marker`
     /// itself for anything else).
     pub(crate) fn under_reversed_views<'a>(&'a self, mut marker: &'a str) -> &'a str {
@@ -312,6 +443,11 @@ impl StdHost {
             | "com/google/common/collect/SingletonImmutableList" => RANDOM_ACCESS_VIEW,
             _ => return None,
         };
+        Some(self.new_reversed_view(marker, view))
+    }
+
+    /// A new view, of class `view`, reading `marker` backwards.
+    pub(crate) fn new_reversed_view(&mut self, marker: &str, view: &str) -> Value {
         let modifiable = !self.unmodifiable_collections.contains_key(marker);
         let view_marker = crate::jar_object::collection_key_for(
             view,
@@ -323,7 +459,7 @@ impl StdHost {
             .insert(view_marker.clone(), (marker.to_owned(), modifiable));
         // A view of its own (#156 P14c): `list.reversed() == list.reversed()`
         // is false, as each call makes a new `ReverseOrderListView`.
-        Some(crate::jar_object::collection(view_marker))
+        crate::jar_object::collection(view_marker)
     }
 
     /// A mutator of a view over an immutable list (no other unmodifiable
@@ -338,6 +474,99 @@ impl StdHost {
                 unsupported()
             },
         )
+    }
+
+    /// The elements of `marker` where it is `Collections.emptyList`,
+    /// `singletonList` or a `subList` of one.
+    pub(crate) fn same_order_elements(&self, marker: &str) -> Option<Vec<Value>> {
+        let class = crate::jar_object::collection_class(marker);
+        if self.jdk_list_of.contains(marker)
+            || !matches!(self.unmodifiable_collections.get(marker), Some(None))
+            || !matches!(
+                class,
+                "java/util/Collections$EmptyList"
+                    | "java/util/Collections$SingletonList"
+                    | "java/util/AbstractList$RandomAccessSubList"
+            )
+        {
+            return None;
+        }
+        let list = crate::jar_object::stored_value(marker);
+        let values = host_collection_values(self, &list).ok()?;
+        (values.len() <= 1).then_some(values)
+    }
+
+    /// A write to such a list that runs no jar code, or to a view or a
+    /// `subList` of one: nothing happens where there is nothing to change.
+    /// `None` for a call not modelled here.
+    pub(crate) fn fixed_write(
+        &mut self,
+        r: &MethodRef,
+        values: &[Value],
+        args: &[Value],
+    ) -> Option<Result<Value, NativeError>> {
+        let Some(argument) = args.first() else {
+            return match r.name.as_str() {
+                "clear" if values.is_empty() => Some(Ok(Value::Void)),
+                "removeFirst" | "removeLast" if values.is_empty() => Some(Err(no_such_element())),
+                "clear" | "removeFirst" | "removeLast" => Some(Err(unsupported())),
+                _ => None,
+            };
+        };
+        let holds = |host: &mut Self, list: &Value, value: &Value| {
+            let contains = MethodRef {
+                owner: "java/util/List".into(),
+                name: "contains".into(),
+                descriptor: "(Ljava/lang/Object;)Z".into(),
+            };
+            host.invoke_instance(&contains, list, std::slice::from_ref(value))
+                .map(|found| found == Value::Int(1))
+        };
+        let changes = match (r.name.as_str(), r.descriptor.as_str()) {
+            ("remove", "(Ljava/lang/Object;)Z") => values.first() == Some(argument),
+            ("removeAll" | "retainAll", "(Ljava/util/Collection;)Z")
+                if *argument != Value::Ref(None) =>
+            {
+                match values.first() {
+                    Some(value) => match holds(self, argument, value) {
+                        Ok(found) => found == (r.name == "removeAll"),
+                        Err(error) => return Some(Err(error)),
+                    },
+                    None => false,
+                }
+            }
+            ("addAll", "(Ljava/util/Collection;)Z") if *argument != Value::Ref(None) => {
+                match host_collection_values(self, argument) {
+                    Ok(added) => !added.is_empty(),
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+            ("add" | "addFirst" | "addLast", "(Ljava/lang/Object;)Z" | "(Ljava/lang/Object;)V") => {
+                true
+            }
+            (
+                "set" | "remove",
+                "(ILjava/lang/Object;)Ljava/lang/Object;" | "(I)Ljava/lang/Object;",
+            ) if matches!(argument, Value::Int(0)) && !values.is_empty() => true,
+            ("addAll", "(ILjava/util/Collection;)Z")
+                if matches!(argument, Value::Int(at) if (0..=values.len() as i64).contains(&i64::from(*at)))
+                    && args.get(1).is_some_and(|added| *added != Value::Ref(None)) =>
+            {
+                match host_collection_values(self, &args[1]) {
+                    Ok(added) => !added.is_empty(),
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+            ("add", "(ILjava/lang/Object;)V") if matches!(argument, Value::Int(at) if (0..=values.len() as i64).contains(&i64::from(*at))) => {
+                true
+            }
+            _ => return None,
+        };
+        Some(if changes {
+            Err(unsupported())
+        } else {
+            Ok(Value::Int(0))
+        })
     }
 
     /// A member of a reversed view: a mutator maps onto its list, and
@@ -358,7 +587,12 @@ impl StdHost {
             return None;
         }
         if !modifiable {
-            return Some(self.refused_view_mutator(name, base));
+            return Some(match self.same_order_elements(base) {
+                Some(values) => self
+                    .fixed_write(r, &values, args)
+                    .unwrap_or_else(|| self.unknown_host_call(r)),
+                None => self.refused_view_mutator(name, base),
+            });
         }
         let list = crate::jar_object::stored_value(base);
         let value = || args.first().cloned().unwrap_or(Value::Ref(None));
@@ -378,7 +612,120 @@ impl StdHost {
                 .mutable_table(&list, base)
                 .map(|values| values.clear())
                 .map(|()| Value::Void),
-            _ => self.unknown_host_call(r),
+            _ => self.reversed_positional(r, &list, args),
         })
+    }
+
+    /// The indexed and bulk writes of a view, made on its list at the
+    /// mirrored positions.
+    fn reversed_positional(
+        &mut self,
+        r: &MethodRef,
+        list: &Value,
+        args: &[Value],
+    ) -> Result<Value, NativeError> {
+        let size = host_collection_values(self, list)?.len();
+        // `args[at]` as an index below `limit`.
+        let index = |at: usize, limit: usize| match args.get(at) {
+            Some(Value::Int(index)) if (0..limit as i64).contains(&i64::from(*index)) => {
+                Some(*index as usize)
+            }
+            _ => None,
+        };
+        let int = |value: usize| Value::Int(value as i32);
+        let value = |at: usize| args.get(at).cloned().unwrap_or(Value::Ref(None));
+        let out_of_bounds = |message: String| NativeError::UncaughtException {
+            class: "java/lang/IndexOutOfBoundsException".into(),
+            message: Some(message),
+            frame: None,
+        };
+        if let Some(Value::Int(at)) = args.first() {
+            let insert = matches!(
+                r.descriptor.as_str(),
+                "(ILjava/lang/Object;)V" | "(ILjava/util/Collection;)Z"
+            );
+            let inside = (0..size as i64 + i64::from(insert)).contains(&i64::from(*at));
+            match r.descriptor.as_str() {
+                "(ILjava/lang/Object;)V" | "(ILjava/util/Collection;)Z" if !inside => {
+                    return Err(out_of_bounds(format!("Index: {at}, Size: {size}")));
+                }
+                "(ILjava/lang/Object;)Ljava/lang/Object;" | "(I)Ljava/lang/Object;" if !inside => {
+                    return Err(out_of_bounds(format!(
+                        "Index {at} out of bounds for length {size}"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        let call = |name: &str, descriptor: &str| MethodRef {
+            owner: "java/util/List".into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        };
+        match (r.name.as_str(), r.descriptor.as_str()) {
+            ("set", "(ILjava/lang/Object;)Ljava/lang/Object;") => {
+                if let Some(at) = index(0, size) {
+                    return self.invoke_instance(r, list, &[int(size - 1 - at), value(1)]);
+                }
+            }
+            ("add", "(ILjava/lang/Object;)V") => {
+                if let Some(at) = index(0, size + 1) {
+                    return self.invoke_instance(r, list, &[int(size - at), value(1)]);
+                }
+            }
+            ("remove", "(I)Ljava/lang/Object;") => {
+                if let Some(at) = index(0, size) {
+                    return self.invoke_instance(r, list, &[int(size - 1 - at)]);
+                }
+            }
+            // The view's first equal element is the list's last. Elements
+            // with a jar `equals` never get here (`list_equality.rs`).
+            ("remove", "(Ljava/lang/Object;)Z") => {
+                let found = self.invoke_instance(
+                    &call("lastIndexOf", "(Ljava/lang/Object;)I"),
+                    list,
+                    args,
+                )?;
+                return Ok(match found {
+                    Value::Int(at) if at >= 0 => {
+                        self.invoke_instance(
+                            &call("remove", "(I)Ljava/lang/Object;"),
+                            list,
+                            &[found],
+                        )?;
+                        Value::Int(1)
+                    }
+                    _ => Value::Int(0),
+                });
+            }
+            // Which elements go does not depend on the order asked in.
+            ("removeAll" | "retainAll", "(Ljava/util/Collection;)Z") => {
+                return self.invoke_instance(r, list, args);
+            }
+            // Appending to the view, one element after another, is inserting
+            // them backwards before the list's mirrored position.
+            ("addAll", "(Ljava/util/Collection;)Z" | "(ILjava/util/Collection;)Z") => {
+                let indexed = r.descriptor.starts_with("(I");
+                let at = if indexed {
+                    index(0, size + 1)
+                } else {
+                    Some(size)
+                };
+                let source = value(usize::from(indexed));
+                if let Some(at) = at
+                    && source != Value::Ref(None)
+                {
+                    let added = host_collection_values(self, &source)?;
+                    let answer = Value::Int(i32::from(!added.is_empty()));
+                    let add = call("add", "(ILjava/lang/Object;)V");
+                    for element in added {
+                        self.invoke_instance(&add, list, &[int(size - at), element])?;
+                    }
+                    return Ok(answer);
+                }
+            }
+            _ => {}
+        }
+        self.unknown_host_call(r)
     }
 }

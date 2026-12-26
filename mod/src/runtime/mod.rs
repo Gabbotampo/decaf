@@ -3620,6 +3620,30 @@ pub trait Host {
         0
     }
 
+    /// The `subList` a reversed view is about to `sort`, if any.
+    fn note_view_sort(&mut self, _marker: Option<String>) {}
+
+    fn view_sort(&self, _marker: &str) -> bool {
+        false
+    }
+
+    /// The list a write through a reversed view of `marker` can be made on,
+    /// when `marker` cannot be modified and reads the same both ways.
+    fn collections_equivalent(&mut self, _marker: &str, _moves_nothing: bool) -> Option<Value> {
+        None
+    }
+
+    /// The elements of `marker` where it is `Collections.emptyList`,
+    /// `singletonList` or a `subList` of one.
+    fn collections_elements(&self, _marker: &str) -> Option<Vec<Value>> {
+        None
+    }
+
+    /// A new, empty `ArrayList`.
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        None
+    }
+
     /// An `ArrayDeque`'s physical layout (`array_deque.rs`).
     fn deque_layout(&self, _marker: &str) -> Option<array_deque::DequeLayout> {
         None
@@ -4708,6 +4732,7 @@ pub struct StdHost {
     /// `List.reversed()` views: view marker → (its list, whether it writes
     /// through) (`sequenced.rs`).
     reversed_views: BTreeMap<String, (String, bool)>,
+    view_sort: Option<String>,
     /// The bucket table a JDK hash collection would have, by marker
     /// (`hash_table.rs`, `hash_collections.rs`).
     hash_tables: BTreeMap<String, hash_table::HashTable>,
@@ -5170,6 +5195,7 @@ impl StdHost {
             charset_decoders: BTreeMap::new(),
             synchronized_views: BTreeMap::new(),
             reversed_views: BTreeMap::new(),
+            view_sort: None,
             hash_tables: BTreeMap::new(),
             collection_comparators: BTreeMap::new(),
             red_black_trees: BTreeMap::new(),
@@ -10558,6 +10584,26 @@ impl Host for StdHost {
 
     fn sub_lists_of_any(&self) -> usize {
         self.sub_lists.len()
+    }
+
+    fn note_view_sort(&mut self, marker: Option<String>) {
+        self.view_sort = marker;
+    }
+
+    fn view_sort(&self, marker: &str) -> bool {
+        self.view_sort.as_deref() == Some(marker)
+    }
+
+    fn collections_equivalent(&mut self, marker: &str, moves_nothing: bool) -> Option<Value> {
+        self.collections_equivalent_of(marker, moves_nothing)
+    }
+
+    fn collections_elements(&self, marker: &str) -> Option<Vec<Value>> {
+        self.same_order_elements(marker)
+    }
+
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        Some(self.new_collection("java/util/ArrayList", Vec::new()))
     }
 
     fn deque_layout(&self, marker: &str) -> Option<array_deque::DequeLayout> {
@@ -40588,7 +40634,7 @@ impl<H: Host> Runtime<'_, H> {
         }
         let marker = receiver.and_then(expect_ref)?;
         self.host.sub_list_link(marker)?;
-        if r.name == "sort" && self.is_view_sub_list(marker) {
+        if r.name == "sort" && self.host.view_sort(marker) {
             return None;
         }
         self.mark_sub_list_unknown(marker);

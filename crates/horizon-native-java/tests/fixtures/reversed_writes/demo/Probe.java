@@ -317,6 +317,151 @@ public final class Probe {
         return view + " " + view.get(0) + view.indexOf("a") + view.contains("c") + " " + list;
     }
 
+    private static List<List<String>> mutable() {
+        return List.of(
+                letters(),
+                linked(),
+                letters().subList(0, 4),
+                linked().subList(0, 4),
+                Collections.synchronizedList(letters()));
+    }
+
+    /** {@code forEach} of a view's {@code subList}: a change at the last element ends quietly. */
+    public static String subListForEachLast() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : mutable()) {
+            List<String> part = list.reversed().subList(0, 2);
+            part.forEach(x -> {
+                if (x.equals("b")) {
+                    list.add("z");
+                }
+            });
+            out.append(list);
+        }
+        return out.toString();
+    }
+
+    public static String subListRemoveIfOrder() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : mutable()) {
+            List<String> part = list.reversed().subList(0, 3);
+            try {
+                part.removeIf(x -> {
+                    out.append(x);
+                    if (x.equals("b")) {
+                        throw new IllegalStateException();
+                    }
+                    return true;
+                });
+            } catch (IllegalStateException e) {
+                out.append('!');
+            }
+            out.append(list);
+            part = list.reversed().subList(0, list.size());
+            part.removeIf(x -> {
+                out.append(x);
+                return x.equals("b");
+            });
+            part.reversed().removeIf(x -> {
+                out.append(x);
+                return false;
+            });
+            out.append(list).append(part).append(';');
+        }
+        return out.toString();
+    }
+
+    public static String subListIndexedWrites() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : mutable()) {
+            List<String> part = list.reversed().subList(0, 2);
+            out.append(part.set(0, "s"));
+            part.add(1, "t");
+            out.append(part.remove(0)).append(part.remove("t")).append(part.remove("zz"));
+            part.addAll(List.of("p", "q"));
+            part.addAll(0, List.of("u", "v"));
+            out.append(part.removeAll(List.of("p"))).append(part.retainAll(List.of("q", "u", "v")));
+            out.append(list).append(part).append(list.reversed()).append(';');
+        }
+        return out.toString();
+    }
+
+    private static String run(Runnable action) {
+        try {
+            action.run();
+            return "ok,";
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + ",";
+        }
+    }
+
+    public static String viewIndexFailures() {
+        List<String> view = letters().reversed();
+        StringBuilder out = new StringBuilder();
+        for (int i : new int[] {-1, 4}) {
+            for (Runnable action : List.<Runnable>of(() -> view.set(i, "x"), () -> view.remove(i))) {
+                try {
+                    action.run();
+                } catch (IndexOutOfBoundsException e) {
+                    out.append(e.getMessage()).append(';');
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** Writes that find nothing to change in a view of an unchangeable list. */
+    public static String fixedViewNoOps() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : List.of(
+                Collections.<String>emptyList(), Collections.singletonList("a"), List.<String>of(), List.of("a"))) {
+            List<String> view = list.reversed();
+            List<String> none = view.subList(0, 0);
+            out.append(run(() -> view.removeIf(x -> false)));
+            out.append(run(() -> none.clear()));
+            out.append(run(() -> none.removeIf(x -> true)));
+            out.append(run(() -> none.sort(null)));
+            out.append(run(() -> view.sort(null)));
+            out.append(run(() -> view.subList(0, view.size()).clear()));
+            out.append(view).append(list).append(';');
+        }
+        return out.toString();
+    }
+
+    /** A predicate that shortens its list reads a null past the new end. */
+    public static String removeIfShrinks() {
+        StringBuilder out = new StringBuilder();
+        List<String> list = letters();
+        for (List<String> target : List.of(list.reversed(), list.reversed().subList(0, 2))) {
+            int[] calls = {0};
+            try {
+                target.removeIf(x -> {
+                    out.append(x);
+                    if (calls[0]++ == 0) {
+                        list.remove(list.size() - 1);
+                    }
+                    return false;
+                });
+            } catch (RuntimeException e) {
+                out.append(e.getClass().getSimpleName());
+            }
+            out.append(list).append(';');
+        }
+        return out.toString();
+    }
+
+    public static String forEachRemovingLast() {
+        StringBuilder out = new StringBuilder();
+        LinkedList<String> linked = new LinkedList<>(letters());
+        linked.forEach(x -> {
+            if (x.equals("c")) {
+                linked.removeLast();
+            }
+        });
+        out.append(linked);
+        return out.toString();
+    }
+
     public static void main(String[] args) throws Exception {
         for (var m : Probe.class.getDeclaredMethods()) {
             if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && m.getParameterCount() == 0) {

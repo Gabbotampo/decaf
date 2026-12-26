@@ -23,4 +23,8 @@ body over an `ArrayList`, a `LinkedList`, a `subList` of each and a
 - `ConcurrentModificationException`: iterators of the list and of the view,
   a `subList` of the view, and `forEach`, which checks before each element
   only.
+- A `subList` of a view: `forEach`, `removeIf` order, indexed and bulk writes.
+- Index failures of a view, `removeIf` of a list its predicate shortens,
+  `LinkedList.forEach` removing the last element, and writes that change
+  nothing in a view of an unchangeable list.
 - `controls`: the list's own writes seen through the view.
