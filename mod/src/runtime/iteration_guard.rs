@@ -143,6 +143,23 @@ fn concurrent_modification() -> NativeError {
 }
 
 impl<H: Host> Runtime<'_, H> {
+    /// What an iterator over `value` checks. A reversed view iterates its
+    /// list's `listIterator` backwards, so it fails fast as that list does.
+    fn guard_source(&self, value: &Value) -> Option<(Value, FailFast)> {
+        self.fail_fast_source(value).or_else(|| {
+            let marker = expect_ref(value)?;
+            let under = self.peel_reversed(marker);
+            if under == *marker {
+                return None;
+            }
+            let class = self.host_collection_class(&crate::runtime::jar_object::stored_value(&under))?;
+            match fail_fast(&class)? {
+                how @ (FailFast::ArrayList | FailFast::Cursor) => Some((value.clone(), how)),
+                _ => None,
+            }
+        })
+    }
+
     /// The fail-fast collection `value` iterates (a view copy's map, an
     /// unmodifiable view's collection), and how.
     fn fail_fast_source(&self, value: &Value) -> Option<(Value, FailFast)> {
@@ -274,7 +291,7 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return self.host.unknown_operand_call(r).map(|_| None);
                 }
-                let Some((source, how)) = self.fail_fast_source(receiver) else {
+                let Some((source, how)) = self.guard_source(receiver) else {
                     return Ok(None);
                 };
                 let source_marker = expect_ref(&source).cloned().unwrap_or_default();
@@ -282,7 +299,9 @@ impl<H: Host> Runtime<'_, H> {
                 let structure = self.structure_of(&source, how)?;
                 let expected = self.capture_mod_count(&source);
                 let collection_generation = self.host.collection_generation(&source_marker);
-                let deque = !self.has_mod_count(&source);
+                // A view's counter is its list's.
+                let under = self.peel_reversed(&source_marker);
+                let deque = !self.has_mod_count(&crate::runtime::jar_object::stored_value(&under));
                 // `DeqIterator`: `cursor = head`, `remaining = size()`.
                 let deque_cursor = (how == FailFast::Deque)
                     .then(|| self.host.deque_layout(&source_marker))
@@ -331,7 +350,11 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 let source = crate::runtime::jar_object::stored_value(&guard.source);
                 let size = self.cursor_elements(&source)?.len();
-                let more = if not_equal {
+                // A view's iterator runs until its list's cursor is 0: the
+                // size it started with, whatever the list holds now.
+                let more = if self.peel_reversed(&guard.source) != guard.source {
+                    cursor < guard.structure.len()
+                } else if not_equal {
                     cursor != size
                 } else {
                     cursor < size
@@ -362,7 +385,7 @@ impl<H: Host> Runtime<'_, H> {
                 let answer = self.host.invoke_instance(r, receiver, args)?;
                 let source = crate::runtime::jar_object::stored_value(&guard.source);
                 let how = self
-                    .fail_fast_source(&source)
+                    .guard_source(&source)
                     .map_or(FailFast::MapKeys, |(_, how)| how);
                 guard.expected = self.capture_mod_count(&source);
                 guard.collection_generation = self.host.collection_generation(&guard.source);
@@ -452,7 +475,7 @@ impl<H: Host> Runtime<'_, H> {
                     // Snapshot traversal is handled by `collection_callback.rs`.
                     return Ok(None);
                 }
-                let Some((source, how)) = self.fail_fast_source(receiver) else {
+                let Some((source, how)) = self.guard_source(receiver) else {
                     return Ok(None);
                 };
                 if !matches!(how, FailFast::ArrayList | FailFast::Cursor)
@@ -482,13 +505,13 @@ impl<H: Host> Runtime<'_, H> {
                 // compaction).
                 let abstract_sub_list = expect_ref(&source).is_some_and(|marker| {
                     self.host.sub_list_link(marker).is_some()
-                        && matches!(
+                        && (matches!(
                             self.host_collection_class(&crate::runtime::jar_object::stored_value(
                                 &self.mod_count_root(marker),
                             ))
                             .as_deref(),
                             Some("java/util/LinkedList" | "java/util/Vector" | "java/util/Stack")
-                        )
+                        ))
                 });
                 if abstract_sub_list {
                     return self.iterator_remove_if(&source, &callback).map(Some);
@@ -738,12 +761,18 @@ impl<H: Host> Runtime<'_, H> {
         let root = self.mod_count_root(&marker);
         let expected = self.mod_stamp(&root);
         let structure = self.structure_of(source, how)?;
+        // A reversed view's `forEach` is its iterator's loop: the size it
+        // started with, and the check before each `next()` only.
+        let view = self.peel_reversed(&marker) != marker;
         // `ArrayList` reads its size once.
         let size = structure.len();
         let mut index = 0;
         loop {
             let verdict = self.mod_verdict(&root, expected, source, how, &structure)?;
             let live = self.collection_elements(source)?;
+            if view && index >= size {
+                return Ok(Value::Void);
+            }
             let done = match how {
                 FailFast::ArrayList => verdict != ModVerdict::Same || index >= size,
                 _ => index >= live.len() || verdict != ModVerdict::Same,
@@ -825,7 +854,12 @@ impl<H: Host> Runtime<'_, H> {
         let end = initial.len();
         let mut doomed = vec![false; end];
         let mut first = end;
-        for index in 0..end {
+        let mut order: Vec<usize> = (0..end).collect();
+        if self.is_view_sub_list(&marker) {
+            order.reverse();
+        }
+        let mut order = order.into_iter();
+        for index in order.by_ref() {
             let element = if snapshot || self.mod_stamp(&root) != expected {
                 initial[index].clone()
             } else {
@@ -840,7 +874,7 @@ impl<H: Host> Runtime<'_, H> {
                 break;
             }
         }
-        for index in first.saturating_add(1)..end {
+        for index in order {
             let element = if snapshot || self.mod_stamp(&root) != expected {
                 initial[index].clone()
             } else {

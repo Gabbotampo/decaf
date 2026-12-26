@@ -131,6 +131,12 @@ impl<H: Host> Runtime<'_, H> {
                         Some("java/util/Vector" | "java/util/Stack" | "java/util/LinkedList") => {
                             ABSTRACT_LIST
                         }
+                        // A view's `subList` is a view: `AbstractList`'s.
+                        _ if self.host.sub_list_class(value).flatten().as_deref()
+                            == Some(crate::sequenced::VIEW_SUB_LIST) =>
+                        {
+                            ABSTRACT_LIST
+                        }
                         _ => ARRAY_LIST,
                     }
                 } else {
@@ -143,11 +149,20 @@ impl<H: Host> Runtime<'_, H> {
             | "java/util/Stack"
             | "java/util/AbstractList$SubList"
             | "java/util/AbstractList$RandomAccessSubList"
-            | "java/util/ReverseOrderListView$Rand"
             | "java/util/ReverseOrderListView$SubList"
             | "java/util/ArrayList$SubList"
             | crate::array_views::CLASS => ABSTRACT_LIST,
             "java/util/concurrent/CopyOnWriteArrayList" => COPY_ON_WRITE,
+            // A reversed view can be modified only where its list can (an
+            // immutable list is the one kind with a view that cannot).
+            class if crate::sequenced::is_view_class(class) => {
+                let under = self.peel_reversed(marker);
+                return Some(HostList {
+                    rules: ABSTRACT_LIST,
+                    view: false,
+                    unmodifiable: self.host.collection_contents_fixed(&under),
+                });
+            }
             // The unmodifiable lists that own their elements, each the class
             // Java makes (`java_immutable.rs`). Only `List.of`/`List.copyOf`
             // build the JDK's null-hostile `List12`/`ListN`;

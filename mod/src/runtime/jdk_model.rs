@@ -825,9 +825,12 @@ impl crate::runtime::StdHost {
             return Ok(crate::runtime::jar_object::collection(marker));
         }
         let range = values[from as usize..to as usize].to_vec();
-        let immutable_jdk = self.jdk_list_of.contains(&target_marker);
+        // A reversed view can be modified only where its list can.
+        let under = self.under_reversed_views(&target_marker).to_owned();
+        let under_class = crate::runtime::jar_object::collection_class(&under).to_owned();
+        let immutable_jdk = self.jdk_list_of.contains(&under);
         let immutable_owned = matches!(
-            storage_parent_class.as_str(),
+            under_class.as_str(),
             "java/util/Collections$EmptyList"
                 | "java/util/Collections$SingletonList"
                 | "java/util/Collections$CopiesList"
@@ -836,7 +839,11 @@ impl crate::runtime::StdHost {
                 | "com/google/common/collect/SingletonImmutableList"
                 | "com/google/common/collect/ImmutableList$SubList"
         );
-        let immutable_parent = immutable_jdk || immutable_owned;
+        let immutable_parent = immutable_jdk
+            || immutable_owned
+            // A `subList` of a list that cannot be modified, seen through a view.
+            || (under != target_marker
+                && matches!(self.unmodifiable_collections.get(&under), Some(None)));
         let view_parent = matches!(
             self.unmodifiable_collections.get(&target_marker),
             Some(Some(_))
@@ -925,6 +932,7 @@ impl crate::runtime::StdHost {
                     | "java/util/Collections$SynchronizedList"
                     | "java/util/Collections$SynchronizedRandomAccessList"
                     | "java/util/concurrent/CopyOnWriteArrayList$COWSubList"
+                    | crate::runtime::sequenced::VIEW_SUB_LIST
             ) {
             "java/util/ArrayList"
         } else if (immutable_parent || view_parent)

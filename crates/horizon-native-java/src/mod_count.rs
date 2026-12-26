@@ -239,7 +239,7 @@ fn is_sub_list_mutator(name: &str) -> bool {
     )
 }
 
-fn may_modify(name: &str) -> bool {
+pub(crate) fn may_modify(name: &str) -> bool {
     matches!(
         name,
         "add"
@@ -537,6 +537,7 @@ impl<H: Host> Runtime<'_, H> {
                 .map(|link| link.parent)
                 .or_else(|| self.host.view_copy_source(&at))
                 .or_else(|| self.host.unmodifiable_view_source(&at))
+                .or_else(|| self.host.reversed_view_source(&at))
                 .or_else(|| {
                     self.host
                         .synchronized_wrapped(&crate::jar_object::stored_value(&at))
@@ -548,6 +549,92 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         at
+    }
+
+    /// `marker` with every reversed view peeled off.
+    pub(crate) fn peel_reversed(&self, marker: &str) -> String {
+        let mut at = marker.to_owned();
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            match self.host.reversed_view_source(&at) {
+                Some(base) => at = base,
+                None => break,
+            }
+        }
+        at
+    }
+
+    /// Whether `marker` is a `subList` of a reversed view. Its `sort` is
+    /// `List`'s default and `Collections.reverse` swaps with `set`: neither
+    /// bumps `modCount`, so both are written through as they are.
+    pub(crate) fn is_view_sub_list(&self, marker: &str) -> bool {
+        self.host.sub_list_link(marker).is_some()
+            && self
+                .host
+                .sub_list_class(&crate::jar_object::stored_value(marker))
+                .flatten()
+                .as_deref()
+                == Some(crate::sequenced::VIEW_SUB_LIST)
+    }
+
+    /// The token of a member called on a reversed view: the view has no
+    /// counter or range of its own, so the member counts on its list, as the
+    /// call Java's view makes to it does.
+    fn reversed_mod_token(
+        &mut self,
+        r: &MethodRef,
+        base: &str,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Option<ModToken>, NativeError> {
+        let target = crate::jar_object::stored_value(base);
+        let sub_list = self.host.sub_list_link(base).is_some();
+        if !sub_list && !is_sub_list_mutator(name) && name != "sort" {
+            return Ok(None);
+        }
+        if !self
+            .host_collection_class(&target)
+            .is_some_and(|class| tracked(&class))
+        {
+            return Ok(None);
+        }
+        let mut throw_after = false;
+        if sub_list {
+            let point = self.sub_list_check_point(r, base, &target, args)?;
+            match self.sync_sub_list(r, base, point)? {
+                SubSync::Ready => {}
+                SubSync::Counted(answer) => {
+                    return Ok(Some(self.counted_read_token(r, base, answer)));
+                }
+                SubSync::ThrowAfter => throw_after = true,
+            }
+        }
+        // The view's `sort` and `replaceAll` only `set`, so bump nothing; a
+        // structural member bumps where the size moves.
+        let structural = is_sub_list_mutator(name) && name != "set";
+        let writes = is_sub_list_mutator(name) || matches!(name, "sort" | "replaceAll");
+        if !throw_after && !(structural || (sub_list && writes) || name == "sort") {
+            return Ok(None);
+        }
+        Ok(Some(ModToken {
+            marker: base.to_owned(),
+            name: if structural { name } else { "set" }.to_owned(),
+            // `Collections.sort(view)` is the list's `sort`, which bumps as
+            // that does; a `subList`'s is `List`'s default.
+            rule: if structural {
+                Some(ModRule::Resized)
+            } else if name == "sort" && !sub_list {
+                self.host_collection_class(&target)
+                    .and_then(|class| mod_rule(&class, name))
+            } else {
+                None
+            },
+            size: self.element_count(&target),
+            stamp: self.host.mod_stamp(base),
+            creates: None,
+            deque: DequeStep::None,
+            answer: None,
+            throw_after,
+        }))
     }
 
     /// Peel any chain of `Collections.synchronized*` and
@@ -726,6 +813,20 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         let creates = name == "subList" && r.descriptor == "(II)Ljava/util/List;";
+        let under = self.peel_reversed(marker);
+        if under != *marker {
+            if creates {
+                // The view reads its list's range: re-read that first.
+                if self.host.sub_list_link(&under).is_some()
+                    && let SubSync::Counted(answer) =
+                        self.sync_sub_list(r, &under, SubCheck::Never)?
+                {
+                    return Ok(Some(self.counted_read_token(r, &under, answer)));
+                }
+            } else if !matches!(name, "getClass" | "reversed") {
+                return self.reversed_mod_token(r, &under, name, args);
+            }
+        }
         let sub_list = self.host.sub_list_link(marker).is_some();
         // A list with views: even a `set` must reach them; a
         // `CopyOnWriteArrayList` also tracks `set` so `removeIf` predicates
@@ -737,7 +838,7 @@ impl<H: Host> Runtime<'_, H> {
         }
         let Some(class) = self
             .host_collection_class(target)
-            .filter(|class| tracked(class))
+            .filter(|class| tracked(class) || (creates && crate::sequenced::is_view_class(class)))
         else {
             return Ok(None);
         };
@@ -773,6 +874,8 @@ impl<H: Host> Runtime<'_, H> {
         let size_before = self.element_count(target);
         let rule = if is_cow && name == "set" {
             self.cow_set_rule(target, args)
+        } else if name == "sort" && self.is_view_sub_list(marker) {
+            None
         } else if sub_list {
             sub_list_rule(&root_class, name)
         } else if is_cow && name == "clear" && size_before == 0 {
@@ -866,10 +969,12 @@ impl<H: Host> Runtime<'_, H> {
         let after = self.host.mod_stamp(&token.marker);
         self.host.entries_after_call(&token.marker);
         let counted_sub_list_write = self.host.sub_list_link(&token.marker).is_some()
-            && matches!(token.name.as_str(), "replaceAll" | "sort");
+            && matches!(token.name.as_str(), "replaceAll" | "sort")
+            && !(token.name == "sort" && self.is_view_sub_list(&token.marker));
         let sub_list_mutated = !counted_sub_list_write
             && self.host.sub_list_link(&token.marker).is_some()
-            && (token.name == "set" || (is_sub_list_mutator(&token.name) && after != token.stamp));
+            && (matches!(token.name.as_str(), "set" | "sort")
+                || (is_sub_list_mutator(&token.name) && after != token.stamp));
         if sub_list_mutated {
             let structural =
                 (after != token.stamp).then_some(after.uncertain != token.stamp.uncertain);
@@ -1057,13 +1162,13 @@ impl<H: Host> Runtime<'_, H> {
         point: SubCheck,
     ) -> Result<SubSync, NativeError> {
         let mut chain = Vec::new();
-        let mut at = marker.to_owned();
+        let mut at = self.peel_reversed(marker);
         while let Some(link) = self.host.sub_list_link(&at) {
             if chain.len() > MAX_SUPERCLASS_WALK {
                 break;
             }
             chain.push((at.clone(), link.clone()));
-            at = link.parent;
+            at = self.peel_reversed(&link.parent);
         }
         let verdict = chain
             .iter()
@@ -1115,6 +1220,7 @@ impl<H: Host> Runtime<'_, H> {
         let Some(marker) = self.unwrap_collection_view_marker(value) else {
             return Ok(None);
         };
+        let marker = self.peel_reversed(&marker);
         if self.host.sub_list_link(&marker).is_some() {
             if let SubSync::Counted(answer) = self.sync_sub_list(r, &marker, SubCheck::Before)? {
                 return Ok(Some(answer));
@@ -1142,6 +1248,7 @@ impl<H: Host> Runtime<'_, H> {
         let Some(marker) = self.unwrap_collection_view_marker(value) else {
             return Ok(true);
         };
+        let marker = self.peel_reversed(&marker);
         if self.host.sub_list_link(&marker).is_some() {
             let mut chain = Vec::new();
             let mut at = marker;
@@ -1150,7 +1257,7 @@ impl<H: Host> Runtime<'_, H> {
                     break;
                 }
                 chain.push((at.clone(), link.clone()));
-                at = link.parent;
+                at = self.peel_reversed(&link.parent);
             }
             let verdict = chain
                 .iter()
@@ -1503,6 +1610,7 @@ impl<H: Host> Runtime<'_, H> {
             let Some(marker) = self.unwrap_collection_view_marker(arg) else {
                 continue;
             };
+            let marker = self.peel_reversed(&marker);
             let linked = self.host.sub_list_link(&marker).is_some();
             let root_uncertain = !linked
                 && self.mod_count_root(&marker) == marker
@@ -1609,7 +1717,7 @@ impl<H: Host> Runtime<'_, H> {
             link.size = content.len();
             link.expected = self.host.mod_stamp(&link.parent);
             self.host.store_sub_list_link(&view, Some(link.clone()));
-            view = link.parent;
+            view = self.peel_reversed(&link.parent);
         }
     }
 

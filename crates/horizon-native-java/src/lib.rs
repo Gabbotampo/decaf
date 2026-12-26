@@ -10215,6 +10215,17 @@ impl Host for StdHost {
         }
         if let Some(marker) = expect_ref(value) {
             let marker = self.synchronized_target(marker).to_owned();
+            // A reversed view keeps nothing of its own: the elements go into
+            // its list backwards. A list that cannot be modified is left as it
+            // is (its callers throw before writing).
+            if let Some((base, modifiable)) = self.reversed_views.get(&marker).cloned() {
+                if modifiable {
+                    let mut values = values;
+                    values.reverse();
+                    self.replace_mutable_collection(&Value::Ref(Some(base)), values);
+                }
+                return;
+            }
             let link = self.sub_lists.get(&marker).cloned();
             let new_size = values.len();
             self.mutable_collections
@@ -10224,8 +10235,9 @@ impl Host for StdHost {
                     .mutable_collections
                     .get(link.parent())
                     .cloned()
+                    .or_else(|| self.reversed_view_values(link.parent()))
                     .unwrap_or_default();
-                let start = link.offset();
+                let start = link.offset().min(parent_values.len());
                 let end = start.saturating_add(link.size()).min(parent_values.len());
                 parent_values.splice(start..end, values);
                 let parent = Value::Ref(Some(link.parent().to_owned()));
@@ -10432,12 +10444,14 @@ impl Host for StdHost {
     }
 
     fn mod_stamp(&self, marker: &str) -> mod_count::ModStamp {
-        let marker = self.synchronized_target(marker);
+        let marker = self.synchronized_target(self.under_reversed_views(marker));
         self.mod_stamps.get(marker).copied().unwrap_or_default()
     }
 
     fn store_mod_stamp(&mut self, marker: &str, stamp: mod_count::ModStamp) {
-        let marker = self.synchronized_target(marker).to_owned();
+        let marker = self
+            .synchronized_target(self.under_reversed_views(marker))
+            .to_owned();
         self.mod_stamps.insert(marker, stamp);
     }
 
@@ -40571,6 +40585,9 @@ impl<H: Host> Runtime<'_, H> {
         }
         let marker = receiver.and_then(expect_ref)?;
         self.host.sub_list_link(marker)?;
+        if r.name == "sort" && self.is_view_sub_list(marker) {
+            return None;
+        }
         self.mark_sub_list_unknown(marker);
         Some(self.host.unknown_operand_call(r))
     }
@@ -41204,8 +41221,12 @@ impl<H: Host> Runtime<'_, H> {
         // `subList`, remember the wrapper's concrete class so the
         // returned view keeps `Collections$Synchronized*List` while
         // linking directly to the wrapped list.
-        let (receiver, sync_sub_list_tag) =
+        let (mut receiver, sync_sub_list_tag) =
             self.unwrap_synchronized_receiver(&r, op, receiver, &args);
+        invoke_or_catch!(
+            at,
+            self.redirect_reversed_view(&r, &mut receiver, &mut args)
+        );
         // Compute argument identity provenance after `@ModifyArg`
         // (and synchronized-view unwrapping) only for identity
         // collections and their views. A modified argument or a

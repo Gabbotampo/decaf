@@ -77,7 +77,101 @@ pub(crate) fn supertypes(class: &str) -> &'static [&'static str] {
     }
 }
 
+/// The class Java makes a `subList` of a reversed view (stored as an
+/// `ArrayList` linked to the view, `jdk_model.rs`).
+pub(crate) const VIEW_SUB_LIST: &str = "java/util/ReverseOrderListView";
+
+/// Whether `class` is one of the two reversed view classes.
+pub(crate) fn is_view_class(class: &str) -> bool {
+    matches!(class, LINKED_VIEW | RANDOM_ACCESS_VIEW)
+}
+
+impl<H: Host> Runtime<'_, H> {
+    /// `removeIf`, `replaceAll` and `sort` of a reversed view are its list's
+    /// own (JDK 25: the callback sees the list's order, `removeIf` and
+    /// `modCount` behave as the list's, and `sort` takes the reverse
+    /// comparator). Answers the list to call, rewriting `sort`'s comparator;
+    /// over an immutable list, all three throw.
+    pub(crate) fn redirect_reversed_view(
+        &mut self,
+        r: &MethodRef,
+        receiver: &mut Option<Value>,
+        args: &mut [Value],
+    ) -> Result<(), NativeError> {
+        let list_sort = r.name == "sort" && r.descriptor == "(Ljava/util/Comparator;)V";
+        let collections_sort =
+            r.owner == "java/util/Collections" && r.name == "sort" && receiver.is_none();
+        if !(list_sort
+            || collections_sort
+            || (r.name == "removeIf" && r.descriptor == "(Ljava/util/function/Predicate;)Z")
+            || (r.name == "replaceAll" && r.descriptor == "(Ljava/util/function/UnaryOperator;)V"))
+        {
+            return Ok(());
+        }
+        let Some(marker) = receiver
+            .as_ref()
+            .or_else(|| args.first().filter(|_| collections_sort))
+            .and_then(expect_ref)
+        else {
+            return Ok(());
+        };
+        let under = self.peel_reversed(marker);
+        if under == *marker {
+            return Ok(());
+        }
+        if self.host.collection_contents_fixed(&under) {
+            return Err(unsupported());
+        }
+        // An odd number of views reverses the order once.
+        let mut at = marker.clone();
+        let mut backwards = false;
+        while let Some(base) = self.host.reversed_view_source(&at) {
+            backwards = !backwards;
+            at = base;
+        }
+        let list = crate::jar_object::stored_value(&under);
+        let comparator = usize::from(collections_sort);
+        if backwards
+            && (list_sort || collections_sort)
+            && let Some(given) = args.get(comparator).cloned().or_else(|| {
+                // `Collections.sort(view)` sorts by natural order.
+                collections_sort.then_some(Value::Ref(None))
+            })
+        {
+            let reversed = jdk_stream::reverse_of(&given);
+            if let Some(slot) = args.get_mut(comparator) {
+                *slot = reversed;
+            } else {
+                // No comparator slot to rewrite: the view is sorted as it
+                // reads, which orders the list the same way.
+                return Ok(());
+            }
+        }
+        match receiver {
+            Some(receiver) => *receiver = list,
+            None => {
+                if let Some(first) = args.first_mut() {
+                    *first = list;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl StdHost {
+    /// The list under `marker` with every reversed view peeled off (`marker`
+    /// itself for anything else).
+    pub(crate) fn under_reversed_views<'a>(&'a self, mut marker: &'a str) -> &'a str {
+        for _ in 0..self.reversed_views.len() {
+            match self.reversed_views.get(self.synchronized_target(marker)) {
+                Some((base, _)) => marker = base,
+                None => break,
+            }
+        }
+        marker
+    }
+
     /// The elements a reversed view reads: its list's current ones, backwards.
     pub(crate) fn reversed_view_values(&self, marker: &str) -> Option<Vec<Value>> {
         let (base, _) = self.reversed_views.get(marker)?;
@@ -95,13 +189,17 @@ impl StdHost {
         marker: &str,
         args: &[Value],
     ) -> Option<Result<Value, NativeError>> {
-        if !is_list_owner(&r.owner) && r.owner != "java/util/SequencedCollection" {
-            return None;
-        }
-        if let Some((base, modifiable)) = self.reversed_views.get(marker).cloned()
+        // A view's mutator goes to its list under whichever list-like owner
+        // it is called (`Collection.add`, `Deque.push`): the view keeps no
+        // elements of its own.
+        if (is_list_like_owner(&r.owner) || r.owner == "java/util/SequencedCollection")
+            && let Some((base, modifiable)) = self.reversed_views.get(marker).cloned()
             && let Some(answer) = self.reversed_member(r, &base, modifiable, args)
         {
             return Some(answer);
+        }
+        if !is_list_owner(&r.owner) && r.owner != "java/util/SequencedCollection" {
+            return None;
         }
         let name = r.name.as_str();
         match (name, r.descriptor.as_str()) {
@@ -228,6 +326,20 @@ impl StdHost {
         Some(crate::jar_object::collection(view_marker))
     }
 
+    /// A mutator of a view over an immutable list (no other unmodifiable
+    /// list has a view here): each throws, but `removeFirst`/`removeLast` of
+    /// an empty one is `NoSuchElementException` (JDK 25).
+    fn refused_view_mutator(&self, name: &str, base: &str) -> Result<Value, NativeError> {
+        let values = host_collection_values(self, &crate::jar_object::stored_value(base))?;
+        Err(
+            if matches!(name, "removeFirst" | "removeLast") && values.is_empty() {
+                no_such_element()
+            } else {
+                unsupported()
+            },
+        )
+    }
+
     /// A member of a reversed view: a mutator maps onto its list, and
     /// `reversed()` is the list itself. Reads answer `None` and fall through
     /// to the list arms, which read the view backwards.
@@ -242,11 +354,11 @@ impl StdHost {
         if name == "reversed" && r.descriptor.starts_with("()L") {
             return Some(Ok(crate::jar_object::stored_value(base)));
         }
-        if !java_immutable::is_mutator(name) {
+        if !java_immutable::is_mutator(name) && !mod_count::may_modify(name) {
             return None;
         }
         if !modifiable {
-            return Some(Err(unsupported()));
+            return Some(self.refused_view_mutator(name, base));
         }
         let list = crate::jar_object::stored_value(base);
         let value = || args.first().cloned().unwrap_or(Value::Ref(None));

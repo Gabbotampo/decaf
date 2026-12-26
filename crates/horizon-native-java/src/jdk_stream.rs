@@ -86,7 +86,7 @@ fn require_non_null(values: &[Value]) -> Result<(), NativeError> {
 /// reverse-order singleton for `null`, natural order for it, the operand
 /// of a reversed comparator (`c.reversed().reversed() == c`), otherwise a
 /// new `ReverseComparator2` over `c`.
-fn reverse_of(c: &Value) -> Value {
+pub(crate) fn reverse_of(c: &Value) -> Value {
     if *c == Value::Ref(None) {
         return comparator("reverse-natural", &[]);
     }
@@ -543,9 +543,9 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         if key
             .as_deref()
             .is_some_and(|marker| self.host.is_detached_sub_list(marker))
-            || key
-                .as_deref()
-                .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
+            || key.as_deref().is_some_and(|marker| {
+                self.host.sub_list_link(marker).is_some() && !self.is_view_sub_list(marker)
+            })
         {
             if key
                 .as_deref()
@@ -603,10 +603,22 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         };
         // `Arrays.asList`'s view sorts its array in place: no structural
         // change (`array_views.rs`).
-        if matches!(
-            self.host_collection_class(&list).as_deref(),
-            Some(crate::array_views::CLASS | crate::array_views::WINDOW_CLASS)
-        ) {
+        // A reversed view sorts the same way; over a list that cannot be
+        // modified it goes on to `clear`, which throws.
+        // So does a view still here (`Collections.sort(view)`, which keeps
+        // no comparator to reverse); over a list that cannot be modified it
+        // goes on to `clear`, which throws.
+        let view_set = expect_ref(&list).is_some_and(|marker| {
+            let under = self.peel_reversed(marker);
+            self.is_view_sub_list(marker)
+                || (under != *marker && !self.host.collection_contents_fixed(&under))
+        });
+        if view_set
+            || matches!(
+                self.host_collection_class(&list).as_deref(),
+                Some(crate::array_views::CLASS | crate::array_views::WINDOW_CLASS)
+            )
+        {
             self.host.replace_mutable_collection(&list, sorted);
             return Ok(Some(Value::Void));
         }
@@ -651,7 +663,10 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
             Value::Ref(Some(marker)) => Some(marker.clone()),
             _ => None,
         };
-        let immutable = self
+        let under = key.as_deref().map(|marker| self.peel_reversed(marker));
+        let immutable = under.as_deref().is_some_and(|under| {
+            key.as_deref() != Some(under) && self.host.collection_contents_fixed(under)
+        }) || self
             .host_collection_class(list)
             .is_some_and(|class| class.starts_with("java/util/ImmutableCollections$"))
             || key
@@ -674,9 +689,13 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
             }
             return Ok(Some(Value::Void));
         }
-        if key
+        let view_sub_list = key
             .as_deref()
-            .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
+            .is_some_and(|marker| self.is_view_sub_list(marker));
+        if !view_sub_list
+            && key
+                .as_deref()
+                .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
         {
             if let Some(marker) = key.as_deref() {
                 self.mark_sub_list_unknown(marker);
@@ -697,9 +716,10 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
             self.host.unknown_operand_call(r)?;
             return Ok(None);
         };
-        if key
-            .as_deref()
-            .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
+        if !view_sub_list
+            && key
+                .as_deref()
+                .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
         {
             let set = MethodRef {
                 owner: "java/util/List".into(),
