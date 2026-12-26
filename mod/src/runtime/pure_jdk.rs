@@ -126,6 +126,82 @@ const THREAD_HANDLER_FIELD: (&str, &str, &str) = (
     "Ljava/lang/Thread$UncaughtExceptionHandler;",
 );
 
+/// The `java.base` packages with a public or protected constructor. Other modules (`java/awt/`,
+/// `java/sql/`, `java/util/logging/`) were not measured, so they are not here.
+const JAVA_BASE_PACKAGES: &[&str] = &[
+    "java/io",
+    "java/lang",
+    "java/lang/invoke",
+    "java/lang/ref",
+    "java/lang/reflect",
+    "java/math",
+    "java/net",
+    "java/net/spi",
+    "java/nio/channels",
+    "java/nio/channels/spi",
+    "java/nio/charset",
+    "java/nio/charset/spi",
+    "java/nio/file",
+    "java/nio/file/attribute",
+    "java/nio/file/spi",
+    "java/security",
+    "java/security/cert",
+    "java/security/spec",
+    "java/text",
+    "java/text/spi",
+    "java/time",
+    "java/time/format",
+    "java/time/zone",
+    "java/util",
+    "java/util/concurrent",
+    "java/util/concurrent/atomic",
+    "java/util/concurrent/locks",
+    "java/util/jar",
+    "java/util/spi",
+    "java/util/zip",
+];
+
+/// The `java.base` classes whose constructor calls a method a subclass can override
+/// (`Random` calls `setSeed`); `CollationKey` could not be measured.
+/// As the `super()` of a jar class they may run the jar's code.
+const CONSTRUCTORS_CALLING_BACK: &[&str] = &[
+    "java/lang/ClassLoader",
+    "java/security/SecureClassLoader",
+    "java/security/SecureRandom",
+    "java/text/CollationKey",
+    "java/text/DecimalFormat",
+    "java/text/RuleBasedCollator",
+    "java/util/GregorianCalendar",
+    "java/util/Random",
+    "java/util/SimpleTimeZone",
+];
+
+/// Whether a constructor of the JDK class `r` names, given only inert operands
+/// ([`Runtime::pure_jdk_operand`]), runs no program code and so changes nothing a
+/// program can reach (#720). Measured on JDK 25 by running every public and protected
+/// constructor of `java.base` under a subclass that records each overridable method it
+/// calls. `receiver` is the object under construction: when its class is a jar's, this
+/// is a `super(..)` call and [`CONSTRUCTORS_CALLING_BACK`] applies. Sockets reach the
+/// network and were not run.
+fn jdk_constructor_is_isolated(r: &MethodRef, receiver: &Value) -> bool {
+    let Some((package, class)) = r.owner.rsplit_once('/') else {
+        return false;
+    };
+    r.name == "<init>"
+        && JAVA_BASE_PACKAGES.contains(&package)
+        && !(package == "java/net" && class.contains("Socket"))
+        && (jar_object::object_class(receiver) == Some(r.owner.as_str())
+            || !CONSTRUCTORS_CALLING_BACK.contains(&r.owner.as_str()))
+}
+
+/// Whether a constructor no model answered is exact as a no-op, so it is not counted:
+/// a `java.base` constructor without parameters. None of them throws, and what the
+/// object then does is a call of its own. One with parameters may reject them or do
+/// I/O, and is counted.
+pub(crate) fn constructor_is_no_op(r: &MethodRef, receiver: &Value) -> bool {
+    r.descriptor == "()V" && jdk_constructor_is_isolated(r, receiver)
+}
+
 impl<H: Host> Runtime<'_, H> {
     /// An operand that carries no reference to anything mutable or callable:
     /// a primitive, a box, `null`, or a plain `String` that is not a live
@@ -172,6 +248,11 @@ impl<H: Host> Runtime<'_, H> {
         }
         if is_pure_value_class(&r.owner)
             && receiver.is_none_or(|value| self.pure_jdk_operand(value))
+            && args.iter().all(|value| self.pure_jdk_operand(value))
+        {
+            return Some(PureJdkCall::ReachesNothing);
+        }
+        if receiver.is_some_and(|object| jdk_constructor_is_isolated(r, object))
             && args.iter().all(|value| self.pure_jdk_operand(value))
         {
             return Some(PureJdkCall::ReachesNothing);

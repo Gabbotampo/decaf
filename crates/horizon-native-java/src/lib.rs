@@ -18015,18 +18015,11 @@ impl Host for StdHost {
                     }
                     return Ok(Value::Ref(Some(value_text(receiver))));
                 }
-                // A constructor the host does not model still leaves the
-                // object `new` made (its marker); what the object then does is
-                // a call of its own and is counted there. `super()` into
-                // `Object.<init>` and friends is the common case.
-                if r.name == "<init>" {
-                    if matches!(
-                        r.owner.as_str(),
-                        "java/util/concurrent/atomic/AtomicReference"
-                            | "java/util/concurrent/atomic/AtomicReferenceArray"
-                    ) {
-                        return self.unknown_host_call(r);
-                    }
+                // `new` has already made the object (its marker). A constructor no
+                // model answered runs code nobody here can see, so it is counted and
+                // taints what it can reach (#720). `super()` into `Object` and the
+                // other JDK constructors that do nothing a program can see are exact.
+                if r.name == "<init>" && pure_jdk::constructor_is_no_op(r, receiver) {
                     return Ok(Value::Void);
                 }
                 // Any other unmodelled instance call is an unknown host call,
