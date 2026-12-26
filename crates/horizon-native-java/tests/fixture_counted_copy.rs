@@ -70,6 +70,12 @@ fn an_unread_or_cleared_copy_answers_as_java() {
         "refOverridingSize",
         "refClearThenSize",
         "refKnownList",
+        "copyOfCopyCleared",
+        "storedByReference",
+        "comparedByIdentity",
+        "answersWithoutContents",
+        "addAllThroughView",
+        "searchPastValues",
     ] {
         assert_eq!(fixture.text(method), expected(method), "{method}");
     }
@@ -127,6 +133,10 @@ fn a_read_of_unknown_contents_refuses_naming_the_producing_call() {
         ("unboundRefSize", "synchronizedCollection"),
         ("unmodifiableViewSize", "synchronizedCollection"),
         ("copyOfCopy", "synchronizedCollection"),
+        ("addCopyTo", "synchronizedCollection"),
+        ("searchPastList", "synchronizedCollection"),
+        ("otherListCompared", "synchronizedCollection"),
+        ("containerText", "synchronizedCollection"),
         ("linkedCopyOfCopy", "synchronizedCollection"),
         ("vectorCopyOfCopy", "synchronizedCollection"),
         ("copyOnWriteCopyOfCopy", "synchronizedCollection"),
@@ -141,44 +151,37 @@ fn a_read_of_unknown_contents_refuses_naming_the_producing_call() {
     }
 }
 
+/// Storing, passing and identity comparisons read no contents: only the copy
+/// constructor and the call that produced its source are counted.
 #[test]
-fn a_copy_of_unknown_contents_is_counted() {
+fn handling_an_unknown_list_is_not_counted() {
     let fixture = fixture();
-    for (method, counted) in [
-        (
-            "copyOfCopyCleared",
-            "java/util/ArrayList#<init>(Ljava/util/Collection;)V",
-        ),
-        (
-            "searchPastList",
-            "java/util/List#indexOf(Ljava/lang/Object;)I",
-        ),
-        (
-            "addCopyTo",
-            "java/util/List#addAll(Ljava/util/Collection;)Z",
-        ),
-        (
-            "setOfCopy",
-            "java/util/HashSet#<init>(Ljava/util/Collection;)V",
-        ),
+    for method in [
+        "storedByReference",
+        "comparedByIdentity",
+        "identityAndPassing",
+        "equalsItself",
+        "searchArrayList",
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         run(&fixture, &mut host, method).unwrap_or_else(|error| panic!("{method}: {error}"));
         let calls = host.unknown_host_calls();
-        // A copy constructor is counted once when it takes the source; copying
-        // that copy is counted on top of that.
-        let times = calls
-            .iter()
-            .find(|(call, _)| call == counted)
-            .map_or(0, |(_, times)| *times);
-        let needed = if counted.starts_with("java/util/ArrayList#<init>") {
-            2
-        } else {
-            1
-        };
-        assert!(
-            times >= needed,
-            "{method}: {counted} not counted in {calls:?}"
-        );
+        let counted: usize = calls.iter().map(|(_, times)| *times).sum();
+        assert_eq!(counted, 2, "{method}: {calls:?}");
     }
+}
+
+/// A set built from the unknown list is counted, on top of the calls that
+/// produced it.
+#[test]
+fn a_set_of_unknown_contents_is_counted() {
+    let fixture = fixture();
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    run(&fixture, &mut host, "setOfCopy").unwrap_or_else(|error| panic!("setOfCopy: {error}"));
+    let calls = host.unknown_host_calls();
+    let counted = "java/util/HashSet#<init>(Ljava/util/Collection;)V";
+    assert!(
+        calls.iter().any(|(call, _)| call == counted),
+        "{counted} not counted in {calls:?}"
+    );
 }

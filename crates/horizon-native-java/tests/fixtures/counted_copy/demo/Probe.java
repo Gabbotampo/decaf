@@ -390,6 +390,36 @@ public class Probe {
     List<Object> c = new ArrayList<>(copy()); c.clear(); return "" + (c != null);
   }
 
+  record Holder(List<Object> list) {}
+
+  public static String storedByReference() {
+    List<Object> c = copy(); List<Object> asList = Arrays.asList(c); Map<String, Object> of = Map.of("k", c); Map.Entry<String, Object> entry = Map.entry("k", c); Holder holder = new Holder(c); return (asList.get(0) == c) + " " + (of.get("k") == c) + " " + (entry.getValue() == c) + " " + (holder.list() == c) + " " + (Optional.of(c).get() == c);
+  }
+
+  public static String comparedByIdentity() {
+    List<Object> c = copy(); return c.equals(null) + " " + c.equals("x") + " " + Objects.equals(c, c) + " " + Optional.of(c).equals(Optional.of(c)) + " " + new Holder(c).equals(new Holder(c)) + " " + Map.entry("k", c).equals(Map.entry("k", c));
+  }
+
+  public static String answersWithoutContents() {
+    List<Object> c = copy(); boolean added = c.add("z"); c.add(0, "y"); c.addFirst("f"); c.addLast("l"); return added + " " + c.addAll(List.of("p")) + " " + c.addAll(List.of()) + " " + Collections.addAll(c, "r") + " " + c.containsAll(List.of()) + " " + c.removeAll(List.of()) + " " + new CopyOnWriteArrayList<>(view("a")).add("x") + " " + new Vector<>(view("a")).addAll(List.of());
+  }
+
+  public static String addAllThroughView() {
+    List<Object> u = Collections.unmodifiableList(copy()); return thrown(() -> Collections.addAll(u, "r"));
+  }
+
+  public static String searchPastValues() {
+    List<Object> c = copy(); List<Object> o = new ArrayList<>(Arrays.asList("s", null, c)); Set<Object> values = new HashSet<>(List.of("x")); return o.contains(c) + " " + o.indexOf("t") + " " + Collections.singletonList(c).contains(c) + " " + values.contains("x");
+  }
+
+  public static String otherListCompared() {
+    List<Object> c = copy(); List<Object> o = new ArrayList<>(); o.add(c); return "" + o.contains(List.of("b", "a"));
+  }
+
+  public static String containerText() {
+    List<Object> o = new ArrayList<>(); o.add(copy()); return o.toString();
+  }
+
   static final String[] NAMES = {
     "listNotUsed",
     "identityNotUsed",
@@ -473,7 +503,14 @@ public class Probe {
     "linkedCopyOfCopy",
     "vectorCopyOfCopy",
     "copyOnWriteCopyOfCopy",
-    "copyOfCopyCleared"
+    "copyOfCopyCleared",
+    "storedByReference",
+    "comparedByIdentity",
+    "answersWithoutContents",
+    "addAllThroughView",
+    "searchPastValues",
+    "otherListCompared",
+    "containerText"
   };
 
   public static void main(String[] args) throws Exception {

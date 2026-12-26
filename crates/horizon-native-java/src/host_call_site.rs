@@ -140,7 +140,6 @@ impl StdHost {
             || self.unmodifiable_collections.get(key).is_some_and(Option::is_some)
             || self.reversed_views.contains_key(key)
             || self.uncertain_collections.contains(key)
-            || self.unknown_contents.contains_key(key)
         {
             return None;
         }
