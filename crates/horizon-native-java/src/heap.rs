@@ -777,6 +777,7 @@ impl StdHost {
         self.item_lores.retain(|key, _| keep(key));
         self.item_required_features.retain(|key, _| keep(key));
         self.mod_stamps.retain(|key, _| keep(key));
+        self.peak_sizes.retain(|key, _| keep(key));
         self.uncertain_collections.retain(|key| keep(key));
         self.deque_layouts.retain(|key, _| keep(key));
         self.empty_collections.retain(|key| keep(key));
@@ -3331,6 +3332,7 @@ mod tests {
             "enumerations",
             "iterator_guards",
             "mod_stamps",
+            "peak_sizes",
             "uncertain_collections",
             "sub_lists",
             "sub_list_class_names",

@@ -462,6 +462,81 @@ public final class Probe {
         return out.toString();
     }
 
+    /** Removals from a list that cannot change compare by {@code equals} before they throw. */
+    public static String fixedRemovals() {
+        StringBuilder out = new StringBuilder();
+        List<List<Object>> pairs = List.of(
+                List.of(new Pos(1, 2), new Pos(1, 2)),
+                List.of(new java.util.UUID(1, 2), new java.util.UUID(1, 2)),
+                List.of(1000, 1000),
+                List.of(5, 5L),
+                List.of(List.of("a"), List.of("a")));
+        for (List<Object> pair : pairs) {
+            List<Object> single = Collections.singletonList(pair.get(0));
+            Object other = pair.get(1);
+            for (List<Object> list : List.of(
+                    single, single.subList(0, 1), single.reversed(), single.reversed().subList(0, 1),
+                    single.reversed().subList(0, 1).reversed())) {
+                out.append(run(() -> out.append(list.remove(other))));
+                out.append(run(() -> out.append(list.remove("absent"))));
+                out.append(run(() -> out.append(list.removeAll(List.of(other)))));
+                out.append(run(() -> out.append(list.retainAll(List.of(other)))));
+            }
+            out.append(';');
+        }
+        List<String> none = Collections.<String>emptyList().subList(0, 0);
+        List<String> noneReversed = Collections.<String>emptyList().reversed().subList(0, 0);
+        out.append(run(() -> none.replaceAll(x -> x + "!")));
+        out.append(run(() -> noneReversed.replaceAll(x -> x + "!")));
+        out.append(run(() -> none.removeAll(null)));
+        return out.toString();
+    }
+
+    private static String removeIfChanging(List<String> target, Runnable change) {
+        StringBuilder out = new StringBuilder();
+        int[] calls = {0};
+        try {
+            out.append(target.removeIf(x -> {
+                out.append(x);
+                if (++calls[0] == 3) {
+                    change.run();
+                }
+                return x.equals("a");
+            }));
+        } catch (RuntimeException e) {
+            out.append(e.getClass().getSimpleName());
+        }
+        return out.toString();
+    }
+
+    /** A predicate that grows an ArrayList past its array, then shrinks it. */
+    public static String removeIfGrowsThenShrinks() {
+        StringBuilder out = new StringBuilder();
+        for (int view = 0; view < 3; view++) {
+            List<String> list = letters();
+            List<String> target = view == 0 ? list : view == 1 ? list.reversed() : list.subList(0, 4);
+            out.append(removeIfChanging(target, () -> {
+                list.add("g");
+                list.remove(0);
+                list.remove(0);
+            }));
+            out.append(list).append(';');
+        }
+        return out.toString();
+    }
+
+    /** A predicate that writes to its own subList of a subList. */
+    public static String removeIfNested() {
+        StringBuilder out = new StringBuilder();
+        for (int view = 0; view < 2; view++) {
+            List<String> list = new LinkedList<>(List.of("w", "y", "b", "a", "c", "a", "z", "x"));
+            List<String> nested = list.subList(1, 7).subList(1, 5);
+            out.append(removeIfChanging(view == 0 ? nested : nested.reversed(), () -> nested.remove(0)));
+            out.append(nested).append(list).append(';');
+        }
+        return out.toString();
+    }
+
     public static void main(String[] args) throws Exception {
         for (var m : Probe.class.getDeclaredMethods()) {
             if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && m.getParameterCount() == 0) {

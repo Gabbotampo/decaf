@@ -27,4 +27,8 @@ body over an `ArrayList`, a `LinkedList`, a `subList` of each and a
 - Index failures of a view, `removeIf` of a list its predicate shortens,
   `LinkedList.forEach` removing the last element, and writes that change
   nothing in a view of an unchangeable list.
+- `remove(Object)`, `removeAll` and `retainAll` of `Collections.singletonList`,
+  which compare by `equals` before they throw.
+- A `removeIf` predicate that makes an `ArrayList` outgrow its array, and one
+  that writes to its own `subList` of a `subList`.
 - `controls`: the list's own writes seen through the view.

@@ -1012,6 +1012,49 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// `remove(Object)`/`removeAll`/`retainAll` of `Collections.emptyList`,
+    /// `singletonList`, their `subList`s and the reversed views of those:
+    /// `AbstractCollection`'s, which throw only on an element to remove.
+    pub(crate) fn fixed_list_removal(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let [argument] = args else {
+            return Ok(None);
+        };
+        let removes = match (r.name.as_str(), r.descriptor.as_str()) {
+            ("remove", "(Ljava/lang/Object;)Z") => None,
+            ("removeAll", "(Ljava/util/Collection;)Z") => Some(true),
+            ("retainAll", "(Ljava/util/Collection;)Z") => Some(false),
+            _ => return Ok(None),
+        };
+        let Some(values) = expect_ref(receiver)
+            .map(|marker| self.peel_reversed(marker))
+            .and_then(|under| self.host.collections_elements(&under))
+        else {
+            return Ok(None);
+        };
+        let changes = match removes {
+            None => self.abstract_list_index_of(&values, argument)? >= 0,
+            Some(_) if *argument == Value::Ref(None) => return Err(null_pointer()),
+            Some(removes) => {
+                let Some(value) = values.first() else {
+                    return Ok(Some(Value::Int(0)));
+                };
+                match self.argument_contains(argument, value)? {
+                    Some(contained) => contained == removes,
+                    None => return self.host.unknown_operand_call(r).map(Some),
+                }
+            }
+        };
+        if changes {
+            return Err(crate::sequenced::unsupported());
+        }
+        Ok(Some(Value::Int(0)))
+    }
+
     /// `ArrayDeque`'s `contains`/`remove(Object)`/`removeFirstOccurrence`
     /// (head to tail) and `removeLastOccurrence` (tail to head): `o.equals(e)`,
     /// and `null` is never there. The host compared by marker. Also its bulk

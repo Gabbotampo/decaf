@@ -41,7 +41,7 @@ fn no_such_element() -> NativeError {
     }
 }
 
-fn unsupported() -> NativeError {
+pub(crate) fn unsupported() -> NativeError {
     NativeError::UncaughtException {
         class: "java/lang/UnsupportedOperationException".into(),
         message: None,
@@ -128,7 +128,7 @@ impl<H: Host> Runtime<'_, H> {
         if under.starts_with("java/util/AbstractList$RandomAccessSubList#")
             && let Some(values) = self.host.collections_elements(&under)
         {
-            return self.fixed_range_callback(r, receiver, args, &values);
+            return self.fixed_range_callback(r, receiver, args, &under, &values);
         }
         if under == *marker {
             return Ok(());
@@ -220,6 +220,7 @@ impl<H: Host> Runtime<'_, H> {
         r: &MethodRef,
         receiver: &mut Option<Value>,
         args: &mut [Value],
+        under: &str,
         values: &[Value],
     ) -> Result<(), NativeError> {
         let operand = args.get(usize::from(receiver.is_none())).cloned();
@@ -247,6 +248,11 @@ impl<H: Host> Runtime<'_, H> {
                     std::slice::from_ref(value),
                 )?;
                 true
+            }
+            // Nothing to replace: the range's own `replaceAll` answers.
+            ("replaceAll", None) => {
+                *receiver = Some(crate::jar_object::stored_value(under));
+                return Ok(());
             }
             ("sort", Some(_)) => true,
             ("fill" | "swap", _) => return Ok(()),
@@ -496,9 +502,9 @@ impl StdHost {
         (values.len() <= 1).then_some(values)
     }
 
-    /// A write to such a list that runs no jar code, or to a view or a
-    /// `subList` of one: nothing happens where there is nothing to change.
-    /// `None` for a call not modelled here.
+    /// A write to such a list, or to a view or a `subList` of one: nothing
+    /// happens where there is nothing to change. `None` for a call not
+    /// modelled here; those that compare elements are in `list_equality.rs`.
     pub(crate) fn fixed_write(
         &mut self,
         r: &MethodRef,
@@ -513,28 +519,7 @@ impl StdHost {
                 _ => None,
             };
         };
-        let holds = |host: &mut Self, list: &Value, value: &Value| {
-            let contains = MethodRef {
-                owner: "java/util/List".into(),
-                name: "contains".into(),
-                descriptor: "(Ljava/lang/Object;)Z".into(),
-            };
-            host.invoke_instance(&contains, list, std::slice::from_ref(value))
-                .map(|found| found == Value::Int(1))
-        };
         let changes = match (r.name.as_str(), r.descriptor.as_str()) {
-            ("remove", "(Ljava/lang/Object;)Z") => values.first() == Some(argument),
-            ("removeAll" | "retainAll", "(Ljava/util/Collection;)Z")
-                if *argument != Value::Ref(None) =>
-            {
-                match values.first() {
-                    Some(value) => match holds(self, argument, value) {
-                        Ok(found) => found == (r.name == "removeAll"),
-                        Err(error) => return Some(Err(error)),
-                    },
-                    None => false,
-                }
-            }
             ("addAll", "(Ljava/util/Collection;)Z") if *argument != Value::Ref(None) => {
                 match host_collection_values(self, argument) {
                     Ok(added) => !added.is_empty(),

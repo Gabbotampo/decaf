@@ -1385,6 +1385,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.reversed_view_source(marker)
     }
 
+    fn is_reversed_view(&self, marker: &str) -> bool {
+        self.inner.is_reversed_view(marker)
+    }
+
     fn collection_slice(&self, marker: &str) -> Option<&[Value]> {
         self.inner.collection_slice(marker)
     }
@@ -1483,6 +1487,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn store_mod_stamp(&mut self, marker: &str, stamp: mod_count::ModStamp) {
         self.inner.store_mod_stamp(marker, stamp)
+    }
+
+    fn peak_size(&self, marker: &str) -> usize {
+        self.inner.peak_size(marker)
     }
 
     fn has_uncertain_collections(&self) -> bool {

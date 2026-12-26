@@ -622,8 +622,6 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         };
         // `Arrays.asList`'s view sorts its array in place: no structural
         // change (`array_views.rs`).
-        // A reversed view sorts the same way; over a list that cannot be
-        // modified it goes on to `clear`, which throws.
         // So does a view still here (`Collections.sort(view)`, which keeps
         // no comparator to reverse); over a list that cannot be modified it
         // goes on to `clear`, which throws.

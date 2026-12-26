@@ -176,6 +176,15 @@ enum ModRule {
     Uncertain,
 }
 
+/// The lists that keep their elements in one array, which they leave only
+/// for a larger one.
+pub(crate) fn array_backed(class: &str) -> bool {
+    matches!(
+        class,
+        "java/util/ArrayList" | "java/util/Vector" | "java/util/Stack"
+    )
+}
+
 /// The collections whose `modCount` (or copy-on-write array generation, for
 /// `CopyOnWriteArrayList`) is kept. `ArrayDeque` has none, but its iterator
 /// reads the live array, so a change under it is noted the same way (and
@@ -986,11 +995,24 @@ impl<H: Host> Runtime<'_, H> {
             // If a callback invoked during this mutator structurally modified
             // the parent without updating this view's link, refuse to clobber
             // the parent and resync the link: count instead of guessing.
-            let parent_drifted = token.name != "removeIf"
-                && self
-                    .host
-                    .sub_list_link(&token.marker)
-                    .is_some_and(|link| self.host.mod_stamp(link.parent()) != link.expected);
+            // `removeIf` wrote its removals through as it made them; a list its
+            // predicate changed afterwards leaves this view stale.
+            let remove_if = token.name == "removeIf";
+            let mut parent_drifted = false;
+            let mut at = token.marker.clone();
+            for _ in 0..MAX_SUPERCLASS_WALK {
+                let Some(link) = self.host.sub_list_link(&at) else {
+                    break;
+                };
+                parent_drifted |= self.host.mod_stamp(link.parent()) != link.expected;
+                if !remove_if {
+                    break;
+                }
+                at = self.peel_reversed(&link.parent);
+            }
+            if parent_drifted && remove_if {
+                return Ok(());
+            }
             if parent_drifted {
                 self.mark_sub_list_unknown(&token.marker);
                 let counted = MethodRef {
@@ -1752,10 +1774,6 @@ impl SubListLink {
 
     pub(crate) fn size(&self) -> usize {
         self.size
-    }
-
-    pub(crate) fn expected(&self) -> &ModStamp {
-        &self.expected
     }
 
     pub(crate) fn set_size(&mut self, size: usize) {

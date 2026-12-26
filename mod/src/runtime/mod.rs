@@ -3329,6 +3329,10 @@ pub trait Host {
         None
     }
 
+    fn is_reversed_view(&self, _marker: &str) -> bool {
+        false
+    }
+
     fn is_unmodifiable_collection(&self, _marker: &str) -> bool {
         false
     }
@@ -3510,6 +3514,12 @@ pub trait Host {
     }
 
     fn store_mod_stamp(&mut self, _marker: &str, _stamp: mod_count::ModStamp) {}
+
+    /// The largest size an array-backed list had after any change: past it,
+    /// the list may have moved to another array.
+    fn peak_size(&self, _marker: &str) -> usize {
+        0
+    }
 
     /// Whether the host has marked any collection uncertain via a counted fallback.
     fn has_uncertain_collections(&self) -> bool {
@@ -4774,6 +4784,8 @@ pub struct StdHost {
     iterator_guards: BTreeMap<String, iteration_guard::IteratorGuard>,
     /// Each tracked collection's `modCount` (`mod_count.rs`).
     mod_stamps: BTreeMap<String, mod_count::ModStamp>,
+    /// Each array-backed list's largest size after a change.
+    peak_sizes: BTreeMap<String, usize>,
     /// Collections tainted by a counted host fallback (`#598`), checked on
     /// every subsequent host or runtime read.
     uncertain_collections: BTreeSet<String>,
@@ -5213,6 +5225,7 @@ impl StdHost {
             enumerations: BTreeMap::new(),
             iterator_guards: BTreeMap::new(),
             mod_stamps: BTreeMap::new(),
+            peak_sizes: BTreeMap::new(),
             uncertain_collections: BTreeSet::new(),
             saturated_generation: None,
             sub_lists: BTreeMap::new(),
@@ -5596,6 +5609,18 @@ impl StdHost {
     /// game's mod) takes it here instead of losing it.
     pub fn take_stdout(&mut self) -> String {
         std::mem::take(&mut self.console_out)
+    }
+
+    /// Records an array-backed list's size after a change (`peak_sizes`).
+    fn note_peak_size(&mut self, marker: &str) {
+        // A jar subclass's marker names that class: its size is kept too.
+        let class = crate::runtime::jar_object::collection_class(marker);
+        if (mod_count::array_backed(class) || !class.starts_with("java/"))
+            && let Some(size) = self.mutable_collections.get(marker).map(Vec::len)
+        {
+            let peak = self.peak_sizes.entry(marker.to_owned()).or_default();
+            *peak = size.max(*peak);
+        }
     }
 
     #[inline(never)]
@@ -10259,6 +10284,7 @@ impl Host for StdHost {
             let new_size = values.len();
             self.mutable_collections
                 .insert(marker.clone(), values.clone());
+            self.note_peak_size(&marker);
             if let Some(link) = link {
                 let mut parent_values = self
                     .mutable_collections
@@ -10280,6 +10306,10 @@ impl Host for StdHost {
 
     fn unmodifiable_view_source(&self, marker: &str) -> Option<String> {
         self.unmodifiable_collections.get(marker).cloned().flatten()
+    }
+
+    fn is_reversed_view(&self, marker: &str) -> bool {
+        self.reversed_views.contains_key(marker)
     }
 
     fn reversed_view_source(&self, marker: &str) -> Option<String> {
@@ -10481,7 +10511,12 @@ impl Host for StdHost {
         let marker = self
             .synchronized_target(self.under_reversed_views(marker))
             .to_owned();
+        self.note_peak_size(&marker);
         self.mod_stamps.insert(marker, stamp);
+    }
+
+    fn peak_size(&self, marker: &str) -> usize {
+        self.peak_sizes.get(marker).copied().unwrap_or_default()
     }
 
     fn has_uncertain_collections(&self) -> bool {
@@ -40433,6 +40468,9 @@ impl<H: Host> Runtime<'_, H> {
             return None;
         }
         Some((|| -> Result<Value, NativeError> {
+            if let Some(answer) = self.fixed_list_removal(r, receiver, args)? {
+                return Ok(answer);
+            }
             let values = self.collection_elements(receiver)?;
             let would_remove = match r.name.as_str() {
                 "removeIf" => {
@@ -40655,11 +40693,16 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = self.count_if_uncertain_identity_operand(r, op, receiver, args)? {
             return Ok(Some(value));
         }
-        if let Some(marker) = receiver.and_then(expect_ref)
+        if let Some(receiver) = receiver
+            && let Some(marker) = expect_ref(receiver)
             && is_collection_owner(&r.owner)
-            && let Some(result) = self.host.unmodifiable_member(r, marker, args)
         {
-            return result.map(Some);
+            if let Some(answer) = self.fixed_list_removal(r, receiver, args)? {
+                return Ok(Some(answer));
+            }
+            if let Some(result) = self.host.unmodifiable_member(r, marker, args) {
+                return result.map(Some);
+            }
         }
         Ok(None)
     }
