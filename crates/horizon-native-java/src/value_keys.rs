@@ -21,8 +21,12 @@
 //!
 //! The stored hash is the one the key had when it was put, kept in a
 //! [`HashTable`] used as an index only: the host's list, and so the order
-//! these collections iterate in, is left as it was. Strings, boxes, enum
-//! constants and objects that keep `Object`'s members never come here.
+//! these collections iterate in, is left as it was. A key that another path
+//! put into the list (a method reference, `Collections.addAll`) is hashed at
+//! the next lookup when its hash runs unseen and cannot change, and is found
+//! as the same object otherwise. Strings, boxes, enum constants and objects
+//! that keep `Object`'s members come here only for a collection that already
+//! has an index, to keep it in step.
 //!
 //! Counted instead of answered: two stored keys of one hash whose `equals`
 //! is jar code (which runs first depends on the bin), a key whose stored hash
@@ -61,6 +65,9 @@ struct Target {
 
 /// How deep a key's elements are looked through for jar code.
 const MAX_KEY_DEPTH: usize = 4;
+/// How many superclasses a key's fields are collected from.
+const MAX_CLASS_DEPTH: usize = 16;
+const ACC_FINAL: u16 = 0x10;
 
 const TRUE: Value = Value::Boxed(Boxed::Boolean(true));
 
@@ -155,18 +162,28 @@ impl<H: Host> Runtime<'_, H> {
             .is_ok_and(|elements| elements.iter().any(|element| self.value_key(element)))
     }
 
-    /// Whether comparing `value` runs no jar code, so the order of the
-    /// comparisons cannot be seen.
+    /// Whether `value`'s `equals` and `hashCode` can run at any time and in
+    /// any order without being seen: no jar code, or jar code that only reads
+    /// its fields and calls the JDK's value methods on them.
     fn silent_key(&self, value: &Value, depth: usize) -> bool {
         match self.equality_of(value) {
             Equality::Null | Equality::Platform | Equality::Identity => true,
-            Equality::Jar { .. } => self.pure_equality(value),
+            Equality::Jar { .. } => self.pure_equality(value) || self.silent_object(value, depth),
             Equality::Host => {
-                if self.pure_equality(value) || self.host_collection_kind(value).is_none() {
+                if self.pure_equality(value) {
                     return true;
                 }
+                let elements = if object_methods::is_map_entry(value) {
+                    self.host
+                        .map_entry_parts(value)
+                        .map(|(key, entry)| vec![key, entry])
+                } else if self.host_collection_kind(value).is_some() {
+                    self.collection_elements(value).ok()
+                } else {
+                    return true;
+                };
                 depth < MAX_KEY_DEPTH
-                    && self.collection_elements(value).is_ok_and(|elements| {
+                    && elements.is_some_and(|elements| {
                         elements
                             .iter()
                             .all(|element| self.silent_key(element, depth + 1))
@@ -179,36 +196,207 @@ impl<H: Host> Runtime<'_, H> {
         values.iter().all(|value| self.silent_key(value, 0))
     }
 
-    /// The hash of a key that reached the collection by a path that did not
-    /// ask for it, where asking now is unseen and cannot have changed.
-    fn settled_hash(&mut self, value: &Value) -> Result<Option<i32>, NativeError> {
-        let settled = match self.equality_of(value) {
-            Equality::Null | Equality::Platform => true,
-            Equality::Identity => false,
-            Equality::Jar { .. } => self.pure_equality(value),
+    /// The instance fields of the jar class `class` and its jar superclasses,
+    /// with their access flags. `None` when a superclass is not the jar's.
+    fn instance_fields(&self, class: &str) -> Option<Vec<(MethodRef, u16)>> {
+        let mut fields = Vec::new();
+        let mut current = class.to_owned();
+        for _ in 0..MAX_CLASS_DEPTH {
+            let file = self.class(&current)?;
+            for field in file.fields.iter().filter(|field| !field.is_static()) {
+                let field_ref = MethodRef {
+                    owner: current.clone(),
+                    name: field.name.to_string(),
+                    descriptor: field.descriptor.to_string(),
+                };
+                fields.push((field_ref, field.access));
+            }
+            if matches!(
+                file.super_name.as_str(),
+                "" | "java/lang/Object" | "java/lang/Record"
+            ) {
+                return Some(fields);
+            }
+            current = file.super_name.clone();
+        }
+        None
+    }
+
+    /// [`Self::silent_key`] for an object of a jar class.
+    fn silent_object(&self, value: &Value, depth: usize) -> bool {
+        if depth >= MAX_KEY_DEPTH {
+            return false;
+        }
+        let (Some(class), Equality::Jar { equals, hash_code }) = (
+            self.interpreted_object_class(value),
+            self.equality_of(value),
+        ) else {
+            return false;
+        };
+        let members = [
+            (equals, "equals", object_methods::EQUALS),
+            (hash_code, "hashCode", object_methods::HASH_CODE),
+        ];
+        members.iter().all(|(owner, name, descriptor)| {
+            owner
+                .as_ref()
+                .is_none_or(|owner| self.silent_method(&class, owner, name, descriptor, 0))
+        }) && self.instance_fields(&class).is_some_and(|fields| {
+            fields
+                .iter()
+                .all(|(field, _)| self.silent_key(&self.record_field(value, field), depth + 1))
+        })
+    }
+
+    /// Whether the method `name` of the jar class `owner`, run on an object
+    /// of class `class`, writes nothing and calls only methods that do the
+    /// same.
+    fn silent_method(
+        &self,
+        class: &str,
+        owner: &str,
+        name: &str,
+        descriptor: &str,
+        depth: usize,
+    ) -> bool {
+        let Some(file) = self.class(owner) else {
+            return false;
+        };
+        if object_methods::generated_record_site(file, name, descriptor).is_some() {
+            return true;
+        }
+        let Some(code) = file
+            .method(name, descriptor)
+            .and_then(|method| method.code.as_ref())
+        else {
+            return false;
+        };
+        let (mut casts, mut tests, mut stores, mut arrays) = (false, false, false, false);
+        let mut pc = 0;
+        while pc < code.len() {
+            let Some(length) = crate::reference_identity::instruction_length(code, pc) else {
+                return false;
+            };
+            let index = || Some(u16::from_be_bytes([*code.get(pc + 1)?, *code.get(pc + 2)?]));
+            match code[pc] {
+                // Constants, locals, the stack, arithmetic, branches,
+                // returns, `anewarray`, `arraylength`, `wide`.
+                0x00..=0x2d
+                | 0x36..=0x4e
+                | 0x57..=0xa7
+                | 0xaa..=0xb1
+                | 0xbd
+                | 0xbe
+                | 0xc4
+                | 0xc6..=0xc8 => {}
+                // `aastore`: only into the array a varargs call takes.
+                0x53 => stores = true,
+                0xb4 => {
+                    let Some(field) = index().and_then(|at| file.field_ref(at).ok()) else {
+                        return false;
+                    };
+                    arrays |= field.descriptor.starts_with('[');
+                }
+                0xc0 => casts = true,
+                0xc1 => tests = true,
+                0xb6..=0xb9 => {
+                    let Some(call) = index().and_then(|at| file.method_ref(at).ok()) else {
+                        return false;
+                    };
+                    tests |= call.name == "getClass";
+                    if quiet_jdk_call(&call.owner, &call.name) {
+                        pc += length;
+                        continue;
+                    }
+                    // The object's own getters and `super` calls.
+                    let from = if code[pc] == 0xb6 && self.class_is_instance(class, &call.owner) {
+                        class
+                    } else {
+                        call.owner.as_str()
+                    };
+                    let silent = depth < MAX_KEY_DEPTH
+                        && matches!(code[pc], 0xb6 | 0xb7)
+                        && matches!(
+                            self.member_owner(from, &call.name, &call.descriptor),
+                            Some((next, true))
+                                if self.silent_method(
+                                    class,
+                                    &next,
+                                    &call.name,
+                                    &call.descriptor,
+                                    depth + 1,
+                                )
+                        );
+                    if !silent {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+            pc += length;
+        }
+        // A cast no test guards can throw for another class's object, which
+        // shows the order of the comparisons.
+        (!casts || tests) && !(stores && arrays)
+    }
+
+    /// Whether `value`'s hash is the same whenever it is asked: silent, and
+    /// held in nothing that changes.
+    fn stable_state(&self, value: &Value, depth: usize) -> bool {
+        match self.equality_of(value) {
+            Equality::Null | Equality::Platform | Equality::Identity => true,
+            Equality::Jar { .. } => {
+                if self.pure_equality(value) {
+                    return true;
+                }
+                if depth >= MAX_KEY_DEPTH || !self.silent_key(value, depth) {
+                    return false;
+                }
+                self.interpreted_object_class(value)
+                    .and_then(|class| self.instance_fields(&class))
+                    .is_some_and(|fields| {
+                        fields.iter().all(|(field, access)| {
+                            access & ACC_FINAL != 0
+                                && self.stable_state(&self.record_field(value, field), depth + 1)
+                        })
+                    })
+            }
             Equality::Host => {
                 crate::host_jdk_value::is_uuid_object(value)
                     || crate::host_jdk_value::uuid_bits_of(value).is_some()
                     || self.pure_equality(value)
-                    || (self
-                        .host_collection_class(value)
-                        .is_some_and(|class| class.starts_with("java/util/ImmutableCollections$"))
-                        && self.silent_key(value, 0)
+                    || depth < MAX_KEY_DEPTH
+                        && self.host_collection_class(value).is_some_and(|class| {
+                            class.starts_with("java/util/ImmutableCollections$")
+                        })
                         && self.collection_elements(value).is_ok_and(|elements| {
-                            elements.iter().all(|element| {
-                                matches!(
-                                    self.equality_of(element),
-                                    Equality::Null | Equality::Platform
-                                )
-                            })
-                        }))
+                            elements
+                                .iter()
+                                .all(|element| self.stable_state(element, depth + 1))
+                        })
             }
-        };
-        if settled {
-            self.java_hash(value)
-        } else {
-            Ok(None)
         }
+    }
+
+    /// The hash of a key that reached the collection by a path that did not
+    /// ask for it, where asking now is unseen and cannot have changed.
+    fn settled_hash(&mut self, value: &Value) -> Result<Option<i32>, NativeError> {
+        if matches!(self.equality_of(value), Equality::Identity) || !self.stable_state(value, 0) {
+            return Ok(None);
+        }
+        self.java_hash(value)
+    }
+
+    /// Whether the jar class of `key` keeps `Object.hashCode` under its own
+    /// `equals`: another object's identity hash never matches.
+    fn own_identity_hash(&self, key: &Value) -> bool {
+        matches!(
+            self.equality_of(key),
+            Equality::Jar {
+                hash_code: None,
+                ..
+            }
+        )
     }
 
     /// [`Self::table_lookup`] in the index of a collection that is no
@@ -221,9 +409,32 @@ impl<H: Host> Runtime<'_, H> {
         hash: i32,
         reading: bool,
     ) -> Result<Lookup, NativeError> {
+        // The very object under this hash, where no comparison can be seen:
+        // found without asking the rest of its bin.
+        let marker = collection_item_marker(key);
+        if table.stored_hash(&marker) == Some(hash_table::spread(hash))
+            && !matches!(self.equality_of(key), Equality::Jar { .. })
+            && self.host_collection_kind(key).is_none()
+        {
+            return Ok(Lookup::Found(key.clone()));
+        }
         let candidates = table.candidates(hash);
         if candidates.len() > 1 && !(self.silent_key(key, 0) && self.all_silent(&candidates)) {
             return Ok(Lookup::Unknown);
+        }
+        // The very object, put by a path that asked for no hash: the JDK
+        // hashed it then, and only a change since would hide it.
+        if let Some(stored) = table.unplaced.get(&marker).cloned()
+            && identical(&stored, key)
+        {
+            if !candidates.is_empty() && !(self.silent_key(key, 0) && self.all_silent(&candidates))
+            {
+                return Ok(Lookup::Unknown);
+            }
+            if rule == KeyRule::Hashtable && !self.java_equals(&stored, key)? {
+                return Ok(Lookup::Unknown);
+            }
+            return Ok(Lookup::Found(stored));
         }
         let null = Value::Ref(None);
         for stored in candidates {
@@ -245,7 +456,9 @@ impl<H: Host> Runtime<'_, H> {
         }
         // Keys of unknown stored hash: unknown where one could be this key.
         for stored in table.unplaced.values().cloned().collect::<Vec<_>>() {
-            if matches!(self.equality_of(&stored), Equality::Identity) {
+            if matches!(self.equality_of(&stored), Equality::Identity)
+                || self.own_identity_hash(&stored)
+            {
                 continue;
             }
             if !(self.silent_key(key, 0) && self.silent_key(&stored, 0))
@@ -257,7 +470,7 @@ impl<H: Host> Runtime<'_, H> {
         // The same object under another stored hash (mutated after it was
         // put): the JDK misses it, an insertion would need a second node for
         // one marker.
-        if !reading && table.contains(&collection_item_marker(key)) {
+        if !reading && table.contains(&marker) {
             return Ok(Lookup::Unknown);
         }
         Ok(Lookup::Absent)
@@ -324,20 +537,26 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(old.unwrap_or_else(|| HashTable::new(None, 0.75)));
         }
-        let mut table = HashTable::new(None, 0.75);
-        table.linked = true;
-        table.foreign = Some(rule);
+        let mut table = key_table(Some(rule));
         // `CopyOnWriteArraySet` keeps no hashes.
         if rule != KeyRule::Array {
+            // A key that left the list and came back was hashed again.
+            let stayed = self.host.stayed_collection_keys(&target.marker);
             let entries = self.collection_elements(&target.list)?;
             for key in entries.iter().step_by(2) {
                 let marker = collection_item_marker(key);
-                let hash = match &old {
-                    Some(old) if old.contains(&marker) => old.stored_hash(&marker),
-                    _ => self.settled_hash(key)?,
+                let kept = old.as_ref().filter(|old| {
+                    old.contains(&marker)
+                        && stayed.as_ref().is_none_or(|keys| keys.contains(&marker))
+                });
+                let hash = match kept.and_then(|old| old.stored_hash(&marker)) {
+                    // Stored spread, which is its own inverse.
+                    Some(spread) => Some(hash_table::spread(spread)),
+                    None => self.settled_hash(key)?,
                 };
                 table.insert(key, hash)?;
             }
+            self.host.index_collection_keys(&target.marker, 2);
         }
         table.synced = generation;
         Ok(table)
@@ -382,10 +601,14 @@ impl<H: Host> Runtime<'_, H> {
             });
         }
         if same_marker && table.contains(&marker) {
-            return Ok((Lookup::Found(key.clone()), table.stored_hash(&marker)));
+            let hash = table.stored_hash(&marker).map(hash_table::spread);
+            return Ok((Lookup::Found(key.clone()), hash));
+        }
+        if self.identity_hashed(key)? {
+            return Ok((self.identity_node(target, key)?, None));
         }
         let hash = self.java_hash(key)?;
-        // A key of identity hash is found by `==` alone.
+        // A host value of no known hash is found as the same object.
         if hash.is_none()
             && rule != KeyRule::Hashtable
             && table.contains(&marker)
@@ -408,7 +631,9 @@ impl<H: Host> Runtime<'_, H> {
         table: &HashTable,
         key: &Value,
     ) -> Result<Option<Option<Value>>, NativeError> {
-        let found = if target.rule.is_none() {
+        let found = if self.list_answers(target, table, key)? {
+            self.identity_node(target, key)?
+        } else if target.rule.is_none() {
             self.get_node(table, key)?
         } else {
             self.value_find(target, table, key, true)?.0
@@ -467,7 +692,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(list) = self.host.collection_vec_mut(&target.marker) {
             list[at + 1] = value;
         }
-        self.keep_synced(&target.marker, table, true);
+        self.keys_synced(target, table);
     }
 
     fn push_entry(
@@ -489,7 +714,7 @@ impl<H: Host> Runtime<'_, H> {
             list.push(key.clone());
             list.extend(value);
         }
-        self.keep_synced(&target.marker, table, true);
+        self.keys_synced(target, table);
         Ok(())
     }
 
@@ -501,9 +726,26 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(list) = self.host.collection_vec_mut(&target.marker) {
             list.drain(at..at + step);
         }
-        table.remove(&collection_item_marker(stored));
-        table.positions = None;
+        let marker = collection_item_marker(stored);
+        table.remove(&marker);
+        if let Some(positions) = &mut table.positions {
+            positions.remove(&marker);
+            for index in positions.values_mut() {
+                if *index > at / step {
+                    *index -= 1;
+                }
+            }
+        }
+        self.keys_synced(target, table);
+    }
+
+    /// The list and the table changed together.
+    fn keys_synced(&mut self, target: &Target, table: &mut HashTable) {
         self.keep_synced(&target.marker, table, true);
+        if !matches!(target.rule, None | Some(KeyRule::Array)) {
+            self.host
+                .index_collection_keys(&target.marker, if target.kind.map { 2 } else { 1 });
+        }
     }
 
     /// `put`/`putIfAbsent`: the previous value. `None` when unknown.
@@ -515,12 +757,19 @@ impl<H: Host> Runtime<'_, H> {
         value: Value,
         only_if_absent: bool,
     ) -> Result<Option<Value>, NativeError> {
-        let Some(rule) = target.rule else {
-            return self.put_value(&target.list, table, key, value, only_if_absent);
+        let by_list = self.list_answers(target, table, key)?;
+        let rule = match target.rule {
+            Some(rule) => rule,
+            None if by_list => KeyRule::Concurrent,
+            None => return self.put_value(&target.list, table, key, value, only_if_absent),
         };
         // `Map.putIfAbsent`, which `WeakHashMap` inherits: `get`, then `put`.
         let twice = only_if_absent && rule == KeyRule::Weak && !self.silent_key(key, 0);
-        let (mut found, hash) = self.value_find(target, table, key, false)?;
+        let (mut found, hash) = if by_list {
+            (self.identity_node(target, key)?, self.java_hash(key)?)
+        } else {
+            self.value_find(target, table, key, false)?
+        };
         if twice {
             let absent = match &found {
                 Lookup::Found(stored) => {
@@ -609,12 +858,17 @@ impl<H: Host> Runtime<'_, H> {
         table: &mut HashTable,
         key: &Value,
     ) -> Result<Option<Option<Value>>, NativeError> {
-        if target.rule.is_none() {
+        let by_list = self.list_answers(target, table, key)?;
+        if target.rule.is_none() && !by_list {
             return self.remove_node(&target.list, target.kind, table, key, None);
         }
         // `WeakHashMap.keySet().remove` is `containsKey`, then `remove`.
         let twice = target.set && target.rule == Some(KeyRule::Weak) && !self.silent_key(key, 0);
-        let mut found = self.value_find(target, table, key, true)?.0;
+        let mut found = if by_list {
+            self.identity_node(target, key)?
+        } else {
+            self.value_find(target, table, key, true)?.0
+        };
         if twice && matches!(found, Lookup::Found(_)) {
             found = self.value_find(target, table, key, true)?.0;
         }
@@ -678,7 +932,8 @@ impl<H: Host> Runtime<'_, H> {
             | "putIfAbsent" | "replace" | "remove" | "add"
                 if args
                     .iter()
-                    .any(|value| *value == Value::Ref(None) || self.value_key(value)) => {}
+                    .any(|value| *value == Value::Ref(None) || self.value_key(value))
+                    || self.indexes_keys(receiver) => {}
             _ => return Ok(None),
         }
         if let Some(marker) = expect_ref(receiver).cloned()
@@ -698,7 +953,22 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Err(thrown);
         }
-        if !self.call_needs_values(&target, &r.name, args)? {
+        // `ConcurrentHashMap.containsKey` and `getOrDefault` call `get`, which
+        // a jar subclass may override.
+        if target.rule == Some(KeyRule::Concurrent)
+            && !target.set
+            && matches!(r.name.as_str(), "containsKey" | "getOrDefault")
+            && let Some(class) = self.interpreted_object_class(receiver)
+            && matches!(
+                self.member_owner(&class, "get", "(Ljava/lang/Object;)Ljava/lang/Object;"),
+                Some((_, true))
+            )
+        {
+            return self.count_and_continue(r);
+        }
+        if !self.indexed_call(&target, &r.name, args)
+            && !self.call_needs_values(&target, &r.name, args)?
+        {
             return Ok(None);
         }
         let mut table = self.open_keys(&target)?;
@@ -709,6 +979,111 @@ impl<H: Host> Runtime<'_, H> {
         };
         self.host.store_hash_table(&target.marker, table);
         answer
+    }
+
+    /// Whether `map` has an index of its keys, which every member that looks
+    /// one up or changes the list then keeps in step.
+    fn indexes_keys(&mut self, map: &Value) -> bool {
+        let Some(marker) = expect_ref(map) else {
+            return false;
+        };
+        let Some(table) = self.host.take_hash_table(marker) else {
+            return false;
+        };
+        let indexed = table.foreign.is_some_and(|rule| rule != KeyRule::Array);
+        self.host.store_hash_table(marker, table);
+        indexed
+    }
+
+    /// Whether the call changes or searches the keys of an indexed
+    /// collection: it goes through the index, whatever its key is.
+    fn indexed_call(&mut self, target: &Target, name: &str, args: &[Value]) -> bool {
+        let keyed = match name {
+            "get" | "containsKey" | "put" | "putIfAbsent" | "getOrDefault" | "replace" => {
+                !target.set
+            }
+            "add" | "contains" => target.set,
+            "remove" => true,
+            _ => false,
+        };
+        keyed && !args.is_empty() && target.rule.is_some() && self.indexes_keys(&target.list)
+    }
+
+    /// Whether the `HashMap` under a set cannot say where `key` is and its
+    /// list can: the key is hashed by identity, or the table holds such a key
+    /// and no other object in the list equals `key`, no comparison being
+    /// seen.
+    fn list_answers(
+        &mut self,
+        target: &Target,
+        table: &HashTable,
+        key: &Value,
+    ) -> Result<bool, NativeError> {
+        if target.rule.is_some() {
+            return Ok(false);
+        }
+        if self.identity_hashed(key)? {
+            return Ok(true);
+        }
+        if !table.lookups_unknown() || !self.stable_state(key, 0) {
+            return Ok(false);
+        }
+        let keys: Vec<Value> = self
+            .collection_elements(&target.list)?
+            .into_iter()
+            .step_by(2)
+            .collect();
+        if !self.all_silent(&keys) {
+            return Ok(false);
+        }
+        for stored in keys {
+            if !identical(&stored, key) && self.objects_equals(key, &stored)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether `key` is a jar object hashed by identity, of which the node
+    /// that holds an equal one is still known: one with its own `equals` and
+    /// `Object.hashCode` is only ever itself, and a record of identity parts
+    /// equals what its silent `equals` says, which then hashes alike.
+    fn identity_hashed(&mut self, key: &Value) -> Result<bool, NativeError> {
+        Ok(self.own_identity_hash(key)
+            || matches!(self.equality_of(key), Equality::Jar { .. })
+                && self.pure_equality(key)
+                && self.java_hash(key)?.is_none())
+    }
+
+    /// The node a key that is found by the list alone is in: an
+    /// [`Self::identity_hashed`] one, or one [`Self::list_answers`] for.
+    fn identity_node(&mut self, target: &Target, key: &Value) -> Result<Lookup, NativeError> {
+        let step = if target.kind.map { 2 } else { 1 };
+        let list = self
+            .host
+            .collection_slice(&target.marker)
+            .unwrap_or_default();
+        if let Some(stored) = list
+            .iter()
+            .step_by(step)
+            .find(|stored| identical(stored, key))
+        {
+            let stored = stored.clone();
+            // `Hashtable` asks `equals` of the very same object too.
+            if target.rule == Some(KeyRule::Hashtable) && !self.java_equals(&stored, key)? {
+                return Ok(Lookup::Unknown);
+            }
+            return Ok(Lookup::Found(stored));
+        }
+        if !self.own_identity_hash(key) {
+            let keys: Vec<Value> = list.iter().step_by(step).cloned().collect();
+            for stored in keys {
+                if self.objects_equals(key, &stored)? {
+                    return Ok(Lookup::Found(stored));
+                }
+            }
+        }
+        Ok(Lookup::Absent)
     }
 
     /// Whether any key (or value) the call compares needs more than a marker.
@@ -1410,7 +1785,7 @@ impl<H: Host> Runtime<'_, H> {
         key: &Value,
         absent_only: bool,
     ) -> Result<Option<Option<(Option<usize>, Option<i32>)>>, NativeError> {
-        if !self.value_key(key) {
+        if !self.value_key(key) && !self.indexes_keys(map) {
             return Ok(None);
         }
         let Some(target) = self.value_target(map).filter(|target| !target.set) else {
@@ -1437,31 +1812,95 @@ impl<H: Host> Runtime<'_, H> {
         answer
     }
 
-    /// `compute*`/`merge` added `key`, whose hash was `hash`, to `map`.
-    pub(crate) fn value_compute_inserted(
+    /// What `compute*`/`merge` leaves in `map`: the new `value` (`None`: the
+    /// entry goes) for the node `held`, or for `key` of hash `hash` where
+    /// there is none. The list is changed in place.
+    pub(crate) fn value_compute_store(
         &mut self,
         map: &Value,
+        held: Option<&Value>,
         key: &Value,
         hash: Option<i32>,
+        value: Option<Value>,
     ) -> Result<(), NativeError> {
         let Some(target) = self.value_target(map).filter(|target| !target.set) else {
             return Ok(());
         };
-        let mut table = self
-            .host
-            .take_hash_table(&target.marker)
-            .unwrap_or_else(|| {
-                let mut table = HashTable::new(None, 0.75);
-                table.linked = true;
-                table.foreign = target.rule;
-                table
-            });
-        let marker = collection_item_marker(key);
-        table.remove(&marker);
-        let result = table.insert(key, hash);
-        // The next call reconciles the rest with the list.
-        table.synced = None;
+        let mut table = self.open_keys(&target)?;
+        // The function may have taken the node out meanwhile.
+        let held = held.filter(|held| self.entry_position(&target, &mut table, held).is_some());
+        let result = match (held, value) {
+            (Some(stored), Some(value)) => {
+                self.set_entry_value(&target, &mut table, stored, value);
+                Ok(())
+            }
+            (Some(stored), None) => {
+                self.drop_entry(&target, &mut table, stored);
+                Ok(())
+            }
+            (None, Some(value)) => self.push_entry(&target, &mut table, key, hash, Some(value)),
+            (None, None) => Ok(()),
+        };
         self.host.store_hash_table(&target.marker, table);
         result
+    }
+}
+
+/// An empty index of the keys of a collection that compares them by `rule`.
+/// Its order is never read, so it keeps none.
+fn key_table(rule: Option<KeyRule>) -> HashTable {
+    let mut table = HashTable::new(None, 0.75);
+    table.foreign = rule;
+    table
+}
+
+/// The JDK methods a silent `equals` or `hashCode` may call.
+fn quiet_jdk_call(owner: &str, name: &str) -> bool {
+    match owner {
+        "java/lang/Object" => matches!(name, "getClass" | "hashCode" | "equals"),
+        "java/lang/String" => matches!(
+            name,
+            "hashCode"
+                | "equals"
+                | "equalsIgnoreCase"
+                | "compareTo"
+                | "length"
+                | "charAt"
+                | "isEmpty"
+        ),
+        "java/lang/Boolean"
+        | "java/lang/Byte"
+        | "java/lang/Character"
+        | "java/lang/Short"
+        | "java/lang/Integer"
+        | "java/lang/Long"
+        | "java/lang/Float"
+        | "java/lang/Double" => {
+            matches!(
+                name,
+                "hashCode"
+                    | "equals"
+                    | "valueOf"
+                    | "compare"
+                    | "booleanValue"
+                    | "byteValue"
+                    | "charValue"
+                    | "shortValue"
+                    | "intValue"
+                    | "longValue"
+                    | "floatValue"
+                    | "doubleValue"
+                    | "floatToIntBits"
+                    | "floatToRawIntBits"
+                    | "doubleToLongBits"
+                    | "doubleToRawLongBits"
+            )
+        }
+        "java/util/Objects" => {
+            matches!(name, "equals" | "hashCode" | "hash" | "isNull" | "nonNull")
+        }
+        "java/util/UUID" | "java/util/List" | "java/util/Set" | "java/util/Map"
+        | "java/lang/Enum" => matches!(name, "hashCode" | "equals" | "ordinal"),
+        _ => false,
     }
 }

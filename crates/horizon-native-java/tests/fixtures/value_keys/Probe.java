@@ -2,6 +2,7 @@ package demo;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.*;
 
 /** Keys found by value on the maps and sets that are no HashMap. */
 public final class Probe {
@@ -522,5 +523,260 @@ public final class Probe {
 
     public static String weakNullKey() {
         return nullKey();
+    }
+
+    record Big(int a, String b) {}
+
+    static Big big(int i) {
+        return new Big(i, "x" + i);
+    }
+
+    static final class Wide {
+        final int h;
+
+        Wide(int h) {
+            this.h = h;
+        }
+
+        @Override
+        public int hashCode() {
+            return h;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Wide w && w.h == h;
+        }
+    }
+
+    /** Hashes above 65535 and below zero survive the changes of other keys. */
+    static String wideHashes(Map<Object, Object> m) {
+        Big k = big(100);
+        m.put(k, 1);
+        m.put("s", 2);
+        String a = "" + m.get(k) + m.containsKey(k) + m.getOrDefault(k, 9);
+        Wide negative = new Wide(-77777777), high = new Wide(0x7fff1234);
+        m.put(negative, "n");
+        m.put(high, "p");
+        m.put("t", 3);
+        a += "," + m.get(negative) + m.get(new Wide(0x7fff1234)) + m.get(k);
+        m.computeIfAbsent(big(200), x -> 1);
+        m.computeIfAbsent(big(200), x -> 2);
+        m.merge(big(300), 1, (x, y) -> 9);
+        m.merge(big(300), 1, (x, y) -> 9);
+        a += "," + m.get(big(200)) + m.get(big(300)) + m.size();
+        a += "," + m.remove(k) + m.remove(negative) + m.size();
+        for (int i = 0; i < 100; i++) m.computeIfAbsent(big(i), x -> 1);
+        for (int i = 0; i < 100; i++) m.computeIfAbsent(big(i), x -> 2);
+        return a + "," + m.size();
+    }
+
+    public static String wideHashKeys() {
+        return wideHashes(new ConcurrentHashMap<>()) + " " + wideHashes(new Hashtable<>()) + " "
+                + wideHashes(new WeakHashMap<>()) + " " + wideHashes(new Properties());
+    }
+
+    static final class Moved {
+        int id;
+
+        Moved(int id) {
+            this.id = id;
+        }
+
+        @Override
+        public int hashCode() {
+            return id;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Moved m && m.id == id;
+        }
+    }
+
+    /** A key that left and came back through a method reference has its new hash. */
+    static String reinserted(Map<Object, Object> m) {
+        Moved k = new Moved(1);
+        m.put(k, "a");
+        m.clear();
+        k.id = 2;
+        BiConsumer<Object, Object> put = m::put;
+        put.accept(k, "b");
+        String a = "" + m.get(k) + m.containsKey(k) + m.remove(k) + m.size();
+        m.put(k, "c");
+        m.put("s", "s");
+        m.remove(k);
+        k.id = 3;
+        put.accept(k, "d");
+        return a + m.get(k) + m.size();
+    }
+
+    public static String reinsertedKeys() {
+        return reinserted(new ConcurrentHashMap<>()) + " " + reinserted(new Hashtable<>()) + " "
+                + reinserted(new WeakHashMap<>());
+    }
+
+    static final class Plain {
+        final int id;
+
+        Plain(int id) {
+            this.id = id;
+        }
+
+        @Override
+        public int hashCode() {
+            return id;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Plain p && p.id == id;
+        }
+    }
+
+    record Listed(List<Integer> l) {}
+
+    static String byReference(Map<Object, Object> m, Object k, Object other) {
+        BiConsumer<Object, Object> put = m::put;
+        put.accept(k, "a");
+        return "" + m.get(k) + m.containsKey(k) + m.get(other) + m.containsKey(other) + m.put(k, "b")
+                + m.get(k) + m.remove(k) + m.size();
+    }
+
+    public static String keysPutByReference() {
+        return byReference(new ConcurrentHashMap<>(), new Plain(1), new Plain(2)) + " "
+                + byReference(new Hashtable<>(), new Plain(1), new Plain(1)) + " "
+                + byReference(new WeakHashMap<>(), new Listed(List.of(1)), new Listed(List.of(2))) + " "
+                + byReference(new ConcurrentHashMap<>(), new Listed(List.of(1)), new Listed(List.of(1)));
+    }
+
+    enum Letter {
+        A,
+        B
+    }
+
+    record Lettered(Letter letter, int x) {}
+
+    static final class Alone {
+        final int id;
+
+        Alone(int id) {
+            this.id = id;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Alone a && a.id == id;
+        }
+    }
+
+    static String identityMap(Map<Object, Object> m, Object k, Object other) {
+        m.put(k, "a");
+        return "" + m.get(k) + m.containsKey(k) + m.get(other) + m.put(k, "b") + m.get(k) + m.remove(other)
+                + m.size();
+    }
+
+    static String identitySet(Set<Object> s, Object k, Object other) {
+        s.add(k);
+        String a = "" + s.contains(k) + s.add(k) + s.contains(other) + s.containsAll(List.of(other))
+                + s.add(other) + s.size();
+        return a + s.removeAll(List.of(k)) + s.size() + s.addAll(List.of(k, other)) + s.remove(k) + s.size();
+    }
+
+    public static String identityHashedKeys() {
+        Lettered a = new Lettered(Letter.A, 1), same = new Lettered(Letter.A, 1);
+        Alone one = new Alone(1), two = new Alone(1);
+        return identityMap(new Hashtable<>(), a, new Lettered(Letter.B, 1)) + " "
+                + identityMap(new Hashtable<>(), one, two) + " "
+                + identityMap(new ConcurrentHashMap<>(), a, same) + " "
+                + identityMap(new WeakHashMap<>(), one, two) + " "
+                + identitySet(Collections.newSetFromMap(new HashMap<>()), a, same) + " "
+                + identitySet(Collections.newSetFromMap(new LinkedHashMap<>()), one, two) + " "
+                + identitySet(Collections.newSetFromMap(new ConcurrentHashMap<>()), one, a) + " "
+                + identitySet(Collections.newSetFromMap(new HashMap<>()), one, List.of(1));
+    }
+
+    static String valuesWithEquals(Map<Object, Object> m) {
+        Plain v = new Plain(1);
+        m.put(1, new Plain(2));
+        m.put(2, v);
+        String a = "" + m.containsValue(v) + m.containsValue(new Plain(2)) + m.containsValue(new Plain(3));
+        m.put(3, new Plain(4));
+        Map<Object, Object> copy = new HashMap<>(m);
+        return a + m.equals(copy) + copy.equals(m) + m.containsValue(v);
+    }
+
+    public static String valuesWithTheirOwnEquals() {
+        return valuesWithEquals(new ConcurrentHashMap<>()) + " " + valuesWithEquals(new Hashtable<>()) + " "
+                + valuesWithEquals(new WeakHashMap<>());
+    }
+
+    /** One hash for every key: which {@code equals} runs first cannot be seen. */
+    static final class Crowded {
+        private final int id;
+
+        Crowded(int id) {
+            this.id = id;
+        }
+
+        @Override
+        public int hashCode() {
+            return 7;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (o == null || getClass() != o.getClass()) return false;
+            return id == ((Crowded) o).id;
+        }
+    }
+
+    static String crowded(Map<Object, Object> m) {
+        Crowded a = new Crowded(1), b = new Crowded(2), c = new Crowded(3);
+        m.put(a, "a");
+        m.put(b, "b");
+        m.put(c, "c");
+        String s = "" + m.get(a) + m.get(new Crowded(2)) + m.get(new Crowded(4)) + m.put(new Crowded(3), "C")
+                + m.remove(new Crowded(1)) + m.size() + m.containsValue("C");
+        return s + m.equals(new HashMap<>(m));
+    }
+
+    public static String crowdedBin() {
+        return crowded(new ConcurrentHashMap<>()) + " " + crowded(new Hashtable<>()) + " "
+                + crowded(new WeakHashMap<>());
+    }
+
+    static final class Logged extends ConcurrentHashMap<Object, Object> {
+        String calls = "";
+
+        @Override
+        public Object get(Object k) {
+            calls += "G;";
+            return super.get(k);
+        }
+    }
+
+    public static String subclassedGet() {
+        Logged m = new Logged();
+        m.put(big(1), 1);
+        String a = "" + m.getOrDefault(big(2), 0) + m.containsKey(big(1)) + m.containsKey(big(2));
+        return a + m.calls;
+    }
+
+    static String copied(Map<Object, Object> source) {
+        try {
+            return "" + new ConcurrentHashMap<>(source).size();
+        } catch (NullPointerException e) {
+            return "npe";
+        }
+    }
+
+    public static String copiedNulls() {
+        Map<Object, Object> nullValue = new HashMap<>();
+        nullValue.put(big(1), null);
+        Map<Object, Object> nullKey = new HashMap<>();
+        nullKey.put(null, 1);
+        return copied(nullValue) + copied(nullKey) + copied(new HashMap<>(Map.of("a", 1)));
     }
 }

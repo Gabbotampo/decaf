@@ -16,8 +16,9 @@ const PROBE: &str = include_str!("fixtures/value_keys/Probe.java");
 const EXPECTED: &str = include_str!("fixtures/value_keys/expected.txt");
 
 /// Methods whose answer is not known and must be counted: two same-hash keys
-/// with jar `equals`, and `BigInteger` keys.
-const COUNTED: [&str; 2] = ["sharedHash", "bigKeys"];
+/// with jar `equals`, `BigInteger` keys, and a jar map overriding the `get`
+/// that `containsKey` calls.
+const COUNTED: [&str; 3] = ["sharedHash", "bigKeys", "subclassedGet"];
 
 fn run(fixture: &Fixture, method: &str) -> (Result<Value, NativeError>, Vec<String>) {
     let mut host = fixture.jar.seed_host(StdHost::new());
@@ -59,4 +60,75 @@ fn keys_are_found_by_value_as_jdk_25_finds_them() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Inserting, computing and removing by value, with string keys in between,
+/// each in constant time.
+const CHURN: &str = r#"package demo;
+
+import java.util.*;
+import java.util.concurrent.*;
+
+public final class Churn {
+    record R(int a, String b) {}
+
+    static R r(int i) {
+        return new R(i, "x" + i);
+    }
+
+    static String churn(int n) {
+        Map<Object, Integer> m = new ConcurrentHashMap<>();
+        for (int i = 0; i < n; i++) m.computeIfAbsent(r(i), k -> 1);
+        for (int i = 0; i < n; i++) m.merge(r(i), 1, Integer::sum);
+        for (int i = 0; i < n; i++) {
+            m.put("s" + i, i);
+            m.get(r(i));
+        }
+        for (int i = 0; i < n; i += 2) {
+            m.remove(r(i));
+            m.get(r(i + 1));
+        }
+        return m.size() + " " + m.get(r(1)) + m.get(r(2)) + m.get("s3");
+    }
+
+    public static String small() {
+        return churn(500);
+    }
+
+    public static String large() {
+        return churn(4000);
+    }
+}
+"#;
+
+#[test]
+fn changing_a_map_of_record_keys_stays_linear() {
+    let fixture = Fixture::build("value-keys-churn", &[("demo/Churn.java", CHURN)]);
+    let time = |method: &str, expected: &str| {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let started = std::time::Instant::now();
+        let answer = fixture.jar.invoke_method_with_args(
+            "demo/Churn",
+            method,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        let took = started.elapsed();
+        assert!(
+            matches!(&answer, Ok(Value::Ref(Some(text))) if **text == *expected),
+            "{method}: {answer:?}"
+        );
+        assert!(host.unknown_host_calls().is_empty(), "{method}");
+        took
+    };
+    let small = time("small", "750 2null3");
+    let large = time("large", "6000 2null3");
+    // Eight times the keys: a linear map takes about eight times as long, one
+    // that walks itself at every change sixty-four.
+    assert!(
+        large < small * 28,
+        "500 keys {small:?}, 4000 keys {large:?}"
+    );
 }

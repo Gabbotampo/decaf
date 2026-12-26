@@ -698,7 +698,21 @@ impl<H: Host> Runtime<'_, H> {
         };
         let is_concurrent_hash_map = self.host_collection_class(receiver).as_deref()
             == Some("java/util/concurrent/ConcurrentHashMap");
-        if is_concurrent_hash_map && concurrent_map_rejects_null(r, args) {
+        // A key set of a `ConcurrentHashMap` hands its element to the map.
+        let null_member = matches!(r.name.as_str(), "add" | "contains" | "remove")
+            && matches!(args, [Value::Ref(None)])
+            && self.host.is_chm_set(receiver);
+        // Its copy constructor `putAll`s, which takes no `null`.
+        let null_copied = r.name == "<init>"
+            && r.owner == "java/util/concurrent/ConcurrentHashMap"
+            && r.descriptor == "(Ljava/util/Map;)V"
+            && matches!(args, [source]
+                if self.host_collection_kind(source) == Some(object_methods::CollectionKind::Map)
+                    && self.collection_elements(source)?.contains(&Value::Ref(None)));
+        if null_member
+            || null_copied
+            || is_concurrent_hash_map && concurrent_map_rejects_null(r, args)
+        {
             return Err(NativeError::UncaughtException {
                 class: "java/lang/NullPointerException".into(),
                 message: None,
