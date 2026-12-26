@@ -144,11 +144,7 @@ const ROWS: &[(&str, Expect)] = &[
         "jdkEventNull",
         Counted(&["java/util/EventObject#<init>(Ljava/lang/Object;)V"]),
     ),
-    ("jdkZipName", Exact(&[])),
-    (
-        "jdkZipLongName",
-        Counted(&["java/util/zip/ZipEntry#<init>(Ljava/lang/String;)V"]),
-    ),
+    ("jdkDate", Exact(&["java/util/Date#<init>(J)V"])),
 ];
 
 #[test]

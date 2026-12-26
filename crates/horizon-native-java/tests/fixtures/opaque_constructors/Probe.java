@@ -132,8 +132,5 @@ public class Probe {
     public static String jdkEventNull() {
         try { new Event(null); return "made"; } catch (IllegalArgumentException e) { return "IAE"; }
     }
-    public static String jdkZipName() { global = abc(); new java.util.zip.ZipEntry("a/b"); return "" + global.size(); }
-    public static String jdkZipLongName() {
-        try { new java.util.zip.ZipEntry("a".repeat(65536)); return "made"; } catch (IllegalArgumentException e) { return "IAE"; }
-    }
+    public static String jdkDate() { global = abc(); new java.util.Date(5L); return "" + global.size(); }
 }

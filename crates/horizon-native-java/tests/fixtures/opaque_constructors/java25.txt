@@ -33,5 +33,4 @@ jdkJoinerBuilder=3
 jdkJoinerNull=NPE
 jdkEvent=3
 jdkEventNull=IAE
-jdkZipName=3
-jdkZipLongName=IAE
+jdkDate=3

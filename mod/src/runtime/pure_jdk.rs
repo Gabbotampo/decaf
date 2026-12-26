@@ -226,22 +226,20 @@ enum Accepts {
     Anything,
     /// It rejects `null`.
     NotNull,
-    /// Plain `String`s up to [`MAX_PLAIN_TEXT`]: it rejects `null`, and calls `toString`
-    /// on any other `CharSequence`.
+    /// Plain `String`s: it rejects `null`, and calls `toString` on any other
+    /// `CharSequence`.
     PlainText,
 }
-
-/// Well under the length `ZipEntry` rejects, which is just below 64 KiB.
-const MAX_PLAIN_TEXT: usize = 1024;
 
 /// Other constructors that only store their operands and call no method a subclass can
 /// override. Measured like [`MEASURED_PACKAGES`], on JDK 25 with the libraries of the
 /// 26.3 server.
 ///
-/// Reading what the object stored is counted. Comparing two objects is not always, so
-/// every class here has the `equals` and `hashCode` of `Object`, except `Date`, whose
-/// comparisons are counted. `Integer(int)` and `Vec2` are absent for that reason: two
-/// equal ones would answer `false` without counting.
+/// Reading what the object stored is counted. Comparing and hashing two objects is not
+/// always, so every class here has the `equals` and `hashCode` of `Object`.
+/// `Integer(int)`, `Vec2`, `Date(long)` and `ZipEntry` are absent for that reason: two
+/// equal ones could answer `false`, or a hash set iterate in the wrong order, without
+/// counting.
 const STORING_CONSTRUCTORS: &[(&str, &str, Accepts)] = &[
     ("com/google/gson/TypeAdapter", "()V", Accepts::Anything),
     (
@@ -254,7 +252,6 @@ const STORING_CONSTRUCTORS: &[(&str, &str, Accepts)] = &[
         "()V",
         Accepts::Anything,
     ),
-    ("java/util/Date", "(J)V", Accepts::Anything),
     (
         "java/util/EventObject",
         "(Ljava/lang/Object;)V",
@@ -268,11 +265,6 @@ const STORING_CONSTRUCTORS: &[(&str, &str, Accepts)] = &[
     (
         "java/util/StringJoiner",
         "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)V",
-        Accepts::PlainText,
-    ),
-    (
-        "java/util/zip/ZipEntry",
-        "(Ljava/lang/String;)V",
         Accepts::PlainText,
     ),
     (
@@ -322,10 +314,7 @@ pub(crate) fn constructor_is_no_op(r: &MethodRef, receiver: &Value, args: &[Valu
         .is_some_and(|(_, _, accepts)| match accepts {
             Accepts::Anything => true,
             Accepts::NotNull => !args.iter().any(|value| matches!(value, Value::Ref(None))),
-            Accepts::PlainText => args.iter().all(|value| {
-                spells_plain_string(value)
-                    && expect_ref(value).is_some_and(|text| text.len() <= MAX_PLAIN_TEXT)
-            }),
+            Accepts::PlainText => args.iter().all(spells_plain_string),
         })
 }
 
