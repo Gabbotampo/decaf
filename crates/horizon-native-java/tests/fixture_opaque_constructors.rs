@@ -1,8 +1,8 @@
 //! A constructor no model answers is a counted call (#720): it taints what it can reach,
-//! as an opaque method does. `Object.<init>` and the other `java.base` constructors
-//! without parameters stay exact, and one given only plain values is counted but
-//! changes nothing else (`src/pure_jdk.rs`). `lib/Sink` is left out of the probe jar.
-//! `java25.txt` is captured on JDK 25, one JVM per row.
+//! as an opaque method does. `Object.<init>` and the other JDK constructors without
+//! parameters that `src/pure_jdk.rs` measured stay exact. One given only plain values or
+//! primitive arrays is counted but changes nothing else. `lib/Sink` is left out of the
+//! probe jar. `java25.txt` is captured on JDK 25, one JVM per row.
 
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
@@ -121,6 +121,11 @@ const ROWS: &[(&str, Expect)] = &[
         "jdkCallsOverride",
         Counted(&[SIZE, "java/util/Random#<init>()V"]),
     ),
+    (
+        "jdkPrimitiveArray",
+        Exact(&["javax/crypto/spec/SecretKeySpec#<init>([BLjava/lang/String;)V"]),
+    ),
+    ("jdkLogFormatter", Exact(&[])),
 ];
 
 #[test]

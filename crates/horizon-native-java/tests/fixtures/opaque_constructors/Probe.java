@@ -104,4 +104,14 @@ public class Probe {
         List<String> l = abc(); ProcessBuilder b = new ProcessBuilder(l); b.command().clear(); return "" + l.size();
     }
     public static String jdkCallsOverride() { Seeded.seen = abc(); new Seeded(); return "" + Seeded.seen.size(); }
+    public static String jdkPrimitiveArray() {
+        global = abc(); byte[] key = {1, 2};
+        new javax.crypto.spec.SecretKeySpec(key, "AES"); return "" + global.size() + key[0];
+    }
+    static class Lines extends java.util.logging.Formatter {
+        final List<String> lines;
+        Lines(List<String> lines) { this.lines = lines; }
+        @Override public String format(java.util.logging.LogRecord r) { return "" + lines.size(); }
+    }
+    public static String jdkLogFormatter() { List<String> l = abc(); return new Lines(l).format(null) + l.size(); }
 }

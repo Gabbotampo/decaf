@@ -25,3 +25,5 @@ jdkPlainValues=31
 jdkRejectsValue=rejected
 jdkKeepsList=0
 jdkCallsOverride=0
+jdkPrimitiveArray=31
+jdkLogFormatter=33
