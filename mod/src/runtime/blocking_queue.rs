@@ -1,0 +1,744 @@
+//! The bounded and concurrent queues of `java.util.concurrent` as JDK 25 runs
+//! them: `ArrayBlockingQueue`, `LinkedBlockingQueue`, `LinkedBlockingDeque`,
+//! `ConcurrentLinkedQueue` and `ConcurrentLinkedDeque`.
+//!
+//! The host keeps the elements as a list in queue order and the capacity
+//! beside it (`Host::queue_capacity`). `QUEUES` holds what differs between the
+//! classes. A call that would block is counted. Iterators, streams, `toArray`
+//! and `toString` are left to the rest of the dispatch.
+
+use super::*;
+
+const NPE: &str = "java/lang/NullPointerException";
+const IAE: &str = "java/lang/IllegalArgumentException";
+const NULL_COLLECTION: &str =
+    "Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null";
+pub(crate) const NULL_UNIT: &str =
+    "Cannot invoke \"java.util.concurrent.TimeUnit.toNanos(long)\" because \"unit\" is null";
+
+/// The methods, as `name/argument count`, that one method calls on `this`: a
+/// jar subclass that overrides one of them changes what the method does.
+pub(crate) type SelfCalls = &'static [(&'static str, &'static [&'static str])];
+
+struct Queue {
+    class: &'static str,
+    /// The message of the exception a full queue throws; `None` is unbounded.
+    full: Option<&'static str>,
+    /// `remove(null)` throws rather than answering `false`.
+    remove_null_throws: bool,
+    /// `addAll` reads its whole argument, looking for `null`, before it adds.
+    add_all_checks_first: bool,
+    /// `removeIf` drops each element at once, not all of them at the end.
+    remove_if_at_once: bool,
+    self_calls: SelfCalls,
+}
+
+const BOUNDED_CALLS: SelfCalls = &[
+    ("add/1", &["offer/1"]),
+    ("remove/0", &["poll/0"]),
+    ("element/0", &["peek/0"]),
+    ("addAll/1", &["add/1", "offer/1"]),
+    ("containsAll/1", &["contains/1"]),
+    ("isEmpty/0", &["size/0"]),
+    ("drainTo/1", &["drainTo/2"]),
+];
+
+const QUEUES: &[Queue] = &[
+    Queue {
+        class: "java/util/concurrent/ArrayBlockingQueue",
+        full: Some("Queue full"),
+        remove_null_throws: false,
+        add_all_checks_first: false,
+        remove_if_at_once: false,
+        self_calls: BOUNDED_CALLS,
+    },
+    Queue {
+        class: "java/util/concurrent/LinkedBlockingQueue",
+        full: Some("Queue full"),
+        remove_null_throws: false,
+        add_all_checks_first: false,
+        remove_if_at_once: false,
+        self_calls: BOUNDED_CALLS,
+    },
+    Queue {
+        class: "java/util/concurrent/LinkedBlockingDeque",
+        full: Some("Deque full"),
+        remove_null_throws: false,
+        add_all_checks_first: true,
+        remove_if_at_once: false,
+        self_calls: &[
+            ("add/1", &["addLast/1", "offerLast/1"]),
+            ("addFirst/1", &["offerFirst/1"]),
+            ("addLast/1", &["offerLast/1"]),
+            ("push/1", &["addFirst/1", "offerFirst/1"]),
+            ("offer/1", &["offerLast/1"]),
+            ("offer/3", &["offerLast/3"]),
+            ("put/1", &["putLast/1"]),
+            ("poll/0", &["pollFirst/0"]),
+            ("poll/2", &["pollFirst/2"]),
+            ("take/0", &["takeFirst/0"]),
+            ("remove/0", &["removeFirst/0", "pollFirst/0"]),
+            ("pop/0", &["removeFirst/0", "pollFirst/0"]),
+            ("removeFirst/0", &["pollFirst/0"]),
+            ("removeLast/0", &["pollLast/0"]),
+            ("peek/0", &["peekFirst/0"]),
+            ("element/0", &["getFirst/0", "peekFirst/0"]),
+            ("getFirst/0", &["peekFirst/0"]),
+            ("getLast/0", &["peekLast/0"]),
+            ("remove/1", &["removeFirstOccurrence/1"]),
+            ("containsAll/1", &["contains/1"]),
+            ("isEmpty/0", &["size/0"]),
+            ("drainTo/1", &["drainTo/2"]),
+        ],
+    },
+    Queue {
+        class: "java/util/concurrent/ConcurrentLinkedQueue",
+        full: None,
+        remove_null_throws: false,
+        add_all_checks_first: true,
+        remove_if_at_once: true,
+        self_calls: &[
+            ("add/1", &["offer/1"]),
+            ("remove/0", &["poll/0"]),
+            ("element/0", &["peek/0"]),
+            ("containsAll/1", &["contains/1"]),
+        ],
+    },
+    Queue {
+        class: "java/util/concurrent/ConcurrentLinkedDeque",
+        full: None,
+        remove_null_throws: true,
+        add_all_checks_first: true,
+        remove_if_at_once: true,
+        self_calls: &[
+            ("add/1", &["offerLast/1"]),
+            ("push/1", &["addFirst/1"]),
+            ("offer/1", &["offerLast/1"]),
+            ("poll/0", &["pollFirst/0"]),
+            ("remove/0", &["removeFirst/0", "pollFirst/0"]),
+            ("pop/0", &["removeFirst/0", "pollFirst/0"]),
+            ("removeFirst/0", &["pollFirst/0"]),
+            ("removeLast/0", &["pollLast/0"]),
+            ("peek/0", &["peekFirst/0"]),
+            ("element/0", &["getFirst/0", "peekFirst/0"]),
+            ("getFirst/0", &["peekFirst/0"]),
+            ("getLast/0", &["peekLast/0"]),
+            ("remove/1", &["removeFirstOccurrence/1"]),
+            ("containsAll/1", &["contains/1"]),
+            ("isEmpty/0", &["peekFirst/0"]),
+            ("clear/0", &["pollFirst/0"]),
+        ],
+    },
+];
+
+fn queue_named(class: &str) -> Option<&'static Queue> {
+    QUEUES.iter().find(|queue| queue.class == class)
+}
+
+/// What a call does when the queue is full (an insertion) or empty (a read).
+#[derive(Clone, Copy, PartialEq)]
+enum Stuck {
+    Throw,
+    /// Answers `false` or `null`.
+    GiveUp,
+    /// Waits, for the time the call gives if it gives one.
+    Wait,
+}
+
+/// The insertion of one element `name` is: whether at the front, and what a
+/// full queue does.
+fn insertion(name: &str, arguments: usize) -> Option<(bool, Stuck)> {
+    Some(match (name, arguments) {
+        ("add" | "addLast", 1) => (false, Stuck::Throw),
+        ("addFirst" | "push", 1) => (true, Stuck::Throw),
+        ("offer" | "offerLast", 1) => (false, Stuck::GiveUp),
+        ("offerFirst", 1) => (true, Stuck::GiveUp),
+        ("put" | "putLast", 1) | ("offer" | "offerLast", 3) => (false, Stuck::Wait),
+        ("putFirst", 1) | ("offerFirst", 3) => (true, Stuck::Wait),
+        _ => return None,
+    })
+}
+
+/// The read of one end `name` is: whether of the back, whether it removes the
+/// element, and what an empty queue does.
+fn end_read(name: &str, arguments: usize) -> Option<(bool, bool, Stuck)> {
+    Some(match (name, arguments) {
+        ("poll" | "pollFirst", 0) => (false, true, Stuck::GiveUp),
+        ("pollLast", 0) => (true, true, Stuck::GiveUp),
+        ("poll" | "pollFirst", 2) | ("take" | "takeFirst", 0) => (false, true, Stuck::Wait),
+        ("pollLast", 2) | ("takeLast", 0) => (true, true, Stuck::Wait),
+        ("remove" | "removeFirst" | "pop", 0) => (false, true, Stuck::Throw),
+        ("removeLast", 0) => (true, true, Stuck::Throw),
+        ("peek" | "peekFirst", 0) => (false, false, Stuck::GiveUp),
+        ("peekLast", 0) => (true, false, Stuck::GiveUp),
+        ("element" | "getFirst", 0) => (false, false, Stuck::Throw),
+        ("getLast", 0) => (true, false, Stuck::Throw),
+        _ => return None,
+    })
+}
+
+/// The descriptor of a method `SelfCalls` names as called.
+fn descriptor_of(call: &str) -> &'static str {
+    match call {
+        "addFirst/1" | "addLast/1" | "putLast/1" => "(Ljava/lang/Object;)V",
+        "offerLast/3" => "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z",
+        "pollFirst/2" => "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;",
+        "drainTo/2" => "(Ljava/util/Collection;I)I",
+        "size/0" => "()I",
+        _ if call.ends_with("/0") => "()Ljava/lang/Object;",
+        _ => "(Ljava/lang/Object;)Z",
+    }
+}
+
+fn thrown(class: &str, message: Option<&str>) -> NativeError {
+    NativeError::UncaughtException {
+        class: class.into(),
+        message: message.map(str::to_owned),
+        frame: None,
+    }
+}
+
+fn boolean(flag: bool) -> Option<Value> {
+    Some(Value::Int(i32::from(flag)))
+}
+
+impl<H: Host> Runtime<'_, H> {
+    /// Whether `value` is a queue this module or `priority_queue.rs` answers
+    /// for.
+    pub(crate) fn is_modelled_queue(&self, value: &Value) -> bool {
+        self.host_collection_class(value)
+            .is_some_and(|class| queue_named(&class).is_some())
+            || self.is_priority_queue(value)
+    }
+
+    /// A call on one of `QUEUES`. `Ok(None)` leaves it to the rest of the
+    /// dispatch.
+    pub(crate) fn invoke_blocking_queue(
+        &mut self,
+        r: &MethodRef,
+        opcode: u8,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let Some(receiver) = receiver.filter(|_| matches!(opcode, 0xb6 | 0xb7 | 0xb9)) else {
+            return Ok(None);
+        };
+        let Some(marker) = expect_ref(receiver).cloned() else {
+            return Ok(None);
+        };
+        if r.name == "<init>" {
+            return match queue_named(&r.owner) {
+                Some(queue) => self.construct_queue(r, queue, receiver, &marker, args),
+                None => Ok(None),
+            };
+        }
+        let Some(queue) = self
+            .host_collection_class(receiver)
+            .as_deref()
+            .and_then(queue_named)
+        else {
+            return Ok(None);
+        };
+        let call = format!("{}/{}", r.name, args.len());
+        if self.self_call_overridden(queue.self_calls, receiver, &call) {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        if let Some((front, full)) = insertion(&r.name, args.len()) {
+            return self.queue_insert(r, queue, &marker, args, front, full);
+        }
+        if let Some((back, remove, empty)) = end_read(&r.name, args.len()) {
+            return self.queue_read_end(r, &marker, args, back, remove, empty);
+        }
+        self.queue_member(r, queue, receiver, &marker, args)
+    }
+
+    /// Whether `call` runs a method a jar subclass overrides.
+    pub(crate) fn self_call_overridden(
+        &self,
+        self_calls: SelfCalls,
+        receiver: &Value,
+        call: &str,
+    ) -> bool {
+        let Some(class) = self.interpreted_object_class(receiver) else {
+            return false;
+        };
+        self_calls
+            .iter()
+            .filter(|(caller, _)| *caller == call)
+            .flat_map(|(_, called)| *called)
+            .any(|called| self.jar_overrides(&class, called))
+    }
+
+    fn jar_overrides(&self, class: &str, call: &str) -> bool {
+        let name = call.split('/').next().unwrap_or(call);
+        matches!(
+            self.member_owner(class, name, descriptor_of(call)),
+            Some((_, true))
+        )
+    }
+
+    fn construct_queue(
+        &mut self,
+        r: &MethodRef,
+        queue: &Queue,
+        receiver: &Value,
+        marker: &str,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let (capacity, source) = match (r.descriptor.as_str(), args) {
+            ("()V", []) => (i32::MAX, None),
+            ("(I)V", [Value::Int(capacity)]) | ("(IZ)V", [Value::Int(capacity), _]) => {
+                (*capacity, None)
+            }
+            ("(Ljava/util/Collection;)V", [source]) => (i32::MAX, Some(source)),
+            ("(IZLjava/util/Collection;)V", [Value::Int(capacity), _, source]) => {
+                (*capacity, Some(source))
+            }
+            _ => return Ok(None),
+        };
+        if capacity <= 0 {
+            return Err(thrown(IAE, None));
+        }
+        let mut elements = Vec::new();
+        if let Some(source) = source {
+            if *source == Value::Ref(None) {
+                return Err(thrown(NPE, Some(NULL_COLLECTION)));
+            }
+            let Some(incoming) = self.queue_source(source)? else {
+                return self.host.unknown_operand_call(r).map(Some);
+            };
+            for element in incoming {
+                if element == Value::Ref(None) {
+                    return Err(thrown(NPE, None));
+                }
+                if elements.len() >= capacity as usize {
+                    return Err(thrown(IAE, None));
+                }
+                elements.push(element);
+            }
+        }
+        let array = queue.class == "java/util/concurrent/ArrayBlockingQueue";
+        let empty = MethodRef {
+            owner: queue.class.into(),
+            name: "<init>".into(),
+            descriptor: if array { "(I)V" } else { "()V" }.into(),
+        };
+        let size = [Value::Int(capacity)];
+        self.host
+            .invoke_instance(&empty, receiver, if array { &size } else { &[] })?;
+        if queue.full.is_some() {
+            self.host.set_queue_capacity(marker, capacity);
+        }
+        if !elements.is_empty() {
+            self.host.replace_mutable_collection(receiver, elements);
+        }
+        Ok(Some(Value::Void))
+    }
+
+    /// The elements of a collection a queue copies, in the order it gives
+    /// them; `None` when that is not known.
+    fn queue_source(&mut self, source: &Value) -> Result<Option<Vec<Value>>, NativeError> {
+        let known = matches!(
+            self.host_collection_kind(source),
+            Some(object_methods::CollectionKind::List | object_methods::CollectionKind::Set)
+        ) || self.host.holds_collection(source);
+        let own_iteration = self.interpreted_object_class(source).is_some_and(|class| {
+            [
+                ("iterator", "()Ljava/util/Iterator;"),
+                ("toArray", "()[Ljava/lang/Object;"),
+                ("forEach", "(Ljava/util/function/Consumer;)V"),
+            ]
+            .iter()
+            .any(|(name, descriptor)| {
+                matches!(self.member_owner(&class, name, descriptor), Some((_, true)))
+            })
+        });
+        if !known
+            || own_iteration
+            || self.host_collection_kind(source) == Some(object_methods::CollectionKind::Map)
+            || self.collection_uncertain(source)
+            || self.identity_set_order_unknown(source)
+        {
+            return Ok(None);
+        }
+        self.collection_elements(source).map(Some)
+    }
+
+    /// The room left, `None` when the capacity is not known.
+    fn queue_room(&self, queue: &Queue, marker: &str) -> Option<usize> {
+        let len = self.host.collection_slice(marker)?.len();
+        if queue.full.is_none() {
+            return Some(usize::MAX);
+        }
+        let capacity = usize::try_from(self.host.queue_capacity(marker)?).ok()?;
+        Some(capacity.saturating_sub(len))
+    }
+
+    fn queue_insert(
+        &mut self,
+        r: &MethodRef,
+        queue: &Queue,
+        marker: &str,
+        args: &[Value],
+        front: bool,
+        full: Stuck,
+    ) -> Result<Option<Value>, NativeError> {
+        let element = &args[0];
+        if *element == Value::Ref(None) {
+            return Err(thrown(NPE, None));
+        }
+        if args.get(2) == Some(&Value::Ref(None)) {
+            return Err(thrown(NPE, Some(NULL_UNIT)));
+        }
+        let Some(room) = self.queue_room(queue, marker) else {
+            return self.host.unknown_operand_call(r).map(Some);
+        };
+        if room == 0 {
+            return match (full, args.get(1)) {
+                (Stuck::Throw, _) => Err(thrown("java/lang/IllegalStateException", queue.full)),
+                (Stuck::GiveUp, _) => Ok(boolean(false)),
+                (Stuck::Wait, Some(Value::Long(time))) if *time <= 0 => Ok(boolean(false)),
+                (Stuck::Wait, _) => self.host.unknown_operand_call(r).map(Some),
+            };
+        }
+        if let Some(list) = self.host.collection_vec_mut(marker) {
+            let at = if front { 0 } else { list.len() };
+            list.insert(at, element.clone());
+        }
+        Ok(if r.descriptor.ends_with('V') {
+            Some(Value::Void)
+        } else {
+            boolean(true)
+        })
+    }
+
+    fn queue_read_end(
+        &mut self,
+        r: &MethodRef,
+        marker: &str,
+        args: &[Value],
+        back: bool,
+        remove: bool,
+        empty: Stuck,
+    ) -> Result<Option<Value>, NativeError> {
+        if args.get(1) == Some(&Value::Ref(None)) {
+            return Err(thrown(NPE, Some(NULL_UNIT)));
+        }
+        let Some(list) = self.host.collection_slice(marker) else {
+            return self.host.unknown_operand_call(r).map(Some);
+        };
+        let end = if back { list.last() } else { list.first() };
+        let Some(element) = end.cloned() else {
+            return match (empty, args.first()) {
+                (Stuck::Throw, _) => Err(thrown("java/util/NoSuchElementException", None)),
+                (Stuck::GiveUp, _) => Ok(Some(Value::Ref(None))),
+                (Stuck::Wait, Some(Value::Long(time))) if *time <= 0 => Ok(Some(Value::Ref(None))),
+                (Stuck::Wait, _) => self.host.unknown_operand_call(r).map(Some),
+            };
+        };
+        if remove && let Some(list) = self.host.collection_vec_mut(marker) {
+            if back {
+                list.pop();
+            } else {
+                list.remove(0);
+            }
+        }
+        Ok(Some(element))
+    }
+
+    fn queue_member(
+        &mut self,
+        r: &MethodRef,
+        queue: &Queue,
+        receiver: &Value,
+        marker: &str,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        match (r.name.as_str(), args) {
+            ("size" | "isEmpty", []) => {
+                let Some(len) = self.host.collection_slice(marker).map(<[Value]>::len) else {
+                    return Ok(None);
+                };
+                Ok(if r.name == "size" {
+                    Some(Value::Int(len as i32))
+                } else {
+                    boolean(len == 0)
+                })
+            }
+            ("remainingCapacity", []) if queue.full.is_some() => {
+                match self.queue_room(queue, marker) {
+                    Some(room) => Ok(Some(Value::Int(room as i32))),
+                    None => self.host.unknown_operand_call(r).map(Some),
+                }
+            }
+            ("clear", []) => {
+                self.host.replace_mutable_collection(receiver, Vec::new());
+                Ok(Some(Value::Void))
+            }
+            ("contains", [element]) => {
+                let elements = self.collection_elements(receiver)?;
+                self.queue_index_of(element, &elements, false)
+                    .map(|found| boolean(found.is_some()))
+            }
+            ("containsAll", [source]) => {
+                if *source == Value::Ref(None) {
+                    return Err(thrown(NPE, Some(NULL_COLLECTION)));
+                }
+                let Some(wanted) = self.queue_source(source)? else {
+                    return self.host.unknown_operand_call(r).map(Some);
+                };
+                let elements = self.collection_elements(receiver)?;
+                for element in &wanted {
+                    if self.queue_index_of(element, &elements, false)?.is_none() {
+                        return Ok(boolean(false));
+                    }
+                }
+                Ok(boolean(true))
+            }
+            ("remove" | "removeFirstOccurrence" | "removeLastOccurrence", [element]) => {
+                if *element == Value::Ref(None) && queue.remove_null_throws {
+                    return Err(thrown(NPE, None));
+                }
+                let mut elements = self.collection_elements(receiver)?;
+                let last = r.name == "removeLastOccurrence";
+                let found = self.queue_index_of(element, &elements, last)?;
+                if self.collection_elements(receiver)? != elements {
+                    // An `equals` changed the queue.
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
+                if let Some(at) = found {
+                    elements.remove(at);
+                    self.host.replace_mutable_collection(receiver, elements);
+                }
+                Ok(boolean(found.is_some()))
+            }
+            ("addAll", [source]) => self.queue_add_all(r, queue, receiver, marker, source),
+            ("removeAll" | "retainAll", [source]) => {
+                if *source == Value::Ref(None) {
+                    return Err(thrown(NPE, None));
+                }
+                let elements = self.collection_elements(receiver)?;
+                let mut kept = Vec::with_capacity(elements.len());
+                for element in &elements {
+                    let Some(contained) = self.argument_contains(source, element)? else {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    };
+                    if contained == (r.name == "retainAll") {
+                        kept.push(element.clone());
+                    }
+                }
+                self.queue_keep(r, receiver, elements, kept)
+            }
+            ("removeIf", [predicate]) => {
+                if *predicate == Value::Ref(None) {
+                    return Err(thrown(NPE, None));
+                }
+                let elements = self.collection_elements(receiver)?;
+                if queue.remove_if_at_once {
+                    return self.queue_remove_if_at_once(r, receiver, predicate, elements);
+                }
+                let mut kept = Vec::with_capacity(elements.len());
+                for element in &elements {
+                    if self.apply_callback(predicate, std::slice::from_ref(element))?
+                        == Value::Int(0)
+                    {
+                        kept.push(element.clone());
+                    }
+                }
+                self.queue_keep(r, receiver, elements, kept)
+            }
+            ("drainTo", [target]) => self.queue_drain_to(r, receiver, target, i32::MAX),
+            ("drainTo", [target, Value::Int(most)]) => {
+                self.queue_drain_to(r, receiver, target, *most)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The first (or last) of `elements` the argument `equals`. `null` is in
+    /// no queue.
+    fn queue_index_of(
+        &mut self,
+        wanted: &Value,
+        elements: &[Value],
+        last: bool,
+    ) -> Result<Option<usize>, NativeError> {
+        if *wanted == Value::Ref(None) {
+            return Ok(None);
+        }
+        for step in 0..elements.len() {
+            let at = if last {
+                elements.len() - 1 - step
+            } else {
+                step
+            };
+            if self.java_equals(wanted, &elements[at])? {
+                return Ok(Some(at));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Store what a bulk removal keeps of `before`, unless a callback changed
+    /// the queue meanwhile.
+    fn queue_keep(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        before: Vec<Value>,
+        kept: Vec<Value>,
+    ) -> Result<Option<Value>, NativeError> {
+        if self.collection_elements(receiver)? != before {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        let changed = kept.len() != before.len();
+        if changed {
+            self.host.replace_mutable_collection(receiver, kept);
+        }
+        Ok(boolean(changed))
+    }
+
+    fn queue_remove_if_at_once(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        predicate: &Value,
+        elements: Vec<Value>,
+    ) -> Result<Option<Value>, NativeError> {
+        let marker = expect_ref(receiver).cloned().unwrap_or_default();
+        let mut at = 0;
+        let mut removed = 0;
+        for element in &elements {
+            let generation = self.host.collection_generation(&marker);
+            let test = self.apply_callback(predicate, std::slice::from_ref(element))?;
+            if self.host.collection_generation(&marker) != generation {
+                return self.host.unknown_operand_call(r).map(Some);
+            }
+            if test == Value::Int(0) {
+                at += 1;
+            } else if let Some(list) = self.host.collection_vec_mut(&marker) {
+                list.remove(at);
+                removed += 1;
+            }
+        }
+        Ok(boolean(removed > 0))
+    }
+
+    fn queue_add_all(
+        &mut self,
+        r: &MethodRef,
+        queue: &Queue,
+        receiver: &Value,
+        marker: &str,
+        source: &Value,
+    ) -> Result<Option<Value>, NativeError> {
+        if *source == Value::Ref(None) {
+            let message = queue.add_all_checks_first.then_some(NULL_COLLECTION);
+            return Err(thrown(NPE, message));
+        }
+        if source == receiver {
+            return Err(thrown(IAE, None));
+        }
+        let (Some(incoming), Some(room)) =
+            (self.queue_source(source)?, self.queue_room(queue, marker))
+        else {
+            return self.host.unknown_operand_call(r).map(Some);
+        };
+        let null = incoming
+            .iter()
+            .position(|element| *element == Value::Ref(None));
+        if null.is_some() && queue.add_all_checks_first {
+            return Err(thrown(NPE, None));
+        }
+        // The elements before a `null` or past the capacity stay.
+        let end = null.unwrap_or(incoming.len());
+        let added = end.min(room);
+        if added > 0
+            && let Some(list) = self.host.collection_vec_mut(marker)
+        {
+            list.extend_from_slice(&incoming[..added]);
+        }
+        if end > room {
+            return Err(thrown("java/lang/IllegalStateException", queue.full));
+        }
+        if null.is_some() {
+            return Err(thrown(NPE, None));
+        }
+        Ok(boolean(added > 0))
+    }
+
+    fn queue_drain_to(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        target: &Value,
+        most: i32,
+    ) -> Result<Option<Value>, NativeError> {
+        if *target == Value::Ref(None) {
+            return Err(thrown(NPE, None));
+        }
+        if target == receiver {
+            return Err(thrown(IAE, None));
+        }
+        let mut left = self.collection_elements(receiver)?;
+        let most = usize::try_from(most).unwrap_or(0).min(left.len());
+        if most == 0 {
+            return Ok(Some(Value::Int(0)));
+        }
+        let Some(room) = self.drain_room(target) else {
+            return self.host.unknown_operand_call(r).map(Some);
+        };
+        let moved = left.drain(..most.min(room)).collect();
+        self.host.replace_mutable_collection(receiver, left);
+        self.drain_into(target, moved, most)
+    }
+
+    /// How many elements `drainTo` can add to `target`: another of `QUEUES`
+    /// or a plain list. `None` for any other target, which is counted.
+    pub(crate) fn drain_room(&self, target: &Value) -> Option<usize> {
+        let class = self.host_collection_class(target)?;
+        let marker = expect_ref(target)?;
+        if self.collection_uncertain(target)
+            || self
+                .interpreted_object_class(target)
+                .is_some_and(|class| self.jar_overrides(&class, "add/1"))
+        {
+            return None;
+        }
+        if let Some(queue) = queue_named(&class) {
+            if self.self_call_overridden(queue.self_calls, target, "add/1") {
+                return None;
+            }
+            return self.queue_room(queue, marker);
+        }
+        let plain = matches!(
+            class.as_str(),
+            "java/util/ArrayList" | "java/util/LinkedList" | "java/util/ArrayDeque"
+        );
+        (plain && self.host.collection_slice(marker).is_some()).then_some(usize::MAX)
+    }
+
+    /// Add what `drainTo` took to `target`, and answer `wanted`, the number it
+    /// was to move. A `target` with room for fewer throws after the last one.
+    pub(crate) fn drain_into(
+        &mut self,
+        target: &Value,
+        moved: Vec<Value>,
+        wanted: usize,
+    ) -> Result<Option<Value>, NativeError> {
+        let marker = expect_ref(target).cloned().unwrap_or_default();
+        let short = moved.len() < wanted;
+        for _ in &moved {
+            self.bump_mod_count(&marker, false);
+        }
+        if let Some(list) = self.host.collection_vec_mut(&marker) {
+            list.extend(moved);
+        }
+        if short {
+            let class = self.host_collection_class(target).unwrap_or_default();
+            let full = queue_named(&class).and_then(|queue| queue.full);
+            return Err(thrown("java/lang/IllegalStateException", full));
+        }
+        Ok(Some(Value::Int(wanted as i32)))
+    }
+}

@@ -52,6 +52,7 @@ pub use block_use::{
     InteractionItemContext, InteractionResultValue, MenuCloseOutcome, MenuEffect, OpenMenuEffect,
     PlayerContainer, SwingSource,
 };
+mod blocking_queue;
 mod bootstrap_mixins;
 pub use bootstrap_mixins::{BootstrapUnit, run_bootstrap_injectors};
 mod boxed;
@@ -3423,6 +3424,14 @@ pub trait Host {
 
     fn set_collection_comparator(&mut self, _marker: &str, _comparator: Value) {}
 
+    /// The capacity a bounded queue was built with (`blocking_queue.rs`), by
+    /// marker; `None` when it is not known.
+    fn queue_capacity(&self, _marker: &str) -> Option<i32> {
+        None
+    }
+
+    fn set_queue_capacity(&mut self, _marker: &str, _capacity: i32) {}
+
     /// The red-black tree of a `TreeMap`/`TreeSet` (`tree_map.rs`), taken
     /// out until [`Self::store_red_black_tree`] puts it back.
     fn take_red_black_tree(&mut self, _marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -4710,6 +4719,8 @@ pub struct StdHost {
     hash_tables: BTreeMap<String, hash_table::HashTable>,
     /// The comparators priority queues were built with, by marker.
     collection_comparators: BTreeMap<String, Value>,
+    /// The capacities bounded queues were built with, by marker.
+    queue_capacities: BTreeMap<String, i32>,
     /// The red-black trees of tree maps and sets, by marker.
     red_black_trees: BTreeMap<String, tree_map::RedBlackTree>,
     /// The probe layouts of `Set.of`/`Map.of` collections, by marker.
@@ -5169,6 +5180,7 @@ impl StdHost {
             reversed_views: BTreeMap::new(),
             hash_tables: BTreeMap::new(),
             collection_comparators: BTreeMap::new(),
+            queue_capacities: BTreeMap::new(),
             red_black_trees: BTreeMap::new(),
             probe_tables: BTreeMap::new(),
             view_copies: BTreeMap::new(),
@@ -10343,6 +10355,14 @@ impl Host for StdHost {
     fn set_collection_comparator(&mut self, marker: &str, comparator: Value) {
         self.collection_comparators
             .insert(marker.to_owned(), comparator);
+    }
+
+    fn queue_capacity(&self, marker: &str) -> Option<i32> {
+        self.queue_capacities.get(marker).copied()
+    }
+
+    fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
+        self.queue_capacities.insert(marker.to_owned(), capacity);
     }
 
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -31593,6 +31613,16 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(serializer));
                 }
                 let object = self.new_object(&callback.target.owner);
+                // `ArrayBlockingQueue::new`, `PriorityQueue::new`.
+                if self
+                    .invoke_blocking_queue(&callback.target, 0xb7, Some(&object), &values)?
+                    .is_some()
+                    || self
+                        .invoke_priority_queue(&callback.target, 0xb7, Some(&object), &values)?
+                        .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `StringBuilder::new`: the interpreter's own builder, as `new`
                 // and `<init>` make it (`jdk_string_builder.rs`).
                 let builder =
@@ -31712,6 +31742,21 @@ impl<H: Host> Runtime<'_, H> {
             if host_iterator::marker(&receiver).is_some()
                 || stream_pipeline::stream_iterator::is_handle(&receiver)
             {
+                return self
+                    .call_virtual(
+                        jdk_call::Site::Interface,
+                        &callback.target.owner,
+                        &callback.target.name,
+                        &callback.target.descriptor,
+                        &receiver,
+                        &rest,
+                    )
+                    .map(Some);
+            }
+            // `queue::poll`, `list.forEach(queue::add)`: capacity, order and
+            // exceptions are the queue models' (`blocking_queue.rs`,
+            // `priority_queue.rs`), as for a direct call.
+            if self.is_modelled_queue(&receiver) {
                 return self
                     .call_virtual(
                         jdk_call::Site::Interface,
@@ -41806,6 +41851,14 @@ impl<H: Host> Runtime<'_, H> {
                     class,
                     method
                 )
+            )
+        {
+            dispatched = Some(value);
+        }
+        if dispatched.is_none()
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.invoke_blocking_queue(&r, op, receiver.as_ref(), &args)
             )
         {
             dispatched = Some(value);

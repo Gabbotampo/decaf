@@ -1409,6 +1409,14 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.set_collection_comparator(marker, comparator)
     }
 
+    fn queue_capacity(&self, marker: &str) -> Option<i32> {
+        self.inner.queue_capacity(marker)
+    }
+
+    fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
+        self.inner.set_queue_capacity(marker, capacity)
+    }
+
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
         self.inner.take_red_black_tree(marker)
     }
