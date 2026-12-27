@@ -326,24 +326,23 @@ fn window<H: Host>(rt: &Runtime<'_, H>, key: &str) -> Option<Window> {
 
 /// The bytes of a `byte[]` handle; `None` for anything else.
 fn bytes_of<H: Host>(rt: &Runtime<'_, H>, array: &Value) -> Option<Vec<u8>> {
-    match rt.array_data(array).ok()? {
-        ArrayData::Byte(bytes) => Some(bytes.iter().map(|byte| *byte as u8).collect()),
-        ArrayData::Ref(_) => None,
-    }
+    let bytes = rt.array_data(array).ok()?.bytes()?;
+    Some(bytes.iter().map(|byte| *byte as u8).collect())
 }
 
 /// The units of a `char[]` handle; `None` for anything else.
 fn units_of<H: Host>(rt: &Runtime<'_, H>, array: &Value) -> Option<Vec<u16>> {
-    match rt.array_data(array).ok()? {
-        ArrayData::Ref(values) => values
-            .iter()
-            .map(|value| match value {
-                Value::Int(unit) => u16::try_from(*unit).ok(),
-                _ => None,
-            })
-            .collect(),
-        ArrayData::Byte(_) => None,
+    let data = rt.array_data(array).ok()?;
+    if data.bytes().is_some() {
+        return None;
     }
+    data.values()
+        .iter()
+        .map(|value| match value {
+            Value::Int(unit) => u16::try_from(*unit).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every unit a `CharBuffer` is backed by, its position and limit.
