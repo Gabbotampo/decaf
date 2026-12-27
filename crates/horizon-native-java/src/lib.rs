@@ -31620,6 +31620,14 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(serializer));
                 }
                 let object = self.new_object(&callback.target.owner);
+                // `ConcurrentHashMap::new`, `HashMap::new`: the capacity or
+                // the map it is given (`hash_collections.rs`).
+                if self
+                    .invoke_hash_collection(&callback.target, 0xb7, Some(&object), &mut values)?
+                    .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `StringBuilder::new`: the interpreter's own builder, as `new`
                 // and `<init>` make it (`jdk_string_builder.rs`).
                 let builder =
@@ -38632,7 +38640,7 @@ impl<H: Host> Runtime<'_, H> {
             // modification (`stream_pipeline.rs`).
             self.mark_stream_origin(&stream, receiver);
             if r.name == "parallelStream" {
-                self.mark_parallel_stream(&stream);
+                self.mark_parallel_stream(r, &stream)?;
             }
             if self.collection_stream_sized(receiver) {
                 self.mark_sized(&stream);

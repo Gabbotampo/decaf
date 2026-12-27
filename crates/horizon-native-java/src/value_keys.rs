@@ -698,7 +698,12 @@ impl<H: Host> Runtime<'_, H> {
         &mut self,
         map: &Value,
     ) -> Result<Option<Vec<usize>>, NativeError> {
-        let Some(target) = self.value_target(map).filter(|target| {
+        // `Collections.unmodifiableMap(m).forEach` is `m.forEach`.
+        let map = self.unwrap_collection_view_marker(map).map_or_else(
+            || map.clone(),
+            |marker| crate::jar_object::stored_value(&marker),
+        );
+        let Some(target) = self.value_target(&map).filter(|target| {
             !target.set && matches!(target.rule, Some(KeyRule::Hashtable | KeyRule::Weak))
         }) else {
             return Ok(None);
@@ -831,6 +836,22 @@ impl<H: Host> Runtime<'_, H> {
             .unwrap_or(Value::Ref(None))
     }
 
+    /// Whether the list is as `table` left it. When a nested call changed it
+    /// meanwhile, positions are looked up in the list itself, and the next
+    /// call puts the two back in step.
+    fn in_step(&self, target: &Target, table: &mut HashTable) -> bool {
+        if matches!(target.rule, None | Some(KeyRule::Array)) {
+            return true;
+        }
+        let in_step = table.synced.is_some()
+            && table.synced == self.host.collection_generation(&target.marker);
+        if !in_step {
+            table.synced = None;
+            table.positions = None;
+        }
+        in_step
+    }
+
     fn set_entry_value(
         &mut self,
         target: &Target,
@@ -838,13 +859,16 @@ impl<H: Host> Runtime<'_, H> {
         stored: &Value,
         value: Value,
     ) {
+        let in_step = self.in_step(target, table);
         let Some(at) = self.entry_position(target, table, stored) else {
             return;
         };
         if let Some(list) = self.host.collection_vec_mut(&target.marker) {
             list[at + 1] = value;
         }
-        self.keys_synced(target, table);
+        if in_step {
+            self.keys_synced(target, table);
+        }
     }
 
     fn push_entry(
@@ -855,6 +879,7 @@ impl<H: Host> Runtime<'_, H> {
         hash: Option<i32>,
         value: Option<Value>,
     ) -> Result<(), NativeError> {
+        let in_step = self.in_step(target, table);
         let before = (table.ordered(), table.capacity());
         if target.rule != Some(KeyRule::Array) {
             let hash =
@@ -864,7 +889,7 @@ impl<H: Host> Runtime<'_, H> {
         let step = 1 + usize::from(value.is_some());
         let marker = collection_item_marker(key);
         let laid_out = target.rule.is_some_and(|rule| rule != KeyRule::Array);
-        let rank = (laid_out && table.ordered() && before == (true, table.capacity()))
+        let rank = (in_step && laid_out && table.ordered() && before == (true, table.capacity()))
             .then(|| table.rank_of(&marker))
             .flatten();
         if let Some(list) = self.host.collection_vec_mut(&target.marker) {
@@ -873,6 +898,9 @@ impl<H: Host> Runtime<'_, H> {
                 positions.insert(marker, at / step);
             }
             list.splice(at..at, std::iter::once(key.clone()).chain(value));
+        }
+        if !in_step {
+            return Ok(());
         }
         self.entries_moved(target, table, before)
     }
@@ -883,6 +911,7 @@ impl<H: Host> Runtime<'_, H> {
         table: &mut HashTable,
         stored: &Value,
     ) -> Result<(), NativeError> {
+        let in_step = self.in_step(target, table);
         let Some(at) = self.entry_position(target, table, stored) else {
             return Ok(());
         };
@@ -900,6 +929,9 @@ impl<H: Host> Runtime<'_, H> {
                     *index -= 1;
                 }
             }
+        }
+        if !in_step {
+            return Ok(());
         }
         self.entries_moved(target, table, before)
     }
@@ -1407,11 +1439,13 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 }
                 let entries = self.collection_elements(source)?;
+                // `m.putAll(m)`, also through a wrapper: its table is `table`.
+                if self.unwrap_collection_view_marker(source).as_ref() != Some(&target.marker) {
+                    table.tainted |= self.source_order_unknown(source)?;
+                }
                 let before = (table.ordered(), table.capacity());
                 table.presize(entries.len() / 2)?;
-                self.sort_entries(target, table)?;
                 self.entries_moved(target, table, before)?;
-                table.tainted |= self.source_order_unknown(source)?;
                 for pair in entries.chunks(2) {
                     let [key, value] = pair else { continue };
                     if rule != KeyRule::Weak

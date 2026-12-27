@@ -81,6 +81,9 @@ pub(crate) fn capacity_for(mappings: usize) -> i64 {
     (mappings as f64 / f64::from(0.75_f32)).ceil() as i64
 }
 
+/// The bins of a table too large to make.
+const BINS_OF_UNKNOWN_ORDER: usize = 1 << 16;
+
 /// Whose table it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
@@ -507,8 +510,23 @@ impl HashTable {
         self.version += 1;
         self.synced = None;
         let old = self.bins.len();
+        let doubled = if old == 0 {
+            self.threshold.max(1) as usize
+        } else {
+            old * 2
+        };
+        if doubled >= crate::runtime::MAX_ARRAY_ELEMENTS {
+            // More bins than this runtime makes: the keys are still found, in
+            // an order it does not know.
+            self.tainted = true;
+            if old == 0 {
+                self.move_to_heads(BINS_OF_UNKNOWN_ORDER)?;
+            }
+            self.threshold = i64::MAX;
+            return Ok(());
+        }
         if old == 0 {
-            self.move_to_heads(self.threshold.max(1) as usize)?;
+            self.move_to_heads(doubled)?;
         } else {
             match self.layout {
                 Layout::HashMap => {}
@@ -629,18 +647,17 @@ impl HashTable {
     /// `putMapEntries`' pre-sizing for `mappings` more entries, before they
     /// are put one by one.
     pub(crate) fn presize(&mut self, mappings: usize) -> Result<(), NativeError> {
-        if mappings == 0 {
-            return Ok(());
-        }
         match self.layout {
-            Layout::HashMap => {}
-            Layout::Hashtable => return Ok(()),
+            // It grows for the entries it already has, even with none to add.
             Layout::Concurrent => {
                 if self.bins.is_empty() {
                     return Ok(());
                 }
                 return self.grow_for(self.len() + mappings);
             }
+            Layout::Hashtable => return Ok(()),
+            _ if mappings == 0 => return Ok(()),
+            Layout::HashMap => {}
             Layout::Weak => {
                 if self.bins.is_empty() {
                     self.grow()?;

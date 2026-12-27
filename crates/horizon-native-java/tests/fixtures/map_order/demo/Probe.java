@@ -13,6 +13,9 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.IntFunction;
+import java.util.stream.Collectors;
 
 public final class Probe {
     private static final String[] WORDS = {
@@ -262,6 +265,81 @@ public final class Probe {
         m.put(Color.RED, 1);
         m.put(Color.BLUE, 2);
         return "" + (m.toString().length() == 15);
+    }
+
+    static class OwnWeak extends WeakHashMap<Integer, Integer> {}
+
+    /** Every value stays with its key when a map is given itself, and the table may grow. */
+    public static String putAllOfItself() {
+        StringBuilder out = new StringBuilder();
+        for (Map<Object, Object> m : List.<Map<Object, Object>>of(new ConcurrentHashMap<>(), new Hashtable<>(),
+                new WeakHashMap<>(), new Properties(), new HashMap<>())) {
+            for (int i = 0; i < 9; i++) m.put(i * 101, i);
+            m.putAll(m);
+            m.putAll(Collections.unmodifiableMap(m));
+            m.put(7, "last");
+            for (int i = 0; i < 9; i++) out.append(m.get(i * 101));
+            out.append(m).append(m.remove(303)).append(m).append('|');
+        }
+        return out.toString();
+    }
+
+    /** `ConcurrentHashMap.putAll` of an empty map may still grow the table. */
+    public static String putAllOfNothing() {
+        StringBuilder out = new StringBuilder();
+        for (int size = 4; size < 13; size++) {
+            for (Map<Object, Object> m : List.<Map<Object, Object>>of(new ConcurrentHashMap<>(), new Hashtable<>(),
+                    new WeakHashMap<>(), new Properties())) {
+                for (int i = 0; i < size; i++) m.put(i * 101, i);
+                m.putAll(Map.of());
+                out.append(m.keySet());
+            }
+        }
+        return out.toString();
+    }
+
+    public static String wrapped() {
+        StringBuilder out = new StringBuilder();
+        for (Map<Object, Object> m : List.<Map<Object, Object>>of(new ConcurrentHashMap<>(), new Hashtable<>(),
+                new WeakHashMap<>())) {
+            for (int i = 0; i < 9; i++) m.put(i * 101, i);
+            Map<Object, Object> shown = Collections.unmodifiableMap(m);
+            shown.forEach((k, v) -> out.append(k).append(v).append(' '));
+            out.append(shown.keySet().stream().map(String::valueOf).collect(Collectors.joining(","))).append(shown).append('|');
+        }
+        OwnWeak own = new OwnWeak();
+        for (int i = 0; i < 9; i++) own.put(i * 101, i);
+        return out.append(own.values().stream().map(String::valueOf).collect(Collectors.joining(","))).toString();
+    }
+
+    public static String constructorReferences() {
+        StringBuilder out = new StringBuilder();
+        for (IntFunction<Map<Integer, Integer>> make : List.<IntFunction<Map<Integer, Integer>>>of(ConcurrentHashMap::new,
+                Hashtable::new, WeakHashMap::new, HashMap::new)) {
+            Map<Integer, Integer> m = make.apply(64);
+            for (int k : new int[] {2, 17, 90}) m.put(k, k);
+            out.append(m);
+        }
+        Map<Integer, Map<Integer, Integer>> bySize = new HashMap<>();
+        Map<Integer, Integer> held = bySize.computeIfAbsent(64, ConcurrentHashMap::new);
+        held.put(17, 1);
+        held.put(2, 1);
+        Function<Map<Integer, Integer>, Map<Integer, Integer>> copy = Hashtable::new;
+        return out.append(held).append(copy.apply(held)).toString();
+    }
+
+    public static String countedParallel() {
+        Map<Integer, Integer> m = new ConcurrentHashMap<>();
+        for (int i = 0; i < 40; i++) m.put(i, i);
+        return "" + m.keySet().parallelStream().map(String::valueOf).collect(Collectors.joining()).length();
+    }
+
+    /** More bins than the runtime makes. */
+    public static String countedHuge() {
+        Map<Integer, Integer> m = new ConcurrentHashMap<>(100_000_000);
+        m.put(1, 1);
+        m.put(2, 2);
+        return m.get(1) + "" + m.get(2) + m.size() + m;
     }
 
     public static String countedForEach() {
