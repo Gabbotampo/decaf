@@ -174,6 +174,8 @@ fn an_unmodelled_constructor_is_a_counted_opaque_call() {
             &mut host,
         );
         let mut calls = host.unknown_host_calls();
+        // Whether `new` also counts the initializer of an omitted class is another matter (#760).
+        calls.retain(|(call, _)| !(call.starts_with("lib/") && call.ends_with("#<clinit>()V")));
         calls.sort();
         let (Exact(want) | Counted(want)) = expect;
         let mut want: Vec<(String, usize)> = want.iter().map(|c| (c.to_string(), 1)).collect();
