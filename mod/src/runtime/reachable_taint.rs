@@ -301,6 +301,7 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     host.note_deferred_register_escape(handle.key());
                 }
+                charset_coder::forget(self, handle);
                 if let Some(row) = handle.row() {
                     walk.extend(row.values());
                 } else if handle.kind() == HostKind::Callback {
@@ -433,5 +434,6 @@ impl<H: Host> Runtime<'_, H> {
         self.heap_flags |= heap::HEAP_FLAG_UNCERTAIN_COLLECTION;
         self.fields.insert(ALL_UNCERTAIN.into(), Value::Int(1));
         self.host.mark_all_host_collections_uncertain();
+        charset_coder::forget_all(self);
     }
 }
