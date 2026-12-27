@@ -3469,6 +3469,11 @@ pub trait Host {
         None
     }
 
+    /// The elements an iterator has yet to return.
+    fn iterator_rest(&self, _marker: &str) -> Option<&[Value]> {
+        None
+    }
+
     /// The map a `keySet()`/`values()`/`entrySet()` copy was taken from.
     fn view_copy_source(&self, _marker: &str) -> Option<String> {
         None
@@ -10587,6 +10592,11 @@ impl Host for StdHost {
 
     fn iterator_cursor(&self, marker: &str) -> Option<usize> {
         self.iterators.get(marker).map(|entry| entry.index)
+    }
+
+    fn iterator_rest(&self, marker: &str) -> Option<&[Value]> {
+        let entry = self.iterators.get(marker)?;
+        entry.values.get(entry.index..)
     }
 
     fn empty_iterator(&mut self) -> Value {
@@ -32929,6 +32939,9 @@ impl<H: Host> Runtime<'_, H> {
                 // A JDK interface the jar names (`implements List`): Java 25's
                 // table knows its superinterfaces (`Collection`, #242).
                 return true;
+            } else if let Some(row) = crate::jdk_interface_methods::interface(&current) {
+                // An interface of Java 25 outside that table (`Delayed`).
+                queue.extend(row.superinterfaces.iter().map(|name| (*name).to_owned()));
             }
         }
         false

@@ -77,6 +77,9 @@ pub struct IteratorGuard {
     /// fails fast: `structure` is the map's key sequence it last saw, and a
     /// step after the map changed is counted (`guard_fastutil_iterator`).
     pub(crate) fastutil: bool,
+    /// An iterator over a queue of `blocking_queue.rs`, which never fails
+    /// fast (`queue_iterator_step`).
+    queue: Option<QueueWalk>,
 }
 
 impl IteratorGuard {
@@ -97,6 +100,15 @@ pub struct DequeCursor {
     remaining: usize,
     last_ret: Option<usize>,
     descending: bool,
+}
+
+/// What is known of an iterator that sees later changes of its queue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum QueueWalk {
+    /// It returns what the host's snapshot holds.
+    Snapshot,
+    /// A change reached what it had yet to visit: every step is counted.
+    Lost,
 }
 
 /// How a fail-fast collection iterates.
@@ -263,6 +275,12 @@ impl<H: Host> Runtime<'_, H> {
         {
             return self.fastutil_iterator_step(r, receiver, &marker, guard, args);
         }
+        if matches!(r.name.as_str(), "hasNext" | "next")
+            && let Some(guard) = self.host.iterator_guard(&marker)
+            && let Some(walk) = guard.queue
+        {
+            return self.queue_iterator_step(r, &marker, guard, walk);
+        }
         match (r.name.as_str(), r.descriptor.as_str()) {
             ("iterator", "()Ljava/util/Iterator;") => {
                 // The entry set of the linked fastutil map the model answers, typed as a
@@ -273,6 +291,9 @@ impl<H: Host> Runtime<'_, H> {
                     && self.host.note_fastutil_entry_set_iterated(receiver, true)
                 {
                     return self.host.unknown_operand_call(r).map(|_| None);
+                }
+                if self.is_concurrent_queue(receiver) {
+                    return self.queue_iterator(r, receiver, marker, args).map(Some);
                 }
                 let Some((source, how)) = self.fail_fast_source(receiver) else {
                     return Ok(None);
@@ -311,6 +332,7 @@ impl<H: Host> Runtime<'_, H> {
                             deque,
                             deque_cursor,
                             fastutil: false,
+                            queue: None,
                         },
                     );
                 }
@@ -683,9 +705,75 @@ impl<H: Host> Runtime<'_, H> {
                 deque: false,
                 deque_cursor: None,
                 fastutil: true,
+                queue: None,
             },
         );
         Ok(())
+    }
+
+    fn queue_iterator(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        source: String,
+        args: &[Value],
+    ) -> Result<Value, NativeError> {
+        let expected = self.mod_stamp(&source);
+        let collection_generation = self.host.collection_generation(&source);
+        let iterator = self.host.invoke_instance(r, receiver, args)?;
+        if let Some(marker) = crate::host_iterator::marker(&iterator) {
+            self.host.store_iterator_guard(
+                marker,
+                IteratorGuard {
+                    root: source.clone(),
+                    source,
+                    cursor: None,
+                    expected,
+                    collection_generation,
+                    structure: Arc::new([]),
+                    deque: false,
+                    deque_cursor: None,
+                    fastutil: false,
+                    queue: Some(QueueWalk::Snapshot),
+                },
+            );
+        }
+        Ok(iterator)
+    }
+
+    /// `hasNext` and `next` of a [`Self::queue_iterator`]. The iterator holds
+    /// the element it returns next, so a change matters when `next()` looks for
+    /// the one after it. The host's snapshot has the answer while elements were
+    /// only removed, and none of those left to visit.
+    fn queue_iterator_step(
+        &mut self,
+        r: &MethodRef,
+        marker: &str,
+        guard: IteratorGuard,
+        walk: QueueWalk,
+    ) -> Result<Option<Value>, NativeError> {
+        if walk == QueueWalk::Lost {
+            return self.host.unknown_operand_call(r).map(|_| None);
+        }
+        let generation = self.host.collection_generation(&guard.source);
+        if r.name == "hasNext" || generation == guard.collection_generation {
+            return Ok(None);
+        }
+        let intact = self
+            .host
+            .iterator_rest(marker)
+            .and_then(|rest| rest.get(1..))
+            .is_none_or(|rest| self.walk_is_intact(&guard.source, guard.expected, rest));
+        let queue = if intact { walk } else { QueueWalk::Lost };
+        self.host.store_iterator_guard(
+            marker,
+            IteratorGuard {
+                collection_generation: generation,
+                queue: Some(queue),
+                ..guard
+            },
+        );
+        Ok(None)
     }
 
     /// `hasNext`, `next` and `remove` of an iterator guarded by
@@ -1089,6 +1177,7 @@ impl<H: Host> Runtime<'_, H> {
                         descending: true,
                     }),
                     fastutil: false,
+                    queue: None,
                 },
             );
         }

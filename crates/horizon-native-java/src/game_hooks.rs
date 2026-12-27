@@ -1453,6 +1453,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.iterator_cursor(marker)
     }
 
+    fn iterator_rest(&self, marker: &str) -> Option<&[Value]> {
+        self.inner.iterator_rest(marker)
+    }
+
     fn view_copy_source(&self, marker: &str) -> Option<String> {
         self.inner.view_copy_source(marker)
     }

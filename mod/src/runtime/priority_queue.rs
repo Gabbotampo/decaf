@@ -306,7 +306,14 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 let mut moved = Vec::with_capacity(most.min(room));
                 while moved.len() < most.min(room) {
-                    moved.push(self.heap_poll(heap)?);
+                    // Java hands the head over before it repairs the heap, and
+                    // a comparator may throw while it does.
+                    moved.push(heap.es[0].clone());
+                    if let Err(error) = self.heap_poll(heap) {
+                        let handed_over = moved.len();
+                        self.drain_into(target, moved, handed_over)?;
+                        return Err(error);
+                    }
                 }
                 self.drain_into(target, moved, most)
             }
@@ -451,7 +458,7 @@ impl<H: Host> Runtime<'_, H> {
                 let retain = name == "retainAll";
                 let mut doomed = Vec::with_capacity(heap.es.len());
                 for element in heap.es.clone() {
-                    let Some(contained) = self.argument_contains(source, &element)? else {
+                    let Some(contained) = self.bulk_argument_contains(source, &element)? else {
                         return self.host.unknown_operand_call(r).map(Some);
                     };
                     doomed.push(contained != retain);

@@ -28,8 +28,13 @@ struct Queue {
     remove_null_throws: bool,
     /// `addAll` reads its whole argument, looking for `null`, before it adds.
     add_all_checks_first: bool,
-    /// `removeIf` drops each element at once, not all of them at the end.
-    remove_if_at_once: bool,
+    /// How many elements `forEach`, `removeIf`, `removeAll` and `retainAll`
+    /// take from the queue at a time. The last three drop those that go at the
+    /// end of each batch.
+    batch: usize,
+    /// They read each element of a batch when they get to it, so a callback
+    /// that removes one is noticed. The others hold the whole batch.
+    reads_in_place: bool,
     self_calls: SelfCalls,
 }
 
@@ -49,7 +54,8 @@ const QUEUES: &[Queue] = &[
         full: Some("Queue full"),
         remove_null_throws: false,
         add_all_checks_first: false,
-        remove_if_at_once: false,
+        batch: usize::MAX,
+        reads_in_place: true,
         self_calls: BOUNDED_CALLS,
     },
     Queue {
@@ -57,7 +63,8 @@ const QUEUES: &[Queue] = &[
         full: Some("Queue full"),
         remove_null_throws: false,
         add_all_checks_first: false,
-        remove_if_at_once: false,
+        batch: 64,
+        reads_in_place: false,
         self_calls: BOUNDED_CALLS,
     },
     Queue {
@@ -65,7 +72,8 @@ const QUEUES: &[Queue] = &[
         full: Some("Deque full"),
         remove_null_throws: false,
         add_all_checks_first: true,
-        remove_if_at_once: false,
+        batch: 64,
+        reads_in_place: false,
         self_calls: &[
             ("add/1", &["addLast/1", "offerLast/1"]),
             ("addFirst/1", &["offerFirst/1"]),
@@ -96,7 +104,8 @@ const QUEUES: &[Queue] = &[
         full: None,
         remove_null_throws: false,
         add_all_checks_first: true,
-        remove_if_at_once: true,
+        batch: 1,
+        reads_in_place: false,
         self_calls: &[
             ("add/1", &["offer/1"]),
             ("remove/0", &["poll/0"]),
@@ -109,7 +118,8 @@ const QUEUES: &[Queue] = &[
         full: None,
         remove_null_throws: true,
         add_all_checks_first: true,
-        remove_if_at_once: true,
+        batch: 1,
+        reads_in_place: false,
         self_calls: &[
             ("add/1", &["offerLast/1"]),
             ("push/1", &["addFirst/1"]),
@@ -206,9 +216,13 @@ impl<H: Host> Runtime<'_, H> {
     /// Whether `value` is a queue this module or `priority_queue.rs` answers
     /// for.
     pub(crate) fn is_modelled_queue(&self, value: &Value) -> bool {
+        self.is_concurrent_queue(value) || self.is_priority_queue(value)
+    }
+
+    /// Whether `value` is one of `QUEUES`.
+    pub(crate) fn is_concurrent_queue(&self, value: &Value) -> bool {
         self.host_collection_class(value)
             .is_some_and(|class| queue_named(&class).is_some())
-            || self.is_priority_queue(value)
     }
 
     /// A call on one of `QUEUES`. `Ok(None)` leaves it to the rest of the
@@ -404,6 +418,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(list) = self.host.collection_vec_mut(marker) {
             let at = if front { 0 } else { list.len() };
             list.insert(at, element.clone());
+            self.note_insertion(marker);
         }
         Ok(if r.descriptor.ends_with('V') {
             Some(Value::Void)
@@ -517,35 +532,25 @@ impl<H: Host> Runtime<'_, H> {
                 if *source == Value::Ref(None) {
                     return Err(thrown(NPE, None));
                 }
-                let elements = self.collection_elements(receiver)?;
-                let mut kept = Vec::with_capacity(elements.len());
-                for element in &elements {
-                    let Some(contained) = self.argument_contains(source, element)? else {
-                        return self.host.unknown_operand_call(r).map(Some);
-                    };
-                    if contained == (r.name == "retainAll") {
-                        kept.push(element.clone());
-                    }
-                }
-                self.queue_keep(r, receiver, elements, kept)
+                let retain = r.name == "retainAll";
+                self.queue_remove_where(r, queue, receiver, marker, |this, element| {
+                    let contained = this.bulk_argument_contains(source, element)?;
+                    Ok(contained.map(|contained| contained != retain))
+                })
             }
             ("removeIf", [predicate]) => {
                 if *predicate == Value::Ref(None) {
                     return Err(thrown(NPE, None));
                 }
-                let elements = self.collection_elements(receiver)?;
-                if queue.remove_if_at_once {
-                    return self.queue_remove_if_at_once(r, receiver, predicate, elements);
-                }
-                let mut kept = Vec::with_capacity(elements.len());
-                for element in &elements {
-                    if self.apply_callback(predicate, std::slice::from_ref(element))?
-                        == Value::Int(0)
-                    {
-                        kept.push(element.clone());
-                    }
-                }
-                self.queue_keep(r, receiver, elements, kept)
+                self.queue_remove_where(r, queue, receiver, marker, |this, element| {
+                    let test = this.apply_callback(predicate, std::slice::from_ref(element))?;
+                    Ok(Some(test != Value::Int(0)))
+                })
+            }
+            ("forEach", [action])
+                if *action != Value::Ref(None) && !self.collection_uncertain(receiver) =>
+            {
+                self.queue_for_each(r, queue, receiver, marker, action)
             }
             ("drainTo", [target]) => self.queue_drain_to(r, receiver, target, i32::MAX),
             ("drainTo", [target, Value::Int(most)]) => {
@@ -579,49 +584,138 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
-    /// Store what a bulk removal keeps of `before`, unless a callback changed
-    /// the queue meanwhile.
-    fn queue_keep(
+    /// Drop the elements `doomed` picks, a batch at a time: an exception
+    /// leaves the earlier batches removed. `None` from `doomed`, or a callback
+    /// that changes the queue, is counted.
+    fn queue_remove_where(
         &mut self,
         r: &MethodRef,
+        queue: &Queue,
         receiver: &Value,
-        before: Vec<Value>,
-        kept: Vec<Value>,
+        marker: &str,
+        mut doomed: impl FnMut(&mut Self, &Value) -> Result<Option<bool>, NativeError>,
     ) -> Result<Option<Value>, NativeError> {
-        if self.collection_elements(receiver)? != before {
-            return self.host.unknown_operand_call(r).map(Some);
-        }
-        let changed = kept.len() != before.len();
-        if changed {
-            self.host.replace_mutable_collection(receiver, kept);
-        }
-        Ok(boolean(changed))
-    }
-
-    fn queue_remove_if_at_once(
-        &mut self,
-        r: &MethodRef,
-        receiver: &Value,
-        predicate: &Value,
-        elements: Vec<Value>,
-    ) -> Result<Option<Value>, NativeError> {
-        let marker = expect_ref(receiver).cloned().unwrap_or_default();
+        let elements = self.collection_elements(receiver)?;
         let mut at = 0;
-        let mut removed = 0;
-        for element in &elements {
-            let generation = self.host.collection_generation(&marker);
-            let test = self.apply_callback(predicate, std::slice::from_ref(element))?;
-            if self.host.collection_generation(&marker) != generation {
+        for batch in elements.chunks(queue.batch) {
+            let generation = self.host.collection_generation(marker);
+            let mut kept = Vec::with_capacity(batch.len());
+            for element in batch {
+                match doomed(self, element)? {
+                    Some(true) => {}
+                    Some(false) => kept.push(element.clone()),
+                    None => return self.host.unknown_operand_call(r).map(Some),
+                }
+            }
+            if self.host.collection_generation(marker) != generation {
+                if queue.reads_in_place
+                    && kept.len() == batch.len()
+                    && self.only_appended(marker, &elements)
+                {
+                    return Ok(boolean(false));
+                }
                 return self.host.unknown_operand_call(r).map(Some);
             }
-            if test == Value::Int(0) {
-                at += 1;
-            } else if let Some(list) = self.host.collection_vec_mut(&marker) {
-                list.remove(at);
-                removed += 1;
+            let end = at + batch.len();
+            let next = at + kept.len();
+            if next != end
+                && let Some(list) = self.host.collection_vec_mut(marker)
+            {
+                list.splice(at..end, kept);
+            }
+            at = next;
+        }
+        Ok(boolean(at != elements.len()))
+    }
+
+    /// `source.contains(element)`, also for a queue or deque: each asks
+    /// `element.equals(e)` of its elements in turn.
+    pub(crate) fn bulk_argument_contains(
+        &mut self,
+        source: &Value,
+        element: &Value,
+    ) -> Result<Option<bool>, NativeError> {
+        if let Some(contained) = self.argument_contains(source, element)? {
+            return Ok(Some(contained));
+        }
+        let own_contains = self
+            .interpreted_object_class(source)
+            .is_some_and(|class| self.jar_overrides(&class, "contains/1"));
+        if own_contains
+            || self.collection_uncertain(source)
+            || !(self.is_modelled_queue(source) || self.is_array_deque(source))
+        {
+            return Ok(None);
+        }
+        let elements = self.collection_elements(source)?;
+        let found = self.queue_index_of(element, &elements, false)?;
+        Ok(Some(found.is_some()))
+    }
+
+    /// Whether a walk that has `rest` left to visit goes on as if nothing had
+    /// changed since `before`: elements were only removed, and none of `rest`.
+    pub(crate) fn walk_is_intact(
+        &self,
+        marker: &str,
+        before: crate::runtime::mod_count::ModStamp,
+        rest: &[Value],
+    ) -> bool {
+        self.mod_stamp(marker) == before
+            && self
+                .host
+                .collection_slice(marker)
+                .is_some_and(|live| live.ends_with(rest))
+    }
+
+    fn only_appended(&self, marker: &str, elements: &[Value]) -> bool {
+        self.host
+            .collection_slice(marker)
+            .is_some_and(|live| live.starts_with(elements))
+    }
+
+    /// Note an insertion: an iterator may come to the new element. (These
+    /// classes have no `modCount`, so the stamp counts nothing else.)
+    fn note_insertion(&mut self, marker: &str) {
+        self.bump_mod_count(marker, false);
+    }
+
+    fn queue_for_each(
+        &mut self,
+        r: &MethodRef,
+        queue: &Queue,
+        receiver: &Value,
+        marker: &str,
+        action: &Value,
+    ) -> Result<Option<Value>, NativeError> {
+        let elements = self.collection_elements(receiver)?;
+        let before = self.mod_stamp(marker);
+        let generation = self.host.collection_generation(marker);
+        for (at, element) in elements.iter().enumerate() {
+            self.run_functional(
+                (
+                    "java/util/function/Consumer",
+                    "accept",
+                    "(Ljava/lang/Object;)V",
+                ),
+                action,
+                std::slice::from_ref(element),
+            )?;
+            if self.host.collection_generation(marker) == generation {
+                continue;
+            }
+            let next = at + 1;
+            let intact = if queue.reads_in_place {
+                self.only_appended(marker, &elements)
+            } else if queue.batch == 1 || (next % queue.batch == 0 && next < elements.len()) {
+                self.walk_is_intact(marker, before, &elements[next..])
+            } else {
+                true
+            };
+            if !intact {
+                return self.host.unknown_operand_call(r).map(Some);
             }
         }
-        Ok(boolean(removed > 0))
+        Ok(Some(Value::Void))
     }
 
     fn queue_add_all(
@@ -657,6 +751,7 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(list) = self.host.collection_vec_mut(marker)
         {
             list.extend_from_slice(&incoming[..added]);
+            self.note_insertion(marker);
         }
         if end > room {
             return Err(thrown("java/lang/IllegalStateException", queue.full));

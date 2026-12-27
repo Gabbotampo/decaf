@@ -43,6 +43,6 @@ fn the_queues_answer_as_jdk_25() {
             ));
         }
     }
-    assert_eq!(JAVA25.lines().count(), 22);
+    assert_eq!(JAVA25.lines().count(), 34);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
