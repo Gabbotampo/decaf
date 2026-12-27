@@ -231,7 +231,8 @@ public final class Probe {
     public static String madeAfter() throws Exception {
         ByteBuffer buffer = bytes();
         Mover.skip(buffer);
-        return decode(bytes()) + "," + decode(ByteBuffer.wrap(buffer.array()));
+        ByteBuffer made = bytes();
+        return made.position() + "," + decode(made) + "," + made.remaining();
     }
 
     // Writes `java25.txt`: one `row=answer` line per name in the arguments.

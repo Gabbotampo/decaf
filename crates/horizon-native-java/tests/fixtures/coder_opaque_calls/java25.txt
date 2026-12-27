@@ -28,4 +28,4 @@ fixedOfChars=3,false,true
 fixedOfEncoder=US-ASCII,1.0,1.0,false,true,true
 fixedOfDecoder=UTF-8,1.0,1.0
 unreached=0,abc,3,true,REPORT
-madeAfter=abc,abc
+madeAfter=0,abc,0
