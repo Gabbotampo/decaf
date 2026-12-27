@@ -312,6 +312,28 @@ public final class Probe {
         return out.append(own.values().stream().map(String::valueOf).collect(Collectors.joining(","))).toString();
     }
 
+    /** A set over a map refuses `null` as the map does. */
+    public static String setsRefuseNull() {
+        StringBuilder out = new StringBuilder();
+        for (Map<Object, Boolean> m : List.<Map<Object, Boolean>>of(new ConcurrentHashMap<>(), new HashMap<>(),
+                new LinkedHashMap<>())) {
+            for (String start : new String[] {"", "a"}) {
+                m.clear();
+                Set<Object> s = Collections.newSetFromMap(m);
+                if (!start.isEmpty()) s.add(start);
+                for (int call = 0; call < 3; call++) {
+                    try {
+                        out.append(call == 0 ? s.contains(null) : call == 1 ? s.remove(null) : s.add(null));
+                    } catch (NullPointerException e) {
+                        out.append(e.getMessage());
+                    }
+                    out.append(s.size()).append(' ');
+                }
+            }
+        }
+        return out.toString();
+    }
+
     public static String constructorReferences() {
         StringBuilder out = new StringBuilder();
         for (IntFunction<Map<Integer, Integer>> make : List.<IntFunction<Map<Integer, Integer>>>of(ConcurrentHashMap::new,

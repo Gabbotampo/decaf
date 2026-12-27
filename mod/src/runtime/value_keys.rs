@@ -1148,11 +1148,16 @@ impl<H: Host> Runtime<'_, H> {
         if self.collection_uncertain(receiver) || self.collection_uncertain(&target.list) {
             return Ok(None);
         }
-        if !target.set
-            && let Some(rule @ (KeyRule::Concurrent | KeyRule::Hashtable)) = target.rule
-            && let Some(thrown) = rejected_null(rule, &r.name, args)
-        {
-            return Err(thrown);
+        if let Some(rule @ (KeyRule::Concurrent | KeyRule::Hashtable)) = target.rule {
+            // A set over a map calls the map: `put(e, TRUE)`, `containsKey(e)`.
+            let thrown = match (target.set, r.name.as_str(), args) {
+                (true, "add", [element]) => rejected_null(rule, "put", &[element.clone(), TRUE]),
+                (true, "contains", _) => rejected_null(rule, "containsKey", args),
+                _ => rejected_null(rule, &r.name, args),
+            };
+            if let Some(thrown) = thrown {
+                return Err(thrown);
+            }
         }
         // `ConcurrentHashMap.containsKey` and `getOrDefault` call `get`, which
         // a jar subclass may override.
@@ -1669,8 +1674,10 @@ impl<H: Host> Runtime<'_, H> {
         {
             return self.count_and_continue(r);
         }
-        // A `ConcurrentHashMap` throws part-way through a `null` element.
-        if target.rule == Some(KeyRule::Concurrent) && theirs.contains(&Value::Ref(None)) {
+        // These maps throw part-way through a `null` element.
+        if matches!(target.rule, Some(KeyRule::Concurrent | KeyRule::Hashtable))
+            && theirs.contains(&Value::Ref(None))
+        {
             return self.count_and_continue(r);
         }
         // The argument is this set (or another over the same map), whose

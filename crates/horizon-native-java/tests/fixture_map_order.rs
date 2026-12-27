@@ -43,6 +43,6 @@ fn the_maps_are_walked_in_the_order_of_their_tables() {
             ));
         }
     }
-    assert_eq!(JAVA25.lines().count(), 49);
+    assert_eq!(JAVA25.lines().count(), 50);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
