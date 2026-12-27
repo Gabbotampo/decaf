@@ -57,7 +57,7 @@ const DEFAULT_CAPACITY: usize = 16;
 /// `HashMap.MAXIMUM_CAPACITY`.
 const MAXIMUM_CAPACITY: usize = 1 << 30;
 /// `HashMap.TREEIFY_THRESHOLD`.
-const TREEIFY_THRESHOLD: usize = 8;
+pub(crate) const TREEIFY_THRESHOLD: usize = 8;
 /// `HashMap.MIN_TREEIFY_CAPACITY`.
 const MIN_TREEIFY_CAPACITY: usize = 64;
 
@@ -608,13 +608,7 @@ impl HashTable {
             if self.layout == Layout::Concurrent {
                 let held = self.bins[bin].len();
                 self.bins[bin].push(node);
-                if held >= TREEIFY_THRESHOLD {
-                    if self.bins.len() < MIN_TREEIFY_CAPACITY {
-                        self.grow_for(self.bins.len() * 2)?;
-                    } else {
-                        self.treeified = true;
-                    }
-                }
+                self.after_walk(held)?;
             } else {
                 self.bins[bin].insert(0, node);
             }
@@ -631,6 +625,38 @@ impl HashTable {
             Layout::Weak if size > self.threshold => self.grow()?,
             _ => {}
         }
+        Ok(())
+    }
+
+    /// The nodes a `ConcurrentHashMap` write passes in the bin of `hash`: up
+    /// to the node `found`, or all of them. 0 for the other layouts, whose
+    /// writes only look at a bin's length when they add to it.
+    pub(crate) fn nodes_walked(&self, hash: Option<i32>, found: Option<&str>) -> usize {
+        let hash = match found {
+            Some(marker) => self.stored_hash(marker),
+            None => hash,
+        };
+        let (Layout::Concurrent, Some(hash), false) = (self.layout, hash, self.bins.is_empty())
+        else {
+            return 0;
+        };
+        let bin = &self.bins[self.bin_of(hash)];
+        found
+            .and_then(|marker| bin.iter().position(|node| node.marker == marker))
+            .map_or(bin.len(), |index| index + 1)
+    }
+
+    /// What a `ConcurrentHashMap` write does once it passed `walked` nodes,
+    /// also when it only replaced or removed a value: at 8 the table grows,
+    /// or the bin becomes a tree.
+    pub(crate) fn after_walk(&mut self, walked: usize) -> Result<(), NativeError> {
+        if self.layout != Layout::Concurrent || walked < TREEIFY_THRESHOLD {
+            return Ok(());
+        }
+        if self.bins.len() < MIN_TREEIFY_CAPACITY {
+            return self.grow_for(self.bins.len() * 2);
+        }
+        self.treeified = true;
         Ok(())
     }
 

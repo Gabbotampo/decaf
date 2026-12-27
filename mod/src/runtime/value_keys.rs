@@ -936,6 +936,22 @@ impl<H: Host> Runtime<'_, H> {
         self.entries_moved(target, table, before)
     }
 
+    /// The end of a write that passed `walked` nodes of a bin and added none.
+    fn write_walked(
+        &mut self,
+        target: &Target,
+        table: &mut HashTable,
+        walked: usize,
+    ) -> Result<(), NativeError> {
+        let in_step = self.in_step(target, table);
+        let before = (table.ordered(), table.capacity());
+        table.after_walk(walked)?;
+        if in_step && before != (table.ordered(), table.capacity()) {
+            self.entries_moved(target, table, before)?;
+        }
+        Ok(())
+    }
+
     /// The list and the table changed together.
     fn keys_synced(&mut self, target: &Target, table: &mut HashTable) {
         self.keep_synced(&target.marker, table, true);
@@ -985,6 +1001,8 @@ impl<H: Host> Runtime<'_, H> {
                 if !only_if_absent || old == Value::Ref(None) {
                     self.set_entry_value(target, table, &stored, value);
                 }
+                let walked = table.nodes_walked(None, Some(&collection_item_marker(&stored)));
+                self.write_walked(target, table, walked)?;
                 Ok(Some(old))
             }
             Lookup::Absent => {
@@ -2152,7 +2170,8 @@ impl<H: Host> Runtime<'_, H> {
 
     /// What `compute*`/`merge` leaves in `map`: the new `value` (`None`: the
     /// entry goes) for the node `held`, or for `key` of hash `hash` where
-    /// there is none. The list is changed in place.
+    /// there is none. The list is changed in place. `lengthens` is `false`
+    /// for `computeIfPresent`, which never looks at a bin's length.
     pub(crate) fn value_compute_store(
         &mut self,
         map: &Value,
@@ -2160,6 +2179,7 @@ impl<H: Host> Runtime<'_, H> {
         key: &Value,
         hash: Option<i32>,
         value: Option<Value>,
+        lengthens: bool,
     ) -> Result<(), NativeError> {
         let Some(target) = self.value_target(map).filter(|target| !target.set) else {
             return Ok(());
@@ -2167,6 +2187,12 @@ impl<H: Host> Runtime<'_, H> {
         let mut table = self.open_keys(&target)?;
         // The function may have taken the node out meanwhile.
         let held = held.filter(|held| self.entry_position(&target, &mut table, held).is_some());
+        // `push_entry` looks at the length itself.
+        let walked = match (held, &value) {
+            (None, Some(_)) => 0,
+            _ if !lengthens => 0,
+            _ => table.nodes_walked(hash, held.map(collection_item_marker).as_deref()),
+        };
         let result = match (held, value) {
             (Some(stored), Some(value)) => {
                 self.set_entry_value(&target, &mut table, stored, value);
@@ -2176,6 +2202,7 @@ impl<H: Host> Runtime<'_, H> {
             (None, Some(value)) => self.push_entry(&target, &mut table, key, hash, Some(value)),
             (None, None) => Ok(()),
         };
+        let result = result.and_then(|()| self.write_walked(&target, &mut table, walked));
         self.host.store_hash_table(&target.marker, table);
         result
     }

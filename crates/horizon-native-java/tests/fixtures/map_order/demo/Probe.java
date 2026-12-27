@@ -408,6 +408,60 @@ public final class Probe {
         return thrown(() -> new Hashtable<>().contains(null)) + "|" + thrown(() -> new ConcurrentHashMap<>().put("a", null)) + "|" + thrown(() -> new Hashtable<>().put(null, "a"));
     }
 
+    /** Eight keys of one bin, `write` on each of them and on a ninth, then two keys that show the table's size. */
+    private static String deep(int capacity, java.util.function.BiConsumer<Map<Object, Object>, Object> write) {
+        StringBuilder out = new StringBuilder();
+        for (int at = 0; at <= 8; at++) {
+            Map<Object, Object> m = new ConcurrentHashMap<>(capacity);
+            for (int i = 0; i < 8; i++) {
+                m.put(i * 32, i * 32);
+            }
+            write.accept(m, at * 32);
+            m.put(33, 0);
+            m.put(1, 0);
+            out.append(m.keySet());
+        }
+        return out.toString();
+    }
+
+    // A write that passes eight nodes resizes a small table, also when it adds nothing.
+    public static String deepPut() {
+        return deep(8, (m, k) -> m.put(k, -1)) + deep(20, (m, k) -> m.put(k, -1));
+    }
+
+    public static String deepPutIfAbsent() {
+        return deep(8, (m, k) -> m.putIfAbsent(k, -1)) + deep(20, (m, k) -> m.putAll(Map.of(k, -1)));
+    }
+
+    public static String deepCompute() {
+        return deep(8, (m, k) -> m.compute(k, (a, b) -> -1)) + deep(20, (m, k) -> m.compute(k, (a, b) -> null));
+    }
+
+    public static String deepComputeIfAbsent() {
+        return deep(8, (m, k) -> m.computeIfAbsent(k, a -> -1)) + deep(20, (m, k) -> m.computeIfAbsent(k, a -> null));
+    }
+
+    public static String deepMerge() {
+        return deep(8, (m, k) -> m.merge(k, -1, (a, b) -> a)) + deep(20, (m, k) -> m.merge(k, -1, (a, b) -> null));
+    }
+
+    // These never look at the length.
+    public static String deepOthers() {
+        return deep(8, (m, k) -> m.computeIfPresent(k, (a, b) -> -1)) + deep(8, (m, k) -> m.computeIfPresent(k, (a, b) -> null))
+                + deep(8, (m, k) -> m.replace(k, -1)) + deep(8, (m, k) -> m.remove(k));
+    }
+
+    // `setValue` is a `put`, under the iterator that gave the entry.
+    public static String countedDeepSetValue() {
+        return deep(8, (m, k) -> {
+            for (Map.Entry<Object, Object> e : m.entrySet()) {
+                if (e.getKey().equals(k)) {
+                    e.setValue(-1);
+                }
+            }
+        });
+    }
+
     // Writes `java25.txt`: one `row=answer` line per name in the arguments.
     public static void main(String[] rows) throws Exception {
         for (String row : rows) {
