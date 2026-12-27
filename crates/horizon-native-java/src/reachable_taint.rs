@@ -429,11 +429,11 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
+        charset_coder::forget_all(self);
         // A truncated walk proves nothing about unvisited objects. Saturate
         // the existing taint state rather than leaving their snapshots exact.
         self.heap_flags |= heap::HEAP_FLAG_UNCERTAIN_COLLECTION;
         self.fields.insert(ALL_UNCERTAIN.into(), Value::Int(1));
         self.host.mark_all_host_collections_uncertain();
-        charset_coder::forget_all(self);
     }
 }
