@@ -939,6 +939,16 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         // traversal ends is counted.
         if let Some(map) = self.host.view_copy_source(source) {
             let map = crate::jar_object::stored_value(&map);
+            // A `WeakHashMap`'s spliterators walk its bins the other way than
+            // its iterators.
+            if crate::jar_object::marker_class(expect_ref(&map).map_or("", String::as_str))
+                == Some("java/util/WeakHashMap")
+                && let Ok(Some(order)) = self.walked_forwards(&map)
+                && let Some(entry) = self.streams.get_mut(marker)
+                && entry.values.len() == order.len()
+            {
+                entry.values = order.iter().map(|at| entry.values[*at].clone()).collect();
+            }
             let origin = ViewOrigin {
                 stamp: self.capture_mod_count(&map),
                 entries: crate::runtime_collection_values(self.host, &map).unwrap_or_default(),

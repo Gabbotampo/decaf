@@ -1,0 +1,43 @@
+chm={zeta=0, k1=4, alpha=1, k2=5, mid=2, k10=6, omega=7, Beta=3}
+chmGrown={zeta=0, chi=12, k1=4, k2=5, psi=13, mid=2, tau=10, k10=6, omega=7, Beta=3, phi=11, alpha=1, rho=9, pi=8}
+chmSized={zeta=0, k1=4, alpha=1, k2=5, mid=2, k10=6, omega=7, Beta=3}
+chmLoad={mid=2, k10=6, Beta=3, alpha=1, zeta=0, k1=4, k2=5, omega=7}
+chmWriters={mid=2, k10=6, Beta=3, alpha=1, zeta=0, k1=4, k2=5, omega=7}
+table={zeta=0, mid=2, Beta=3, k10=6, alpha=1, k2=5, omega=7, k1=4}
+tableGrown={k10=6, Beta=3, alpha=1, tau=10, pi=8, zeta=0, phi=11, k2=5, k1=4, psi=13, chi=12, rho=9, omega=7, mid=2}
+tableSized={k1=4, omega=7, k10=6, alpha=1, mid=2, zeta=0, k2=5, Beta=3}
+weak={k2=5, k1=4, omega=7, mid=2, zeta=0, alpha=1, k10=6, Beta=3}
+weakGrown={phi=11, pi=8, rho=9, zeta=0, mid=2, alpha=1, tau=10, chi=12, psi=13, k2=5, k1=4, omega=7, k10=6, Beta=3}
+weakSized={mid=2, zeta=0, k2=5, k1=4, omega=7, alpha=1, k10=6, Beta=3}
+properties={zeta=0, chi=12, k1=4, k2=5, psi=13, mid=2, tau=10, k10=6, omega=7, Beta=3, phi=11, alpha=1, rho=9, pi=8}
+propertiesSized={Beta=3, k1=4, k2=5, omega=7, mid=2, k10=6, alpha=1, zeta=0}
+setProperties={zeta=zeta, chi=chi, k1=k1, k2=k2, psi=psi, mid=mid, tau=tau, k10=k10, omega=omega, Beta=Beta, phi=phi, alpha=alpha, rho=rho, pi=pi}
+views=[zeta, k1, alpha, k2, mid, k10, omega, Beta]|[0, 4, 1, 5, 2, 6, 7, 3]|[zeta=0, k1=4, alpha=1, k2=5, mid=2, k10=6, omega=7, Beta=3]
+iterated=zeta0 k14 alpha1 k25 mid2 k106 omega7 Beta3 zeta mid Beta k10 alpha k2 omega k1 5 4 7 2 0 1 6 3 
+forEach=zeta0k14alpha1k25mid2k106omega7Beta3omega7k14k25alpha1k106Beta3mid2zeta0Beta3k106alpha1mid2zeta0omega7k14k25
+streamed=zetak1alphak2midk10omegaBeta04152673zetamidBetak10alphak2omegak1Betak10omegak1k2psichialphatauzetamidpirhophi367
+computed={zeta=zeta, chi=chi, k1=k1, k2=k2, psi=psi, one=1, tau=tau, k10=k10, two=2, three=3, omega=omega, Beta=Beta, phi=phi, alpha=alpha, rho=rho, pi=pi}
+removed={zeta=0, chi=12, k1=4, k2=5, psi=13, mid=2, k10=6, omega=7, phi=11, alpha=again, rho=9, pi=8}
+shrunk={Beta=3, alpha=1, zeta=0, k1=4, mid=2}
+copies={zeta=0, chi=12, k1=4, k2=5, psi=13, mid=2, tau=10, k10=6, omega=7, Beta=3, phi=11, alpha=1, rho=9, pi=8}|{phi=11, tau=10, mid=2, rho=9, pi=8, chi=12, k10=6, alpha=1, k2=5, k1=4, omega=7, psi=13, Beta=3, zeta=0}|{phi=11, rho=9, pi=8, mid=2, zeta=0, tau=10, alpha=1, chi=12, psi=13, k2=5, k1=4, omega=7, k10=6, Beta=3}
+copiesOfCopies={phi=11, tau=10, mid=2, pi=8, rho=9, chi=12, alpha=1, k10=6, k2=5, k1=4, omega=7, psi=13, Beta=3, zeta=0}|{zeta=0, chi=12, k1=4, k2=5, psi=13, mid=2, tau=10, k10=6, omega=7, Beta=3, phi=11, alpha=1, rho=9, pi=8}|{zeta=0, chi=12, k1=4, k2=5, psi=13, mid=2, tau=10, k10=6, omega=7, Beta=3, phi=11, alpha=1, rho=9, pi=8}|[zeta, chi, k1, k2, psi, mid, tau, k10, omega, Beta, phi, alpha, rho, pi]
+putAll={psi=13, mid=2, k10=6, Beta=3, alpha=1, zeta=0, chi=12, k1=4, one=1, k2=5, tau=10, omega=7, phi=11, rho=9, pi=8}|{phi=11, rho=9, pi=8, mid=2, zeta=0, tau=10, alpha=1, chi=12, psi=13, k2=5, k1=4, omega=7, one=1, k10=6, Beta=3}|{k10=6, Beta=3, alpha=1, tau=10, pi=8, zeta=0, phi=11, k2=5, k1=4, psi=13, chi=12, rho=9, omega=7, mid=2}
+integers={3=long, 2.5=double, 133=9, -200=0, 392=16, -15=5, 207=11, true=boolean, 466=18, 22=6, -89=3, 281=13, 96=8, -163=1, 355=15, c=char, 170=10, 429=17, -52=4, 244=12, 503=19, 59=7, -126=2, 318=14}
+records={Key[id=0]=0, Key[id=481]=13, Key[id=259]=7, Key[id=37]=1, Key[id=518]=14, Key[id=296]=8, Key[id=555]=15, Key[id=333]=9, Key[id=111]=3, Key[id=592]=16, Key[id=370]=10, Key[id=148]=4, Key[id=629]=17, Key[id=407]=11, Key[id=185]=5, Key[id=666]=18, Key[id=444]=12, Key[id=222]=6, Key[id=703]=19}
+nested=[{zeta=0, k1=4, k2=5, mid=2, tau=10, k10=6, omega=7, Beta=3, phi=11, alpha=1, rho=9, pi=8}]
+shared={zeta=1, chi=1, k1=1, k2=1, psi=1, mid=1, tau=1, k10=1, omega=1, Beta=1, phi=1, alpha=1, rho=1, pi=1}
+extended={zeta=0, k1=4, k2=5, mid=2, tau=10, k10=6, omega=7, Beta=3, phi=11, alpha=1, rho=9, pi=8}
+equality=true,true,true
+single={RED=1}{null=1}
+lookupsOfIdentityKeys=2,2,false,true
+orderAfterIdentityKey={zeta=0, k1=4, alpha=1, k2=5, mid=2, k10=6, omega=7, Beta=3}
+countedEnums=true
+countedNullKey=true
+countedCopy=true
+countedInside=true
+countedHashMap=true
+countedForEach=true
+countedTree=true
+refusedSizes=java.lang.IllegalArgumentException|java.lang.IllegalArgumentException|java.lang.IllegalArgumentException|java.lang.IllegalArgumentException|java.lang.IllegalArgumentException: Illegal Capacity: -1|java.lang.IllegalArgumentException: Illegal Load: NaN|java.lang.IllegalArgumentException: Illegal Initial Capacity: -1|java.lang.IllegalArgumentException: Illegal Load factor: 0.0|java.lang.IllegalArgumentException
+nullCopies=java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "m" is null|java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "t" is null|java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "m" is null
+nullKeys=java.lang.NullPointerException|java.lang.NullPointerException|java.lang.NullPointerException: Cannot invoke "Object.hashCode()" because "key" is null

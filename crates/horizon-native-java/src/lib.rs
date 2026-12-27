@@ -38879,8 +38879,9 @@ impl<H: Host> Runtime<'_, H> {
         let is_map = owner_is_map || kind == object_methods::CollectionKind::Map;
         // An identity set of two or more keys prints in identity-hash order,
         // wherever it is nested (a map's value, an optional's payload, a
-        // record component): counted, never printed in the host's order.
-        if self.identity_set_order_unknown(receiver) {
+        // record component): counted, never printed in the host's order. So is
+        // a hash collection whose table has no known order.
+        if self.identity_set_order_unknown(receiver) || self.table_order_unknown(receiver)? {
             let unknown = self
                 .host
                 .unknown_operand_call(&crate::jar_text::object_to_string())?;
