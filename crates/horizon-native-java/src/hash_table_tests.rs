@@ -1,9 +1,9 @@
-//! The tables of the maps that are no `HashMap`, against `tests/fixtures/map_order/sequences.txt`:
+//! The tables of the maps that are no `HashMap`, against `hash_table_sequences_java25.txt`:
 //! random maps built, changed and walked by JDK 25.
 
 use super::*;
 
-const SEQUENCES: &str = include_str!("../tests/fixtures/map_order/sequences.txt");
+const SEQUENCES: &str = include_str!("hash_table_sequences_java25.txt");
 
 struct Replay {
     layout: Layout,

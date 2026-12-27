@@ -107,7 +107,15 @@ impl<H: Host> Runtime<'_, H> {
             }
             ("forEach", "(Ljava/util/function/BiConsumer;)V") if map => {
                 let callback = args.first().cloned().unwrap_or(Value::Ref(None));
-                for pair in owned_values(&values)?.chunks(2) {
+                let values = owned_values(&values)?;
+                let mut pairs: Vec<&[Value]> = values.chunks(2).collect();
+                // `Hashtable` and `WeakHashMap` walk their bins the other way.
+                if let Some(order) = self.walked_forwards(receiver)?
+                    && order.len() == pairs.len()
+                {
+                    pairs = order.into_iter().map(|at| pairs[at]).collect();
+                }
+                for pair in pairs {
                     if let [key, value] = pair {
                         self.run_functional(
                             ACCEPT_ENTRY,

@@ -38882,8 +38882,9 @@ impl<H: Host> Runtime<'_, H> {
         let is_map = owner_is_map || kind == object_methods::CollectionKind::Map;
         // An identity set of two or more keys prints in identity-hash order,
         // wherever it is nested (a map's value, an optional's payload, a
-        // record component): counted, never printed in the host's order.
-        if self.identity_set_order_unknown(receiver) {
+        // record component): counted, never printed in the host's order. So is
+        // a hash collection whose table has no known order.
+        if self.identity_set_order_unknown(receiver) || self.table_order_unknown(receiver)? {
             let unknown = self
                 .host
                 .unknown_operand_call(&crate::runtime::jar_text::object_to_string())?;
@@ -63806,6 +63807,8 @@ mod vendored_fabric_server_bootstrap_classes_26_3_txt;
 mod vendored_game_rules_oracle_tsv;
 #[path = "generated_nested_real_java25.txt.rs"]
 mod vendored_generated_nested_real_java25_txt;
+#[path = "hash_table_sequences_java25.txt.rs"]
+mod vendored_hash_table_sequences_java25_txt;
 #[path = "jarjar_version_java25.txt.rs"]
 mod vendored_jarjar_version_java25_txt;
 #[path = "jdk_interface_methods_25.tsv.rs"]

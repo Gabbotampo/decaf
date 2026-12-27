@@ -1,11 +1,11 @@
 # The order of the maps that are no `HashMap`
 
-`java25.txt` and `sequences.txt` are raw output of JDK 25. From this directory:
+`java25.txt` and `src/hash_table_sequences_java25.txt` are raw output of JDK 25. From this directory:
 
 ```sh
 javac --release 21 -d /tmp/map_order demo/Probe.java
 java -cp /tmp/map_order demo.Probe $(grep -oP 'public static String \K\w+(?=\(\))' demo/Probe.java) > java25.txt
-java Sequences.java 5 640 > sequences.txt
+java Sequences.java 5 640 > ../../../src/hash_table_sequences_java25.txt
 ```
 
 `Sequences.java SEED COUNT` makes random maps and prints one line each: the class, how it was made,
