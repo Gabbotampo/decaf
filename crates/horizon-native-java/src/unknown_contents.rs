@@ -252,6 +252,13 @@ impl<H: Host> Runtime<'_, H> {
                     frame: None,
                 });
             }
+            // What a counted call did to the source is not known.
+            ("addAll" | "removeAll" | "containsAll", "(Ljava/util/Collection;)Z", [source])
+            | ("addAll", "(ILjava/util/Collection;)Z", [Value::Int(0), source])
+                if self.uncertain_identity_root(source, r).is_some() =>
+            {
+                return refuse;
+            }
             // A source the host holds no elements for is refused too.
             ("addAll", "(Ljava/util/Collection;)Z", [source])
             | ("addAll", "(ILjava/util/Collection;)Z", [Value::Int(0), source]) => {
@@ -290,11 +297,13 @@ impl<H: Host> Runtime<'_, H> {
         else {
             return Ok(None);
         };
+        // Fastutil's lists copy as Java's do.
+        let copies_as_list = is_list_owner(&r.owner);
         if r.name == "<init>"
-            && r.owner.starts_with("java/util/")
+            && (copies_as_list || r.owner.starts_with("java/util/"))
             && r.descriptor.contains("Ljava/util/Collection;")
         {
-            if is_list_owner(&r.owner) {
+            if copies_as_list {
                 // A copy of an unknown list holds the same unknown contents.
                 let Some(key) = receiver.and_then(jar_object::object_key) else {
                     return Ok(None);
