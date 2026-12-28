@@ -107,6 +107,22 @@ fn other_map_kind(class: &str) -> Option<OtherMapKind> {
 }
 
 impl<H: Host> Runtime<'_, H> {
+    /// The key node a `WeakHashMap`'s defaults find when they look again, and
+    /// the key's hash; `None` when unknown.
+    #[allow(clippy::type_complexity)]
+    fn weak_node(
+        &mut self,
+        map: &Value,
+        marker: &str,
+        key: &Value,
+    ) -> Result<Option<(Option<Value>, Option<i32>)>, NativeError> {
+        let Some(Some((index, hash))) = self.value_compute_lookup(map, key, false)? else {
+            return Ok(None);
+        };
+        let list = self.host.collection_slice(marker).unwrap_or_default();
+        Ok(Some((index.map(|index| list[index * 2].clone()), hash)))
+    }
+
     /// Invoke `iface.name desc` on `callback` (lambdas, capturing lambdas,
     /// method references, composed callbacks, jar classes, `Pattern.asPredicate`,
     /// or host-modelled functional constants) without pushing a synthetic
@@ -508,7 +524,7 @@ impl<H: Host> Runtime<'_, H> {
             Some(_) => Vec::new(),
             None => self.collection_elements(map)?,
         };
-        let (found_idx, hash) = match keyed {
+        let (found_idx, mut hash) = match keyed {
             Some(Some(found)) => found,
             Some(None) => return self.count_and_taint_collection(r, map).map(Some),
             None => match self.find_entry_index(&entries, key, kind)? {
@@ -516,7 +532,7 @@ impl<H: Host> Runtime<'_, H> {
                 None => return self.count_and_taint_collection(r, map).map(Some),
             },
         };
-        let (held, old) = match found_idx {
+        let (mut held, old) = match found_idx {
             Some(idx) => {
                 let list = match keyed {
                     Some(_) => self.host.collection_slice(marker).unwrap_or_default(),
@@ -550,7 +566,10 @@ impl<H: Host> Runtime<'_, H> {
                 // `Map.merge`, which `WeakHashMap` inherits: `put` looks again.
                 if keyed.is_some() {
                     if kind == OtherMapKind::WeakHashMap {
-                        self.value_compute_lookup(map, key, false)?;
+                        let Some(again) = self.weak_node(map, marker, key)? else {
+                            return self.count_and_taint_collection(r, map).map(Some);
+                        };
+                        (held, hash) = again;
                     }
                     self.value_compute_store(
                         map,
@@ -626,9 +645,21 @@ impl<H: Host> Runtime<'_, H> {
         if keyed.is_some() {
             // `WeakHashMap`'s defaults `put`/`remove` by key; the other two
             // keep the node they found.
+            // The function may have put an equal key in, which is the node
+            // they then change.
             if kind == OtherMapKind::WeakHashMap && !(name == "computeIfAbsent" && new_val == null)
             {
-                self.value_compute_lookup(map, key, false)?;
+                let Some(again) = self.weak_node(map, marker, key)? else {
+                    return self.count_and_taint_collection(r, map).map(Some);
+                };
+                (held, hash) = again;
+                // `compute` removes a `null` value after `containsKey`.
+                if name == "compute" && old == null && new_val == null && held.is_some() {
+                    let Some(third) = self.weak_node(map, marker, key)? else {
+                        return self.count_and_taint_collection(r, map).map(Some);
+                    };
+                    (held, hash) = third;
+                }
             }
             // A `null` result removes, except `computeIfAbsent`'s and a
             // `Hashtable.compute` of a `null` value.

@@ -779,4 +779,147 @@ public final class Probe {
         nullKey.put(null, 1);
         return copied(nullValue) + copied(nullKey) + copied(new HashMap<>(Map.of("a", 1)));
     }
+
+    // Re-entrant members, `null`s, views and bulk calls.
+
+    static String take() { String s = log.toString(); log.setLength(0); return s; }
+    static String ex(Throwable t) { return t.getClass().getSimpleName() + ":" + t.getMessage(); }
+    static String run(Callable<Object> c) { Hook.onHash = null; Hook.onEquals = null; take(); try { Object o = c.call(); return o + "/" + take(); } catch (Throwable t) { return ex(t) + "/" + take(); } }
+    static class Hook {
+        static Runnable onHash, onEquals;
+        final int id;
+        Hook(int id) { this.id = id; }
+        public int hashCode() { Runnable r = onHash; onHash = null; if (r != null) r.run(); return id; }
+        public boolean equals(Object o) { Runnable r = onEquals; onEquals = null; if (r != null) r.run(); return o instanceof Hook h && h.id == id; }
+        public String toString() { return "H" + id; }
+    }
+    static class Mut {
+        int v;
+        Mut(int v) { this.v = v; }
+        public int hashCode() { return v; }
+        public boolean equals(Object o) { return o instanceof Mut m && m.v == v; }
+        public String toString() { return "M" + v; }
+    }
+    static class Loud {
+        final int id;
+        Loud(int id) { this.id = id; }
+        public int hashCode() { log.append("h" + id + ";"); return id; }
+        public boolean equals(Object o) { log.append("e" + id + "?" + o + ";"); return o instanceof Loud l && l.id == id; }
+        public String toString() { return "L" + id; }
+    }
+    static class Coll {
+        public int hashCode() { return "a".hashCode(); }
+        public boolean equals(Object o) { log.append("eq " + o + ";"); return false; }
+        public String toString() { return "C"; }
+    }
+    record Num(int a) {}
+    static String reGet(Map<Object, Object> m) { return run(() -> { Hook k = new Hook(1); Hook.onHash = () -> m.put(k, "inner"); Object g = m.get(k); return g + " " + m.size(); }); }
+    static String reClear(Map<Object, Object> m) { return run(() -> { Hook k = new Hook(1); m.put(k, "old"); Hook.onHash = () -> m.clear(); Object g = m.put(k, "new"); return g + " " + m.size() + " " + m.get(k); }); }
+    static String reEq(Map<Object, Object> m) { return run(() -> { Hook k = new Hook(1); m.put(k, "old"); Hook.onEquals = () -> m.clear(); Object g = m.put(new Hook(1), "new"); return g + " " + m.size() + " " + m.get(k); }); }
+    static String nul(Set<Object> s, int op, boolean seeded) { return run(() -> { if (seeded) s.add(new Num(1)); Object r = switch (op) { case 0 -> s.add(null); case 1 -> s.contains(null); default -> s.remove(null); }; return r + " " + s.size(); }); }
+    static Set<Object> chmSet() { return Collections.newSetFromMap(new ConcurrentHashMap<>()); }
+    static String weak(BiFunction<Map<Object, Object>, Object, Object> f) { return run(() -> { Map<Object, Object> m = new WeakHashMap<>(); Num k = new Num(1); Object r = f.apply(m, k); return r + " " + m.size() + " " + m.get(k); }); }
+    static class OwnEquals { final int n; OwnEquals(int n) { this.n = n; } public boolean equals(Object o) { return o == this; } public String toString() { return "I" + n; } }
+    static String desync(Object a) { return run(() -> { Set<Object> s = Collections.newSetFromMap(new HashMap<>()); s.add(a); s.add(new Num(5)); s.add(new Num(1)); boolean d = s.remove(a); boolean e = s.remove(new Num(5)); boolean f = s.add(new Num(1)); s.add(new Num(7)); return d + " " + e + " " + f + " " + s.size() + " " + s + " " + s.contains(new Num(1)) + s.contains(new Num(7)); }); }
+    static Set<Object> cow(Object... o) { Set<Object> s = new CopyOnWriteArraySet<>(); for (Object x : o) s.add(x); return s; }
+    static String same(Map<Object, Object> m, Object k, Runnable change) { return run(() -> { m.put(k, 1); take(); change.run(); Object g = m.get(k); boolean c = m.containsKey(k); return g + " " + c; }); }
+    static String unplaced(Map<Object, Object> m, boolean change) { return run(() -> { Mut k = new Mut(1); BiFunction<Object, Object, Object> put = m::put; put.apply(k, "v"); if (change) k.v = 2; return m.get(k) + " " + m.containsKey(k); }); }
+    static class Div { final int d; Div(int d) { this.d = d; } public int hashCode() { return 7; } public boolean equals(Object o) { return o instanceof Div v && 10 / v.d == 10 / d; } public String toString() { return "D" + d; } }
+    static class At { final String s; At(String s) { this.s = s; } public int hashCode() { return 7; } public boolean equals(Object o) { return o instanceof At v && v.s.charAt(0) == s.charAt(0); } public String toString() { return "A" + s; } }
+    static class Nul { final String s; Nul(String s) { this.s = s; } public int hashCode() { return 7; } public boolean equals(Object o) { return o instanceof Nul v && v.s.length() == s.length(); } public String toString() { return "N" + s; } }
+    static Map<Object, Object> filled(Map<Object, Object> m, Object k, Object v) { m.put(k, v); return m; }
+    static Map.Entry<Object, Object> e(Object k, Object v) { return new AbstractMap.SimpleEntry<>(k, v); }
+    static Map<Object, Object> louds(Map<Object, Object> m) { m.put(new Loud(1), 1); m.put(new Loud(2), 2); m.put(new Loud(3), 3); take(); return m; }
+    static Map<Object, Object> withNull() { Map<Object, Object> s = new LinkedHashMap<>(); s.put("a", 1); s.put(null, 2); s.put("b", 3); return s; }
+    static Map<Object, Object> nullVal() { Map<Object, Object> s = new LinkedHashMap<>(); s.put("a", 1); s.put("b", null); return s; }
+    static Map<Object, Object> wn() { Map<Object, Object> m = new WeakHashMap<>(); m.put(new Loud(1), null); take(); return m; }
+    static String held(Map<Object, Object> m, Object k, Object eq) { return run(() -> { m.put(k, "v1"); Map.Entry<Object, Object> h = m.entrySet().iterator().next(); m.remove(eq); m.put(k, "v2"); return h.getValue() + " " + m.get(k); }); }
+    static class Cf { Object x = new Object[1]; final int id; Cf(int id) { this.id = id; } public int hashCode() { return 7; } public boolean equals(Object o) { if (!(o instanceof Cf c)) return false; ((Object[]) c.x)[0] = this; return c.id == id; } public String toString() { return "F" + id + (((Object[]) x)[0] == null ? "" : "!"); } }
+    static <T> Map<Object, Object> vals(T first, T second) { Map<Object, Object> m = new ConcurrentHashMap<>(); m.put("b", first); m.put("a", second); return m; }
+    static class Code { final int c; Code(int c) { this.c = c; } public int hashCode() { return c % 16 / 1; } public boolean equals(Object o) { return o instanceof Code k && k.c == c; } }
+
+    public static String reGetChm() { return reGet(new ConcurrentHashMap<>()); }
+    public static String reClearChm() { return reClear(new ConcurrentHashMap<>()); }
+    public static String reEqHt() { return reEq(new Hashtable<>()); }
+    public static String reCompute() { return run(() -> { Map<Object, Object> m = new ConcurrentHashMap<>(); Hook k = new Hook(1); Hook.onHash = () -> m.put(k, "inner"); Object g = m.computeIfAbsent(k, x -> "made"); return g + " " + m.size(); }); }
+    public static String reRemoveVal() { return run(() -> { Map<Object, Object> m = new Hashtable<>(); m.put("k", new Hook(1)); m.put(new Num(1), 1); Hook.onEquals = () -> m.clear(); boolean b = m.remove("k", new Hook(1)); return b + " " + m.size(); }); }
+    public static String reSetHash() { return run(() -> { Set<Object> s = Collections.newSetFromMap(new HashMap<>()); Hook k = new Hook(1); Hook.onHash = () -> s.add(k); boolean a = s.add(k); return a + " " + s.size(); }); }
+    public static String nulAddChm() { return nul(chmSet(), 0, true); }
+    public static String nulHasChm() { return nul(chmSet(), 1, true); }
+    public static String nulDelChm() { return nul(chmSet(), 2, true); }
+    public static String wCompute() { return weak((m, k) -> m.compute(k, (a, b) -> { m.put(new Num(1), "in"); return "out"; })); }
+    public static String wIfAbsent() { return weak((m, k) -> m.computeIfAbsent(k, a -> { m.put(new Num(1), "in"); return "out"; })); }
+    public static String wMerge() { return weak((m, k) -> { m.put(k, "a"); return m.merge(new Num(1), "b", (a, b) -> { m.remove(new Num(1)); m.put(new Num(1), "in"); return "out"; }); }); }
+    public static String wDrop() { return weak((m, k) -> m.compute(k, (a, b) -> { m.put(new Num(1), "in"); return null; })); }
+    public static String wDropP() { return weak((m, k) -> { m.put(k, "a"); return m.computeIfPresent(k, (a, b) -> { m.remove(k); m.put(new Num(1), "in"); return null; }); }); }
+    public static String wPresentGone() { return weak((m, k) -> { m.put(k, "a"); return m.computeIfPresent(new Num(1), (a, b) -> { m.remove(k); return "out"; }); }); }
+    public static String desyncId() { return desync(new OwnEquals(9)); }
+    public static String desyncEnd() { return run(() -> { Set<Object> s = Collections.newSetFromMap(new HashMap<>()); OwnEquals a = new OwnEquals(3); s.add(new Num(5)); s.add(a); s.add(new Num(1)); s.remove(a); s.add(new Num(3)); s.remove(new Num(1)); return s.size() + " " + s; }); }
+    public static String desyncMap() { return run(() -> { Map<Object, Boolean> m = new HashMap<>(); Set<Object> s = Collections.newSetFromMap(m); OwnEquals a = new OwnEquals(3); s.add(a); m.put(new Num(5), true); s.add(new Num(1)); s.remove(a); return m.size() + " " + m.keySet(); }); }
+    public static String cowNull2() { return run(() -> cow(new Num(1), null).equals(cow(null, new Num(1)))); }
+    public static String cowSame() { return run(() -> { Loud a = new Loud(1); Set<Object> s = cow(a); Set<Object> o = new LinkedHashSet<>(List.of(a)); take(); return s.equals(o); }); }
+    public static String cowSizeLess() { return run(() -> { Set<Object> s = cow(new Loud(1), new Loud(2)); Set<Object> o = cow(new Loud(3)); take(); return s.equals(o); }); }
+    public static String cowSizeMore() { return run(() -> { Set<Object> s = cow(new Loud(1)); Set<Object> o = cow(new Loud(1), new Loud(2)); take(); return s.equals(o); }); }
+    public static String cowAddOk() { return run(() -> { Set<Object> s = new CopyOnWriteArraySet<>(List.of(new Num(1))); boolean a = s.addAll(List.of(new Num(1), new Num(2), new Num(2))); return a + " " + s; }); }
+    public static String cowEqOk() { return run(() -> { Set<Object> s = new CopyOnWriteArraySet<>(List.of(new Num(1), new Num(2))); return s.equals(Set.of(new Num(2), new Num(1))) + " " + s.equals(Set.of(new Num(1))) + " " + s.equals(Set.of(new Num(1), new Num(2), new Num(3))); }); }
+    public static String qCowThrow() { return run(() -> { Set<Object> s = new CopyOnWriteArraySet<>(List.of(new Div(5))); try { s.addAll(List.of(new At("x"), new Div(0))); } catch (ArithmeticException x) { return "ae " + s.size(); } return s.size(); }); }
+    public static String entryChm() { Mut x = new Mut(1); return same(new ConcurrentHashMap<>(), Map.entry(x, "v"), () -> x.v = 2); }
+    public static String entryHt() { Mut x = new Mut(1); return same(new Hashtable<>(), Map.entry(x, "v"), () -> x.v = 2); }
+    public static String entryLoud() { Object e = Map.entry(new Loud(1), "v"); return same(new ConcurrentHashMap<>(), e, () -> {}); }
+    public static String collideHt() { return run(() -> { Map<Object, Object> m = new Hashtable<>(); m.put("a", 1); m.put(new Coll(), 2); take(); return m.get("a") + " " + m.containsKey("a"); }); }
+    public static String entryLoudHt() { Object e = Map.entry(new Loud(1), "v"); return same(new Hashtable<>(), e, () -> {}); }
+    public static String simpleChm() { Mut x = new Mut(1); return same(new ConcurrentHashMap<>(), new AbstractMap.SimpleEntry<>(x, "v"), () -> x.v = 2); }
+    public static String unChm() { return unplaced(new ConcurrentHashMap<>(), true); }
+    public static String unList() { return run(() -> { Map<Object, Object> m = new ConcurrentHashMap<>(); BiFunction<Object, Object, Object> put = m::put; List<Object> k = new ArrayList<>(); put.apply(k, "v"); k.add(1); return m.get(k); }); }
+    public static String unRecord() { return run(() -> { Map<Object, Object> m = new ConcurrentHashMap<>(); BiFunction<Object, Object, Object> put = m::put; Num k = new Num(1); put.apply(k, "v"); return m.get(k) + " " + m.get(new Num(1)); }); }
+    public static String unUuid() { return run(() -> { Map<Object, Object> m = new ConcurrentHashMap<>(); BiFunction<Object, Object, Object> put = m::put; UUID k = new UUID(1, 2); put.apply(k, "v"); return m.get(k) + " " + m.get(new UUID(1, 2)); }); }
+    public static String vEntryNullKeyHt() { return run(() -> filled(new Hashtable<>(), "a", 1).entrySet().contains(e(null, 1))); }
+    public static String vAllShortHt() { return run(() -> filled(new Hashtable<>(), "a", 1).keySet().containsAll(Arrays.asList("zz", null))); }
+    public static String vEntryUuidChm() { return run(() -> filled(new ConcurrentHashMap<>(), new UUID(1, 2), "v").entrySet().contains(e(new UUID(1, 2), "v"))); }
+    public static String vEntryRec() { return run(() -> filled(new ConcurrentHashMap<>(), new Num(1), "v").entrySet().contains(e(new Num(1), "v"))); }
+    public static String vEntryNullValHt() { return run(() -> { Loud a = new Loud(1); Map<Object, Object> m = filled(new Hashtable<>(), "k", a); m.put(new Num(1), 1); take(); return m.entrySet().contains(e("k", null)); }); }
+    public static String sDivValues() { return run(() -> vals(new Div(0), new Div(5)).containsValue(new Div(5))); }
+    public static String sAtValues() { return run(() -> vals(new At(""), new At("q")).containsValue(new At("q"))); }
+    public static String sCastValues() { return run(() -> { Cf a = new Cf(1), b = new Cf(2); Map<Object, Object> m = vals(a, b); boolean f = m.containsValue(new Cf(2)); return f + " " + a + b; }); }
+    public static String sNulValues() { return run(() -> vals(new Nul(null), new Nul("q")).containsValue(new Nul("q"))); }
+    public static String sModConst() { return run(() -> { Map<Object, Object> m = new ConcurrentHashMap<>(); m.put(new Code(1), 1); m.put(new Code(17), 17); return m.get(new Code(17)) + " " + m.get(new Code(1)) + " " + m.containsValue(17); }); }
+    public static String bPutHt() { return run(() -> { Map<Object, Object> s = louds(new Hashtable<>()); new ConcurrentHashMap<>().putAll(s); return 0; }); }
+    public static String nCopyHt() { return run(() -> new Hashtable<>(withNull()).size()); }
+    public static String nPutHt() { return run(() -> { Map<Object, Object> t = new Hashtable<>(); try { t.putAll(withNull()); } catch (NullPointerException x) { return "NPE " + t.size(); } return t.size(); }); }
+    public static String nPutChm() { return run(() -> { Map<Object, Object> t = new ConcurrentHashMap<>(); try { t.putAll(withNull()); } catch (NullPointerException x) { return "NPE " + t.size(); } return t.size(); }); }
+    public static String nPutHtV() { return run(() -> { Map<Object, Object> t = new Hashtable<>(); try { t.putAll(nullVal()); } catch (NullPointerException x) { return "NPE " + t.size(); } return t.size(); }); }
+    public static String qEqSizeSet() { return run(() -> { Set<Object> s = Collections.newSetFromMap(new ConcurrentHashMap<>()); s.add(new Loud(1)); s.add(new Loud(2)); Set<Object> o = Set.of(new Num(1)); take(); return s.equals(o); }); }
+    public static String qEmptyRemove() { return run(() -> { Set<Object> s = Collections.newSetFromMap(new ConcurrentHashMap<>()); Set<Object> big = new LinkedHashSet<>(); big.add(new Loud(1)); big.add(new Loud(2)); take(); return s.removeAll(big); }); }
+    public static String lRemNull() { return run(() -> { Map<Object, Object> m = new ConcurrentHashMap<>(); m.put(new Loud(1), 1); take(); return m.remove(new Loud(1), null) + " " + m.size(); }); }
+    public static String lHtValue() { return run(() -> { Map<Object, Object> m = new Hashtable<>(); m.put("k", new Loud(1)); take(); return m.containsValue("x") + " " + ((Hashtable<Object, Object>) m).contains("y"); }); }
+    public static String lHtRemove() { return run(() -> { Map<Object, Object> m = new Hashtable<>(); m.put("k", new Loud(1)); take(); return m.remove("k", "x") + " " + m.replace("k", "x", "y") + " " + m.size(); }); }
+    public static String lHtValueRec() { return run(() -> { Object yes = new Object() { public boolean equals(Object o) { return "x".equals(o); } public int hashCode() { return 0; } }; Map<Object, Object> m = new Hashtable<>(); m.put("k", yes); return m.containsValue("x") + " " + m.remove("k", "x") + " " + m.size(); }); }
+    public static String wReplace() { return run(() -> wn().replace(new Loud(1), "v")); }
+    public static String wRemove() { return run(() -> wn().remove(new Loud(1), null)); }
+    public static String wCompNull() { return run(() -> wn().compute(new Loud(1), (a, b) -> null)); }
+    public static String wEquals() { return run(() -> { Map<Object, Object> m = wn(); Map<Object, Object> o = new WeakHashMap<>(); o.put(new Loud(1), null); take(); return m.equals(o); }); }
+    public static String weakNullPlain() { return run(() -> { Map<Object, Object> m = new WeakHashMap<>(); m.put(new Num(1), null); Object a = m.compute(new Num(1), (k, v) -> null); int n = m.size(); m.put(new Num(1), null); m.merge(new Num(1), "v", (x, y) -> y); return a + " " + n + " " + m; }); }
+    public static String hHt() { return held(new Hashtable<>(), new Num(1), new Num(1)); }
+    public static String hWeak() { return held(new WeakHashMap<>(), new Num(1), new Num(1)); }
+    public static String hHtUuid() { return held(new Hashtable<>(), new UUID(1, 2), new UUID(1, 2)); }
+    public static String hChm() { return held(new ConcurrentHashMap<>(), new Num(1), new Num(1)); }
+    record NF(int id, String cache) { public int hashCode() { return id; } public boolean equals(Object o) { return o instanceof NF n && n.id == id; } }
+    record TN(String a) { public int hashCode() { return a != null ? a.hashCode() : 0; } public boolean equals(Object o) { return o instanceof TN t && (a == null ? t.a == null : a.equals(t.a)); } }
+    record NH(int id, String s) { public int hashCode() { return Objects.hash(id, s); } public boolean equals(Object o) { return o instanceof NH n && n.id == id && Objects.equals(s, n.s); } }
+    public static String nfPut() { return run(() -> { var m = new Hashtable<Object,Object>(); var t = new HashMap<Object,Object>(); t.put(new NF(1, null), "a"); t.put(new NF(2, null), "b"); var h = new ConcurrentHashMap<Object,Object>(); h.putAll(t); return h.size() + " " + h.get(new NF(2, null)); }); }
+    public static String nfEq() { return run(() -> { var a = new Hashtable<Object,Object>(); var b = new Hashtable<Object,Object>(); a.put(new NF(1, null), 1); b.put(new NF(1, null), 1); return a.equals(b); }); }
+    public static String nfTern() { return run(() -> { var h = new ConcurrentHashMap<Object,Object>(); var l = new ArrayList<Object>(); l.add(new TN(null)); l.add(new TN("x")); var s = ConcurrentHashMap.newKeySet(); s.addAll(l); return s.size(); }); }
+    public static String nfHash() { return run(() -> { var h = new ConcurrentHashMap<Object,Object>(); var t = new HashMap<Object,Object>(); t.put(new NH(1, null), "a"); t.put(new NH(2, null), "b"); h.putAll(t); return h.size() + " " + h.containsKey(new NH(1, null)); }); }
+    public static String wDirectNew() { return run(() -> { var c = new Hashtable<Object,Object>(); c.put(new Loud(1), 1); c.put(new Loud(2), 2); take(); var t = new ConcurrentHashMap<Object,Object>(c); return t.size(); }); }
+    public static String wUmPut() { return run(() -> { var c = new Hashtable<Object,Object>(); c.put(new Loud(1), 1); c.put(new Loud(2), 2); take(); var t = new Hashtable<Object,Object>(); t.putAll(Collections.unmodifiableMap(c)); return t.size(); }); }
+    public static String mrGet() { return run(() -> { var h = new Hashtable<Object,Object>(); h.put(Map.entry(new Loud(1), "x"), "v"); take(); Function<Object,Object> g = h::get; return g.apply(Map.entry(new Loud(1), "x")); }); }
+    public static String mrHas() { return run(() -> { var h = new Hashtable<Object,Object>(); h.put("a", new Loud(1)); take(); Predicate<Object> p = h::containsValue; return p.test(new Loud(1)); }); }
+    public static String mrPutAll() { return run(() -> { var t = new Hashtable<Object,Object>(); var s = new HashMap<Object,Object>(); s.put("a", null); Consumer<Map<Object,Object>> c = t::putAll; try { c.accept(s); } catch (NullPointerException e) { return "NPE " + t; } return t; }); }
+    public static String mrNew() { return run(() -> { var s = new HashMap<Object,Object>(); s.put(null, 2); Function<Map<Object,Object>,Object> f = Hashtable::new; try { return f.apply(s); } catch (NullPointerException e) { return "NPE"; } }); }
+    public static String mrPut() { return run(() -> { var t = new ConcurrentHashMap<Object,Object>(); BiFunction<Object,Object,Object> f = t::put; f.apply(new R(1, "x"), "a"); return f.apply(new R(1, "x"), "b") + " " + t.get(new R(1, "x")); }); }
+    public static String ksNull() { return run(() -> { var m = new ConcurrentHashMap<Object,Object>(); m.put(new R(1, "x"), 1); return m.keySet().containsAll(Arrays.asList(new R(1, "x"), null)); }); }
+    public static String immMut() { return run(() -> { var m = new ConcurrentHashMap<Object,Object>(); var x = new Mut(1); var k = new AbstractMap.SimpleImmutableEntry<>(x, "v"); m.put(k, "v"); x.v = 2; return m.get(k) + " " + m.containsKey(k); }); }
+    public static String repPlain() { return run(() -> { var m = new Hashtable<Object,Object>(); m.put("k", "v"); return m.replace("k", "v", "w") + " " + m.remove("k", "w") + " " + m.remove("k", "w"); }); }
+    public static String repLoud() { return run(() -> { var m = new Hashtable<Object,Object>(); m.put("k", new Loud(1)); take(); return m.replace("k", new Loud(1), "w") + " " + m.get("k"); }); }
+    public static String weakHeld() { return run(() -> { var m = new WeakHashMap<Object,Object>(); m.put("a", "v"); var e = m.entrySet().iterator().next(); m.remove("z"); m.remove("a"); m.put("a", "w"); return e.getValue() + " " + m.get("a"); }); }
 }

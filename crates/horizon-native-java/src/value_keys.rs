@@ -28,6 +28,8 @@
 //! that keep `Object`'s members come here only for a collection that already
 //! has an index, to keep it in step.
 //!
+//! No garbage collection runs here, so a `WeakHashMap` keeps every entry.
+//!
 //! Counted instead of answered: two stored keys of one hash whose `equals`
 //! is jar code (which runs first depends on the bin), a key whose stored hash
 //! is not known, and a bulk call whose `equals` order follows an iteration
@@ -201,7 +203,9 @@ impl<H: Host> Runtime<'_, H> {
                 if self.pure_equality(value) {
                     return true;
                 }
-                let elements = if object_methods::is_map_entry(value) {
+                let elements = if let Some(held) = crate::host_optional::optional_present(value) {
+                    Some(vec![held])
+                } else if object_methods::is_map_entry(value) {
                     self.host
                         .map_entry_parts(value)
                         .map(|(key, entry)| vec![key, entry])
@@ -265,26 +269,34 @@ impl<H: Host> Runtime<'_, H> {
             (equals, "equals", object_methods::EQUALS),
             (hash_code, "hashCode", object_methods::HASH_CODE),
         ];
+        let Some(fields) = self.instance_fields(&class) else {
+            return false;
+        };
+        let nulls: Vec<&str> = fields
+            .iter()
+            .filter(|(field, _)| self.record_field(value, field) == Value::Ref(None))
+            .map(|(field, _)| field.name.as_str())
+            .collect();
         members.iter().all(|(owner, name, descriptor)| {
             owner
                 .as_ref()
-                .is_none_or(|owner| self.silent_method(&class, owner, name, descriptor, 0))
-        }) && self.instance_fields(&class).is_some_and(|fields| {
-            fields
-                .iter()
-                .all(|(field, _)| self.silent_key(&self.record_field(value, field), depth + 1))
-        })
+                .is_none_or(|owner| self.silent_method(&class, owner, name, descriptor, &nulls, 0))
+        }) && fields
+            .iter()
+            .all(|(field, _)| self.silent_key(&self.record_field(value, field), depth + 1))
     }
 
     /// Whether the method `name` of the jar class `owner`, run on an object
     /// of class `class`, writes nothing and calls only methods that do the
-    /// same.
+    /// same. `nulls` names the fields that hold `null`, which the method
+    /// must not dereference.
     fn silent_method(
         &self,
         class: &str,
         owner: &str,
         name: &str,
         descriptor: &str,
+        nulls: &[&str],
         depth: usize,
     ) -> bool {
         let Some(file) = self.class(owner) else {
@@ -300,13 +312,19 @@ impl<H: Host> Runtime<'_, H> {
             return false;
         };
         let (mut casts, mut tests, mut stores, mut arrays) = (false, false, false, false);
-        let mut pc = 0;
+        let (mut pc, mut last) = (0, 0);
         while pc < code.len() {
             let Some(length) = crate::reference_identity::instruction_length(code, pc) else {
                 return false;
             };
             let index = || Some(u16::from_be_bytes([*code.get(pc + 1)?, *code.get(pc + 2)?]));
             match code[pc] {
+                // Integer division and remainder throw for a zero divisor: only
+                // by a constant, which is pushed as one when it is not zero.
+                0x6c | 0x6d | 0x70 | 0x71 if !matches!(last, 0x02 | 0x04..=0x08 | 0x0a | 0x10..=0x14) =>
+                {
+                    return false;
+                }
                 // Constants, locals, the stack, arithmetic, branches,
                 // returns, `anewarray`, `arraylength`, `wide`.
                 0x00..=0x2d
@@ -324,8 +342,18 @@ impl<H: Host> Runtime<'_, H> {
                         return false;
                     };
                     arrays |= field.descriptor.starts_with('[');
+                    if nulls.contains(&field.name.as_str())
+                        && !null_tolerated(file, code, pc, &field.name)
+                    {
+                        return false;
+                    }
                 }
-                0xc0 => casts = true,
+                0xc0 => {
+                    casts = true;
+                    arrays |= index()
+                        .and_then(|at| class_name(&file.pool, at).ok())
+                        .is_none_or(|name| name.starts_with('['));
+                }
                 0xc1 => tests = true,
                 0xb6..=0xb9 => {
                     let Some(call) = index().and_then(|at| file.method_ref(at).ok()) else {
@@ -333,6 +361,7 @@ impl<H: Host> Runtime<'_, H> {
                     };
                     tests |= call.name == "getClass";
                     if quiet_jdk_call(&call.owner, &call.name) {
+                        last = code[pc];
                         pc += length;
                         continue;
                     }
@@ -352,6 +381,7 @@ impl<H: Host> Runtime<'_, H> {
                                     &next,
                                     &call.name,
                                     &call.descriptor,
+                                    nulls,
                                     depth + 1,
                                 )
                         );
@@ -361,6 +391,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 _ => return false,
             }
+            last = code[pc];
             pc += length;
         }
         // A cast no test guards can throw for another class's object, which
@@ -406,6 +437,12 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// An entry compared with itself asks its key and value their `equals`,
+    /// which [`Self::java_equals`] does not run for the same object.
+    fn unseen_self_equals(&self, stored: &Value, key: &Value) -> bool {
+        object_methods::is_map_entry(key) && identical(stored, key) && !self.silent_key(key, 0)
+    }
+
     /// The hash of a key that reached the collection by a path that did not
     /// ask for it, where asking now is unseen and cannot have changed.
     fn settled_hash(&mut self, value: &Value) -> Result<Option<i32>, NativeError> {
@@ -441,8 +478,8 @@ impl<H: Host> Runtime<'_, H> {
         // found without asking the rest of its bin.
         let marker = collection_item_marker(key);
         if table.stored_hash(&marker) == Some(hash)
-            && !matches!(self.equality_of(key), Equality::Jar { .. })
-            && self.host_collection_kind(key).is_none()
+            && !self.value_key(key)
+            && (rule != KeyRule::Hashtable || self.all_silent(&table.candidates(hash)))
         {
             return Ok(Lookup::Found(key.clone()));
         }
@@ -459,6 +496,9 @@ impl<H: Host> Runtime<'_, H> {
             {
                 return Ok(Lookup::Unknown);
             }
+            if self.value_key(key) && !self.own_identity_hash(key) && !self.stable_state(key, 0) {
+                return Ok(Lookup::Unknown);
+            }
             if rule == KeyRule::Hashtable && !self.java_equals(&stored, key)? {
                 return Ok(Lookup::Unknown);
             }
@@ -466,6 +506,9 @@ impl<H: Host> Runtime<'_, H> {
         }
         let null = Value::Ref(None);
         for stored in candidates {
+            if rule == KeyRule::Hashtable && self.unseen_self_equals(&stored, key) {
+                return Ok(Lookup::Unknown);
+            }
             // A `null` key (a `WeakHashMap`'s) is only ever itself.
             if *key == null || stored == null {
                 if *key == stored {
@@ -725,14 +768,21 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<(Lookup, Option<i32>), NativeError> {
         let rule = target.rule.unwrap_or(KeyRule::Concurrent);
         let marker = collection_item_marker(key);
-        let jar = matches!(self.equality_of(key), Equality::Jar { .. });
-        // The same marker is the same value (a `Path`, a game handle): no
-        // jar code to run, unless the key can change under its marker.
-        let same_marker = !jar && self.host_collection_kind(key).is_none();
+        // A key that is one marker per value (a string, a `Path`): the same
+        // marker is the same value, with no jar code to run.
+        let same_marker = !self.value_key(key);
+        // A `SimpleEntry` hashes its key and value, which can be set again or
+        // change: not modelled.
+        if rule != KeyRule::Array && self.changeable_entry(key)? {
+            return Ok((Lookup::Unknown, None));
+        }
         if rule == KeyRule::Array {
             let elements = self.collection_elements(&target.list)?;
             let null = Value::Ref(None);
             for stored in &elements {
+                if self.unseen_self_equals(stored, key) {
+                    return Ok((Lookup::Unknown, None));
+                }
                 let found = if *key == null {
                     *stored == null
                 } else {
@@ -754,7 +804,12 @@ impl<H: Host> Runtime<'_, H> {
         }
         if same_marker && table.contains(&marker) {
             let hash = table.stored_hash(&marker);
-            return Ok((Lookup::Found(key.clone()), hash));
+            // `Hashtable` asks every stored key of the hash its `equals`.
+            if rule != KeyRule::Hashtable
+                || hash.is_none_or(|hash| self.all_silent(&table.candidates(hash)))
+            {
+                return Ok((Lookup::Found(key.clone()), hash));
+            }
         }
         if self.identity_hashed(key)? {
             return Ok((self.identity_node(target, key)?, None));
@@ -859,6 +914,9 @@ impl<H: Host> Runtime<'_, H> {
         stored: &Value,
         value: Value,
     ) {
+        if self.keys_stale(target, table) {
+            return;
+        }
         let in_step = self.in_step(target, table);
         let Some(at) = self.entry_position(target, table, stored) else {
             return;
@@ -879,6 +937,9 @@ impl<H: Host> Runtime<'_, H> {
         hash: Option<i32>,
         value: Option<Value>,
     ) -> Result<(), NativeError> {
+        if self.keys_stale(target, table) {
+            return Ok(());
+        }
         let in_step = self.in_step(target, table);
         let before = (table.ordered(), table.capacity());
         if target.rule != Some(KeyRule::Array) {
@@ -911,6 +972,9 @@ impl<H: Host> Runtime<'_, H> {
         table: &mut HashTable,
         stored: &Value,
     ) -> Result<(), NativeError> {
+        if self.keys_stale(target, table) {
+            return Ok(());
+        }
         let in_step = self.in_step(target, table);
         let Some(at) = self.entry_position(target, table, stored) else {
             return Ok(());
@@ -954,11 +1018,39 @@ impl<H: Host> Runtime<'_, H> {
 
     /// The list and the table changed together.
     fn keys_synced(&mut self, target: &Target, table: &mut HashTable) {
-        self.keep_synced(&target.marker, table, true);
+        // A `HashMap` under a set orders the list by its bins, which these
+        // changes did not: the next call puts it back in order.
+        self.keep_synced(&target.marker, table, target.rule.is_some());
         if !matches!(target.rule, None | Some(KeyRule::Array)) {
             self.host
                 .index_collection_keys(&target.marker, if target.kind.map { 2 } else { 1 });
         }
+    }
+
+    /// Whether jar code run while the table was out changed the collection (a
+    /// `hashCode` that puts into its own map): what was looked up or would be
+    /// stored is then of another map.
+    fn keys_stale(&self, target: &Target, table: &HashTable) -> bool {
+        target.rule.is_some() && self.host.collection_generation(&target.marker) != table.synced
+    }
+
+    /// Puts the table of `target` back; `true` when it is stale, which the
+    /// next call rebuilds unless an inner one already stored its own.
+    fn close_keys(&mut self, target: &Target, mut table: HashTable) -> bool {
+        let mut stale = self.keys_stale(target, &table);
+        // A table stored meanwhile is that of a call made from jar code.
+        let inner = self.host.take_hash_table(&target.marker);
+        stale |= inner.is_some();
+        if stale {
+            if let Some(inner) = inner {
+                table = inner;
+            } else {
+                table.synced = None;
+                table.positions = None;
+            }
+        }
+        self.host.store_hash_table(&target.marker, table);
+        stale
     }
 
     /// `put`/`putIfAbsent`: the previous value. `None` when unknown.
@@ -1152,7 +1244,8 @@ impl<H: Host> Runtime<'_, H> {
                 if args
                     .iter()
                     .any(|value| *value == Value::Ref(None) || self.value_key(value))
-                    || self.indexes_keys(receiver) => {}
+                    || self.indexes_keys(receiver)
+                    || self.asks_stored_values(receiver, &r.name, args) => {}
             _ => return Ok(None),
         }
         if let Some(marker) = expect_ref(receiver).cloned()
@@ -1201,14 +1294,55 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             self.value_map_member(r, receiver, &target, &mut table, args)
         };
-        self.host.store_hash_table(&target.marker, table);
+        // `CopyOnWriteArraySet.contains` reads the array it started with.
+        let snapshot = target.rule == Some(KeyRule::Array) && r.name == "contains";
+        if self.close_keys(&target, table) && !snapshot {
+            return self.count_and_continue(r);
+        }
         answer
+    }
+
+    /// Whether the call is one of a `Hashtable` that compares by the stored
+    /// value's `equals`, and a value it asks has its own: any value for a
+    /// search, the key's for `remove(k, v)` and `replace(k, v, w)`.
+    fn asks_stored_values(&mut self, map: &Value, name: &str, args: &[Value]) -> bool {
+        let search = match (name, args.len()) {
+            ("contains" | "containsValue", 1) => true,
+            ("remove", 2) | ("replace", 3) => false,
+            _ => return false,
+        };
+        if self.host_collection_class(map).as_deref() != Some("java/util/Hashtable") {
+            return false;
+        }
+        if search {
+            return self.collection_elements(map).is_ok_and(|entries| {
+                entries
+                    .iter()
+                    .skip(1)
+                    .step_by(2)
+                    .any(|value| self.value_key(value))
+            });
+        }
+        let get = MethodRef {
+            owner: "java/util/Hashtable".into(),
+            name: "get".into(),
+            descriptor: "(Ljava/lang/Object;)Ljava/lang/Object;".into(),
+        };
+        self.host
+            .invoke_instance(&get, map, &args[..1])
+            .is_ok_and(|value| self.value_key(&value))
     }
 
     /// Whether `map` has an index of its keys, which every member that looks
     /// one up or changes the list then keeps in step.
     fn indexes_keys(&mut self, map: &Value) -> bool {
-        let Some(marker) = expect_ref(map) else {
+        // A set over a map is indexed where its map is.
+        let source = self
+            .host
+            .is_set_from_map(map)
+            .then(|| self.host.set_from_map_source(map))
+            .flatten();
+        let Some(marker) = expect_ref(source.as_ref().unwrap_or(map)) else {
             return false;
         };
         let Some(table) = self.host.take_hash_table(marker) else {
@@ -1335,6 +1469,19 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(true);
         }
+        if self.asks_stored_values(&target.list, name, args) {
+            return Ok(true);
+        }
+        // `putAll` into a map that takes no `null`.
+        if let ("putAll", [source]) = (name, args)
+            && matches!(target.rule, Some(KeyRule::Concurrent | KeyRule::Hashtable))
+            && self.host_collection_kind(source) == Some(CollectionKind::Map)
+            && self
+                .collection_elements(source)?
+                .contains(&Value::Ref(None))
+        {
+            return Ok(true);
+        }
         Ok(match (name, args) {
             ("putAll" | "addAll" | "containsAll" | "removeAll" | "retainAll", [source]) => {
                 let source_step = if self.host_collection_kind(source) == Some(CollectionKind::Map)
@@ -1391,6 +1538,9 @@ impl<H: Host> Runtime<'_, H> {
                 Some(removed) => Ok(Some(removed.unwrap_or(null))),
                 None => self.count_and_continue(r),
             },
+            ("remove", [_, value]) if rule == KeyRule::Concurrent && *value == null => {
+                boolean(false)
+            }
             ("remove", [key, value]) => match self.target_find(target, table, key)? {
                 None => self.count_and_continue(r),
                 Some(None) => boolean(false),
@@ -1398,6 +1548,10 @@ impl<H: Host> Runtime<'_, H> {
                     let current = self.entry_value(target, table, &stored);
                     let matches = self.value_matches(rule, value, &current)?;
                     if matches {
+                        // A `null` value is asked for with `containsKey` too.
+                        if rule == KeyRule::Weak && current == null && !self.silent_key(key, 0) {
+                            self.target_find(target, table, key)?;
+                        }
                         // `Map.remove(k, v)`: `remove(k)` looks again.
                         if rule == KeyRule::Weak && !self.silent_key(key, 0) {
                             self.target_find(target, table, key)?;
@@ -1418,6 +1572,9 @@ impl<H: Host> Runtime<'_, H> {
                     Some(None) => Ok(Some(null)),
                     Some(Some(stored)) => {
                         let old = self.entry_value(target, table, &stored);
+                        if rule == KeyRule::Weak && old == null && !self.silent_key(key, 0) {
+                            self.target_find(target, table, key)?;
+                        }
                         self.set_entry_value(target, table, &stored, value.clone());
                         Ok(Some(old))
                     }
@@ -1430,6 +1587,9 @@ impl<H: Host> Runtime<'_, H> {
                     let current = self.entry_value(target, table, &stored);
                     let matches = self.value_matches(rule, expected, &current)?;
                     if matches {
+                        if rule == KeyRule::Weak && current == null && !self.silent_key(key, 0) {
+                            self.target_find(target, table, key)?;
+                        }
                         if rule == KeyRule::Weak && !self.silent_key(key, 0) {
                             self.target_find(target, table, key)?;
                         }
@@ -1460,6 +1620,9 @@ impl<H: Host> Runtime<'_, H> {
             ("putAll", [source]) => {
                 if self.host_collection_kind(source) != Some(CollectionKind::Map) {
                     return Ok(None);
+                }
+                if self.copy_order_unknown(source)? {
+                    return self.count_and_continue(r);
                 }
                 let entries = self.collection_elements(source)?;
                 // `m.putAll(m)`, also through a wrapper: its table is `table`.
@@ -1511,10 +1674,14 @@ impl<H: Host> Runtime<'_, H> {
         }
         let mine = self.collection_elements(&target.list)?;
         let theirs = self.collection_elements(other)?;
+        let silent = self.all_silent(&mine) && self.all_silent(&theirs);
         if mine.len() != theirs.len() {
+            // `ConcurrentHashMap.equals` compares entries before it answers.
+            if !silent && target.rule == Some(KeyRule::Concurrent) && !theirs.is_empty() {
+                return self.count_and_continue(r);
+            }
             return boolean(false);
         }
-        let silent = self.all_silent(&mine) && self.all_silent(&theirs);
         // Which entry is compared first follows an unmodelled order.
         if !silent && mine.len() > 2 {
             return self.count_and_continue(r);
@@ -1527,6 +1694,13 @@ impl<H: Host> Runtime<'_, H> {
                 return self.count_and_continue(r);
             };
             let equal = if *value == null {
+                // `get`, then `containsKey`.
+                if target.rule == Some(KeyRule::Weak)
+                    && !self.silent_key(key, 0)
+                    && self.other_map_get(other, key)?.is_none()
+                {
+                    return self.count_and_continue(r);
+                }
                 present && found == null
             } else if concurrent {
                 found != null && (identical(&found, value) || self.java_equals(&found, value)?)
@@ -1568,8 +1742,8 @@ impl<H: Host> Runtime<'_, H> {
         {
             let table = self.open_keys(&target)?;
             let found = self.target_find(&target, &table, element);
-            self.host.store_hash_table(&target.marker, table);
-            return Ok(found?.map(|found| found.is_some()));
+            let stale = self.close_keys(&target, table);
+            return Ok(found?.filter(|_| !stale).map(|found| found.is_some()));
         }
         // `Set.of` finds an equal element by its hash: a scan answers the same
         // where no comparison can be seen.
@@ -1591,6 +1765,15 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         self.hash_aware_contains(source, element)
+    }
+
+    /// Whether putting the entries of the map `source` one by one can show
+    /// an order that its list does not have.
+    pub(crate) fn copy_order_unknown(&mut self, source: &Value) -> Result<bool, NativeError> {
+        let entries = self.collection_elements(source)?;
+        Ok(entries.len() > 2
+            && !entries.iter().step_by(2).all(|key| self.silent_key(key, 0))
+            && self.source_order_unknown(source)?)
     }
 
     /// Whether `collection`'s keys are the ones `target` holds.
@@ -1623,14 +1806,16 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         let mut table = self.open_keys(&target)?;
-        let found = self.target_find(&target, &table, key);
+        let found = self
+            .target_find(&target, &table, key)
+            .map(|found| found.filter(|_| !self.keys_stale(&target, &table)));
         let answer = found.map(|found| {
             found.map(|found| match found {
                 Some(stored) => (true, self.entry_value(&target, &mut table, &stored)),
                 None => (false, Value::Ref(None)),
             })
         });
-        self.host.store_hash_table(&target.marker, table);
+        self.close_keys(&target, table);
         answer.map(Some)
     }
 
@@ -1686,10 +1871,7 @@ impl<H: Host> Runtime<'_, H> {
             .step_by(step)
             .collect();
         let silent = self.all_silent(&mine) && self.all_silent(&theirs);
-        if !silent
-            && theirs.len() > 1
-            && (self.random_order(source) || self.identity_set_order_unknown(source))
-        {
+        if !silent && theirs.len() > 1 && self.source_order_unknown(source)? {
             return self.count_and_continue(r);
         }
         // These maps throw part-way through a `null` element.
@@ -1705,7 +1887,18 @@ impl<H: Host> Runtime<'_, H> {
         match r.name.as_str() {
             "addAll" => {
                 for element in &theirs {
-                    let Some(added) = self.target_add(target, table, element)? else {
+                    let added = self.target_add(target, table, element);
+                    // `CopyOnWriteArraySet` swaps its array in at the end: a
+                    // throw leaves it as it was.
+                    if added.is_err()
+                        && target.rule == Some(KeyRule::Array)
+                        && !self.keys_stale(target, table)
+                        && let Some(list) = self.host.collection_vec_mut(&target.marker)
+                    {
+                        list.truncate(mine.len());
+                        self.keys_synced(target, table);
+                    }
+                    let Some(added) = added? else {
                         return self.count_and_continue(r);
                     };
                     changed |= added;
@@ -1733,6 +1926,15 @@ impl<H: Host> Runtime<'_, H> {
                         Some(KeyRule::Array) => false,
                         _ => mine.len() > theirs.len(),
                     };
+                // An empty map with no table yet hashes nothing, and whether it
+                // has one is not kept.
+                if by_argument
+                    && !silent
+                    && mine.is_empty()
+                    && target.rule == Some(KeyRule::Concurrent)
+                {
+                    return self.count_and_continue(r);
+                }
                 if by_argument {
                     for element in &theirs {
                         let Some(removed) = self.target_remove(target, table, element)? else {
@@ -1798,17 +2000,19 @@ impl<H: Host> Runtime<'_, H> {
             .step_by(step)
             .collect();
         let theirs = self.collection_elements(other)?;
-        if mine.len() != theirs.len() {
+        let silent = self.all_silent(&mine) && self.all_silent(&theirs);
+        // `CopyOnWriteArraySet.equals` compares no sizes, and a
+        // `ConcurrentHashMap`'s key set looks elements up before it answers.
+        if mine.len() != theirs.len()
+            && target.rule != Some(KeyRule::Array)
+            && (silent || target.rule != Some(KeyRule::Concurrent) || theirs.is_empty())
+        {
             return boolean(false);
         }
         if self.shares_keys(other, target) {
             return boolean(true);
         }
-        let silent = self.all_silent(&mine) && self.all_silent(&theirs);
-        if !silent
-            && theirs.len() > 1
-            && (self.random_order(other) || self.identity_set_order_unknown(other))
-        {
+        if !silent && theirs.len() > 1 && self.source_order_unknown(other)? {
             return self.count_and_continue(r);
         }
         // `CopyOnWriteArraySet.equals` matches each element once.
@@ -1817,7 +2021,7 @@ impl<H: Host> Runtime<'_, H> {
             for element in &theirs {
                 let mut matched = None;
                 for (index, held) in open.iter().enumerate() {
-                    if self.java_equals(element, held)? {
+                    if self.objects_equals(element, held)? {
                         matched = Some(index);
                         break;
                     }
@@ -1827,13 +2031,10 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 open.remove(index);
             }
-            return boolean(true);
+            return boolean(open.is_empty());
         }
         // `ConcurrentHashMap`'s key set checks both ways round.
         let both = !silent && target.rule == Some(KeyRule::Concurrent);
-        if both && mine.len() > 1 {
-            return self.count_and_continue(r);
-        }
         for element in &theirs {
             let Some(found) = self.target_find(target, table, element)? else {
                 return self.count_and_continue(r);
@@ -1843,6 +2044,10 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         if both {
+            // The other way round is in the set's own order.
+            if mine.len() > 1 {
+                return self.count_and_continue(r);
+            }
             for element in &mine {
                 let Some(found) = self.source_contains(other, element)? else {
                     return self.count_and_continue(r);
@@ -1897,28 +2102,80 @@ impl<H: Host> Runtime<'_, H> {
             } else if element == Value::Ref(None) {
                 return Ok(Some(Value::Int(0)));
             } else {
-                let Some((key, value)) = self.host.map_entry_parts(&element) else {
+                let parts = match self.host.map_entry_parts(&element) {
+                    Some(parts) => Some(parts),
+                    None => self.simple_entry_parts(&element)?,
+                };
+                let Some((key, value)) = parts else {
+                    // An entry of the jar's own class.
+                    if self
+                        .interpreted_object_class(&element)
+                        .is_some_and(|class| self.class_is_instance(&class, "java/util/Map$Entry"))
+                    {
+                        return self.count_and_continue(r);
+                    }
                     return Ok(None);
                 };
                 pairs.push((key, Some(value)));
             }
         }
         let rule = target.rule.unwrap_or(KeyRule::Concurrent);
-        if kind == "keySet"
-            && rule != KeyRule::Weak
-            && pairs.iter().any(|(key, _)| *key == Value::Ref(None))
-        {
-            return Err(null_key_hash());
-        }
+        // `Hashtable` hashes a `null` key and throws where it comes to it, as
+        // the other's key set does.
+        let throws = rule == KeyRule::Hashtable || rule == KeyRule::Concurrent && kind == "keySet";
         if !pairs.iter().any(|(key, value)| {
-            self.value_key(key) || value.as_ref().is_some_and(|value| self.value_key(value))
+            throws && *key == Value::Ref(None)
+                || rule != KeyRule::Concurrent && *value == Some(Value::Ref(None))
+                || self.value_key(key)
+                || value.as_ref().is_some_and(|value| self.value_key(value))
         }) {
             return Ok(None);
         }
+        // Which element is looked up first follows the argument's own order.
+        if let [source] = args
+            && r.name == "containsAll"
+            && pairs.len() > 1
+            && !pairs.iter().all(|(key, _)| self.silent_key(key, 0))
+            && self.source_order_unknown(source)?
+        {
+            return self.count_and_continue(r);
+        }
         let mut table = self.open_keys(&target)?;
         let answer = self.view_holds(r, &target, &mut table, &pairs);
-        self.host.store_hash_table(&target.marker, table);
+        if self.close_keys(&target, table) {
+            return self.count_and_continue(r);
+        }
         answer
+    }
+
+    /// Whether `value` is an `AbstractMap.SimpleEntry` the jar made, or a
+    /// `SimpleImmutableEntry` of a key or value whose hash can change.
+    fn changeable_entry(&mut self, value: &Value) -> Result<bool, NativeError> {
+        let class =
+            crate::jar_object::instance_key(value).and_then(crate::jar_object::marker_class);
+        Ok(match class {
+            Some(crate::host_map_entry::SIMPLE_ENTRY) => true,
+            Some(crate::host_map_entry::SIMPLE_IMMUTABLE_ENTRY) => {
+                !self.simple_entry_parts(value)?.is_some_and(|(key, held)| {
+                    self.stable_state(&key, 1) && self.stable_state(&held, 1)
+                })
+            }
+            _ => false,
+        })
+    }
+
+    /// The key and value of an `AbstractMap.SimpleEntry` (or its immutable
+    /// sibling) the jar made.
+    fn simple_entry_parts(&mut self, entry: &Value) -> Result<Option<(Value, Value)>, NativeError> {
+        let mut part = |name: &str| {
+            let get = MethodRef {
+                owner: "java/util/Map$Entry".into(),
+                name: name.into(),
+                descriptor: "()Ljava/lang/Object;".into(),
+            };
+            self.invoke_simple_entry(&get, Some(entry), &[])
+        };
+        Ok(part("getKey")?.zip(part("getValue")?))
     }
 
     fn view_holds(
@@ -1930,6 +2187,18 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         let rule = target.rule.unwrap_or(KeyRule::Concurrent);
         for (key, value) in pairs {
+            if *key == Value::Ref(None) {
+                // A `ConcurrentHashMap`'s entry set answers `false` at once.
+                match rule {
+                    KeyRule::Hashtable => return Err(null_key_hash()),
+                    // `containsAll` answers `false` for a `null` itself.
+                    KeyRule::Concurrent if value.is_none() && r.name == "contains" => {
+                        return Err(null_key_hash());
+                    }
+                    KeyRule::Concurrent => return Ok(Some(Value::Int(0))),
+                    _ => {}
+                }
+            }
             let Some(found) = self.target_find(target, table, key)? else {
                 return self.count_and_continue(r);
             };
@@ -1945,18 +2214,37 @@ impl<H: Host> Runtime<'_, H> {
                 self.java_equals(&stored, key)?;
             }
             let current = self.entry_value(target, table, &stored);
-            if !self.value_matches(rule, value, &current)? {
+            // These entry sets ask the stored value about a `null` too.
+            let matches = if *value == Value::Ref(None)
+                && current != Value::Ref(None)
+                && rule != KeyRule::Concurrent
+            {
+                self.java_equals(&current, value)?
+            } else {
+                self.value_matches(rule, value, &current)?
+            };
+            if !matches {
                 return Ok(Some(Value::Int(0)));
             }
         }
         Ok(Some(Value::Int(1)))
     }
 
-    /// Whether the order `source` hands its entries over in is unknown.
+    /// Whether the order `source` hands its entries over in is unknown: that
+    /// of the map behind it, where `source` is a view or a wrapper of one.
     fn source_order_unknown(&mut self, source: &Value) -> Result<bool, NativeError> {
-        if self.random_order(source) {
+        if self.random_order(source) || self.identity_set_order_unknown(source) {
             return Ok(true);
         }
+        let root = self.root_map_of_view(source.clone()).0;
+        let viewed = expect_ref(&root)
+            .filter(|marker| self.host.is_view_copy(marker))
+            .and_then(|marker| self.host.view_copy_source(marker))
+            .map(|map| {
+                self.root_map_of_view(crate::jar_object::stored_value(&map))
+                    .0
+            });
+        let source = viewed.as_ref().unwrap_or(&root);
         if let Some(unknown) = self.laid_out_unknown(source)? {
             return Ok(unknown);
         }
@@ -2093,7 +2381,9 @@ impl<H: Host> Runtime<'_, H> {
             &mut table,
             std::slice::from_ref(source),
         );
-        self.host.store_hash_table(&target.marker, table);
+        if self.close_keys(&target, table) {
+            return self.count_and_continue(r);
+        }
         answer.map(|_| Some(Value::Void))
     }
 
@@ -2129,7 +2419,9 @@ impl<H: Host> Runtime<'_, H> {
             descriptor: r.descriptor.clone(),
         };
         let answer = self.value_set_member(&add, receiver, &target, &mut table, args);
-        self.host.store_hash_table(&target.marker, table);
+        if self.close_keys(&target, table) {
+            return self.count_and_continue(r);
+        }
         answer.map(|_| Some(Value::Void))
     }
 
@@ -2150,6 +2442,7 @@ impl<H: Host> Runtime<'_, H> {
         let mut table = self.open_keys(&target)?;
         let found = self.value_find(&target, &table, key, false);
         let answer = match found {
+            Ok(_) if self.keys_stale(&target, &table) => Ok(Some(None)),
             Ok((Lookup::Found(stored), hash)) => Ok(Some(
                 self.entry_position(&target, &mut table, &stored)
                     .map(|at| (Some(at / 2), hash)),
@@ -2164,8 +2457,8 @@ impl<H: Host> Runtime<'_, H> {
             Ok((Lookup::Unknown, _)) => Ok(Some(None)),
             Err(error) => Err(error),
         };
-        self.host.store_hash_table(&target.marker, table);
-        answer
+        let stale = self.close_keys(&target, table);
+        answer.map(|answer| if stale { Some(None) } else { answer })
     }
 
     /// What `compute*`/`merge` leaves in `map`: the new `value` (`None`: the
@@ -2249,19 +2542,61 @@ fn check_sizes(rule: KeyRule, capacity: Option<i32>, load: f32) -> Result<(), Na
     Ok(())
 }
 
+/// Whether the `null` the `getfield` at `at` reads of the field `name` is
+/// never dereferenced: the method tests that field against `null` itself, or
+/// this value only goes into a varargs array, a reference comparison or a
+/// method of `Objects`.
+fn null_tolerated(file: &ClassFile, code: &[u8], at: usize, name: &str) -> bool {
+    let guarded = |at: usize| matches!(code.get(at + 3), Some(0xc6 | 0xc7));
+    let mut pc = 0;
+    while pc < code.len() {
+        let Some(length) = crate::reference_identity::instruction_length(code, pc) else {
+            return false;
+        };
+        let index = |pc: usize| Some(u16::from_be_bytes([*code.get(pc + 1)?, *code.get(pc + 2)?]));
+        if code[pc] == 0xb4
+            && guarded(pc)
+            && index(pc)
+                .and_then(|index| file.field_ref(index).ok())
+                .is_some_and(|field| field.name == name)
+        {
+            return true;
+        }
+        pc += length;
+    }
+    // Past what loads the other operand: locals, casts and its fields.
+    let mut next = at + 3;
+    loop {
+        match code.get(next) {
+            Some(0x2a..=0x2d) => next += 1,
+            Some(0x19) => next += 2,
+            Some(0xc0) => next += 3,
+            // A field read right after the load of its object; right after
+            // the first read it dereferences the `null`.
+            Some(0xb4) if next > at + 3 => next += 3,
+            _ => break,
+        }
+    }
+    match code.get(next) {
+        Some(0x53 | 0xa5 | 0xa6) => true,
+        Some(0xb8) => code
+            .get(next + 1..next + 3)
+            .and_then(|index| {
+                file.method_ref(u16::from_be_bytes([index[0], index[1]]))
+                    .ok()
+            })
+            .is_some_and(|call| call.owner == "java/util/Objects"),
+        _ => false,
+    }
+}
+
 /// The JDK methods a silent `equals` or `hashCode` may call.
 fn quiet_jdk_call(owner: &str, name: &str) -> bool {
     match owner {
         "java/lang/Object" => matches!(name, "getClass" | "hashCode" | "equals"),
         "java/lang/String" => matches!(
             name,
-            "hashCode"
-                | "equals"
-                | "equalsIgnoreCase"
-                | "compareTo"
-                | "length"
-                | "charAt"
-                | "isEmpty"
+            "hashCode" | "equals" | "equalsIgnoreCase" | "compareTo" | "length" | "isEmpty"
         ),
         "java/lang/Boolean"
         | "java/lang/Byte"
