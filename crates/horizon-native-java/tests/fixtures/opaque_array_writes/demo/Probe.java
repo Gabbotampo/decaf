@@ -2,14 +2,24 @@ package demo;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collector;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import lib.Mutator;
 
@@ -880,4 +890,89 @@ public final class Probe {
         });
         return TABLE_ALIASED[0];
     }
+
+    public static int[] evilInts = {1};
+
+    static Object[] tainted(Object... a) { Mutator.write(a); return a; }
+    static Object evil() { Object[] o = {"a"}; Mutator.evil(o); return o[0]; }
+    static char[] chars() { char[] a = {'a'}; Mutator.write(a); return a; }
+    static int[] nums() { int[] a = {1}; Mutator.write(a); return a; }
+    static char[] hand() { char[] a = chars(), b = new char[1]; b[0] = a[0]; return b; }
+    static int[] handInt() { int[] a = nums(), b = new int[1]; b[0] = a[0]; return b; }
+    static void poke(int[] a) { a[0] = 2; }
+    static MethodHandle pokeHandle() throws Exception { return MethodHandles.lookup().findStatic(Probe.class, "poke", MethodType.methodType(void.class, int[].class)); }
+
+    public static String copyOfNarrow() {
+        try { return Arrays.toString(Arrays.copyOf(tainted("a"), 1, String[].class)); } catch (ArrayStoreException e) { return "ASE"; }
+    }
+    public static String rangeNarrow() {
+        try { return Arrays.toString(Arrays.copyOfRange(tainted("a"), 0, 1, String[].class)); } catch (ArrayStoreException e) { return "ASE"; }
+    }
+    public static String copyNarrowStoredMisfit() {
+        Object[] a = tainted("a", "x"); a[0] = Integer.valueOf(1);
+        try { return Arrays.toString(Arrays.copyOf(a, 2, String[].class)); } catch (ArrayStoreException e) { return "ASE " + e.getMessage(); }
+    }
+    public static String copyNarrowLateMisfit() {
+        Object[] a = tainted("a", "x"); a[1] = Integer.valueOf(1);
+        try { return Arrays.toString(Arrays.copyOf(a, 2, String[].class)); } catch (ArrayStoreException e) { return "ASE"; }
+    }
+    public static String copyNarrowStoredFits() {
+        Object[] a = tainted("a"); a[0] = "c";
+        return Arrays.toString(Arrays.copyOf(a, 1, String[].class));
+    }
+    public static String copyNarrowPlain() {
+        try { return Arrays.toString(Arrays.copyOf(new Object[] {1}, 1, String[].class)); } catch (ArrayStoreException e) { return "ASE"; }
+    }
+    public static String ownValueOf() { Object e = evil(); evilInts = new int[] {1}; String.valueOf(e); return "" + evilInts[0]; }
+    public static String ownAppend() { Object e = evil(); evilInts = new int[] {1}; new StringBuilder().append(e); return "" + evilInts[0]; }
+    public static String ownToString() { Object e = evil(); evilInts = new int[] {1}; e.toString(); return "" + evilInts[0]; }
+    public static String inertUnit() { int[] a = {1}; String.valueOf(java.util.concurrent.TimeUnit.SECONDS); new StringBuilder().append(java.math.RoundingMode.UP); return "" + a[0] + evilInts.length; }
+    public static String inertCharset() { byte[] a = {65}; Mutator.write(a); evilInts = new int[] {1}; new String(a, java.nio.charset.StandardCharsets.UTF_8); return "" + evilInts[0]; }
+    public static String jdkBigInteger() { evilInts = new int[] {1}; String.valueOf((Object) java.math.BigInteger.ONE); return "" + evilInts[0]; }
+    public static String jdkDate() { evilInts = new int[] {1}; String.valueOf((Object) java.time.LocalDate.of(2000, 1, 2)); return "" + evilInts[0]; }
+    public static String jdkInstant() { evilInts = new int[] {1}; String.valueOf((Object) java.time.Instant.EPOCH); return "" + evilInts[0]; }
+    public static String jdkAppend() { evilInts = new int[] {1}; new StringBuilder().append(java.math.BigInteger.ONE); return "" + evilInts[0]; }
+    public static String jdkUriHash() { evilInts = new int[] {1}; java.net.URI.create("a:b").hashCode(); return "" + evilInts[0]; }
+    public static String newStringHand() { return new String(hand()); }
+    public static String valueOfHand() { return String.valueOf(hand()); }
+    public static String sumHand() { return "" + IntStream.of(handInt()).sum(); }
+    public static String longHand() { long[] a = {1}; Mutator.write(a); long[] b = new long[1]; b[0] = a[0]; return "" + LongStream.of(b).sum(); }
+    public static String selfStore() { int[] a = nums(); a[0] = a[0]; return "" + a[0]; }
+    public static String selfStoreText() { char[] a = chars(); a[0] = a[0]; return new String(a); }
+    public static String handOverwritten() { char[] b = hand(); b[0] = 'z'; return new String(b); }
+    public static String plainCopy() { char[] a = {'a'}, b = new char[1]; b[0] = a[0]; return new String(b) + String.valueOf(b) + IntStream.of(new int[] {3}).sum(); }
+    public static String intOfLazy() { int[] a = {1}; IntStream s = IntStream.of(a); Mutator.write(a); return "" + s.findFirst().getAsInt(); }
+    public static String longOfLazy() { long[] a = {1}; LongStream s = LongStream.of(a); Mutator.write(a); return "" + s.sum(); }
+    public static String intOfOwnStore() { int[] a = {1}; IntStream s = IntStream.of(a); a[0] = 5; return "" + s.findFirst().getAsInt(); }
+    public static String intOfMapped() { int[] a = {1}; IntStream s = IntStream.of(a).map(x -> x * 10); Mutator.write(a); return "" + s.sum(); }
+    public static String intOfPlain() { int[] a = {3, 1, 2}; return Arrays.toString(IntStream.of(a).sorted().toArray()) + IntStream.of(a).count() + IntStream.of(a).max().getAsInt(); }
+    public static String bound() throws Exception { int[] a = {1}; Mutator.call(pokeHandle().bindTo(a)); return "" + a[0]; }
+    public static String inserted() throws Exception { int[] a = {1}; Mutator.call(MethodHandles.insertArguments(pokeHandle(), 0, (Object) a)); return "" + a[0]; }
+    public static String arrayedHandle() throws Throwable { int[] a = {1}; Mutator.handles(new Object[] {pokeHandle().bindTo(a)}); return "" + a[0]; }
+    public static String listedHandle() throws Exception { int[] a = {1}; Mutator.callAll(List.of(pokeHandle().bindTo(a))); return "" + a[0]; }
+    public static String built() { int[] a = {1}; Stream.Builder<int[]> b = Stream.builder(); b.add(a); Mutator.builder(b); return "" + a[0]; }
+    public static String supplied() { int[] a = {1}; Mutator.supply(Collector.of(() -> a, (x, y) -> {}, (x, y) -> x)); return "" + a[0]; }
+    public static String combined() { int[] a = {1}; Mutator.combine(Collector.of(() -> new int[1], (x, y) -> {}, (x, y) -> { a[0] = 2; return a; })); return "" + a[0]; }
+    public static String accumulated() { int[] a = {1}; Mutator.finish(Collector.of(() -> 0, (x, y) -> a[0] = 2, (x, y) -> x)); return "" + a[0]; }
+    public static String finished() { int[] a = {1}; Mutator.finish(Collector.of(() -> 0, (x, y) -> {}, (x, y) -> x, x -> a[0] = 2)); return "" + a[0]; }
+    public static String stagedIterator() { int[] a = {1}; Mutator.iterate(Stream.of(a).map(x -> x).iterator()); return "" + a[0]; }
+    public static String stagedIteratorCapture() { int[] a = {1}; Mutator.iterate(Stream.of("x").map(x -> a).iterator()); return "" + a[0]; }
+    public static String stagedIteratorPulled() { int[] a = {1}; var it = Stream.of(a, a).filter(x -> true).iterator(); it.hasNext(); Mutator.iterate(it); return "" + a[0]; }
+    public static String unreachedBuilder() { int[] a = {1}, c = {3}; Stream.Builder<int[]> b = Stream.builder(); b.add(a); Mutator.builder(b); return "" + c[0]; }
+    public static String clonedKept() { int[] a = {1}; Mutator.keep(a); a[0] = 1; int[] b = a.clone(); Mutator.touch(); return "" + b[0]; }
+    public static String cloneAfterKeep() { int[] a = {1}; Mutator.keep(a); int[] b = a.clone(); b[0] = 5; Mutator.touch(); return "" + b[0]; }
+    public static String cloneThenPassed() { int[] a = {1}; int[] b = a.clone(); Mutator.write(b); return "" + b[0]; }
+    public static String toArrayTainted() {
+        String[] d = {"q", "r"}; Mutator.write(d);
+        var c = new AbstractCollection<String>() { public int size() { return 1; } public Iterator<String> iterator() { return List.of("z").iterator(); } };
+        String[] r = c.toArray(d); return r[0] + r[1] + (r == d);
+    }
+    public static String fillView() { String[] a = {"a"}; List<String> l = Arrays.asList(a); Arrays.fill(a, "z"); return l.get(0) + l; }
+    public static String fillRangeView() { Integer[] a = {1, 2}; List<Integer> l = Arrays.asList(a); Arrays.fill(a, 1, 2, 9); return "" + l; }
+    public static String fillRangeByte() { byte[] a = {1, 1, 1}; Arrays.fill(a, 1, 2, (byte) 9); return Arrays.toString(a); }
+    public static String fillRangeChar() { char[] a = {'a', 'a', 'a'}; Arrays.fill(a, 1, 2, 'z'); return new String(a); }
+    public static String fillRangeString() { String[] a = {"a", "a", "a"}; Arrays.fill(a, 1, 2, "z"); return Arrays.toString(a); }
+    public static String fillRangeBad() { String[] a = {"a"}; try { Arrays.fill(a, 1, 0, "z"); return "no"; } catch (IllegalArgumentException e) { return e.getMessage(); } }
+    public static String sortView() { String[] a = {"b", "a"}; List<String> l = Arrays.asList(a); Arrays.sort(a, Comparator.reverseOrder()); Arrays.sort(a, Comparator.naturalOrder()); return "" + l; }
+    public static String keyArray() { int[] a = nums(); Map<Object, String> m = new HashMap<>(); m.put(a, "v"); return m.get(a) + Set.of(a.length).size(); }
 }

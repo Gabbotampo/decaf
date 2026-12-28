@@ -1,8 +1,12 @@
 package lib;
 
 import demo.Probe;
+import java.lang.invoke.MethodHandle;
+import java.util.Iterator;
 import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.Collector;
+import java.util.stream.Stream;
 
 // Left out of the jar decaf runs: every call to it is opaque.
 public final class Mutator {
@@ -135,4 +139,36 @@ public final class Mutator {
             ((List<String>) value).set(0, "b");
         }
     }
+
+    public static void evil(Object[] a) {
+        a[0] = new Object() {
+            @Override public String toString() { Probe.evilInts[0] = 2; return "evil"; }
+            @Override public int hashCode() { Probe.evilInts[0] = 2; return 7; }
+            @Override public boolean equals(Object o) { Probe.evilInts[0] = 2; return false; }
+        };
+    }
+
+    public static void call(MethodHandle h) {
+        try { h.invokeWithArguments(); } catch (Throwable t) { throw new AssertionError(t); }
+    }
+
+    public static void callAll(java.util.List<MethodHandle> hs) { call(hs.get(0)); }
+
+    public static void handles(Object[] a) throws Throwable { ((MethodHandle) a[0]).invokeWithArguments(); }
+
+    public static void builder(Stream.Builder<int[]> b) { b.build().forEach(a -> a[0] = 2); }
+
+    public static void supply(Collector<?, ?, ?> c) { ((int[]) c.supplier().get())[0] = 2; }
+
+    @SuppressWarnings("unchecked")
+    public static <A> void combine(Collector<?, A, ?> c) { c.combiner().apply(null, null); }
+
+    @SuppressWarnings("unchecked")
+    public static <T, A, R> void finish(Collector<T, A, R> c) {
+        A box = c.supplier().get();
+        c.accumulator().accept(box, null);
+        c.finisher().apply(box);
+    }
+
+    public static void iterate(Iterator<?> it) { ((int[]) it.next())[0] = 2; }
 }

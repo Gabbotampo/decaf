@@ -341,6 +341,16 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 walk.extend(handle.held());
+                // A bound handle keeps its arguments in its key alone.
+                if matches!(handle.kind(), HostKind::MethodHandle | HostKind::CallSite) {
+                    match method_handles::bound_values(handle.key()) {
+                        Some(values) => walk.extend(&values),
+                        None => walk.exhausted = true,
+                    }
+                }
+                self.stream_handle_reachable(&value, &mut |child| {
+                    walk.push(child);
+                });
                 // A method reference can capture an iterator (e.g. it::remove)
                 // whose backing collection is just as reachable as a direct capture.
                 let origin = match handle.kind() {

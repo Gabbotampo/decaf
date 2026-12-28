@@ -60,18 +60,21 @@ impl<H: Host> Runtime<'_, H> {
         let Some(class) = self.class(owner) else {
             return false;
         };
-        class.fields.iter().any(|declared| {
+        let compiler_made = class.fields.iter().any(|declared| {
             declared.access & COMPILER_STATIC == COMPILER_STATIC
+                && declared.name.contains('$')
                 && member.strip_prefix(&*declared.name) == Some(&*declared.descriptor)
-        }) || class
-            .meta
-            .private_tables
-            .get_or_init(|| {
-                private_tables::analyse(class, &|name| self.class(name), &|name| {
-                    !self.has_class(name) && !self.linked.contains_key(name)
+        });
+        (compiler_made
+            || class
+                .meta
+                .private_tables
+                .get_or_init(|| {
+                    private_tables::analyse(class, &|name| self.class(name), &|name| {
+                        !self.has_class(name) && !self.linked.contains_key(name)
+                    })
                 })
-            })
-            .contains(member)
+                .contains(member))
             // Mixin code and accessors name a target's private fields, and are
             // not among the methods that analysis read.
             && self.mixins_targeting(owner).is_empty()
@@ -299,6 +302,73 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// Whether `value` is known to hold nothing that runs jar code: text,
+    /// primitives, primitive and `String` arrays, and the host values that
+    /// hold no object. Anything else may, an unknown value included unless
+    /// [`Runtime::is_jdk_value`] knows its class.
+    fn operand_runs_no_code(&self, value: &Value) -> bool {
+        if let Some(key) = host_array::array_key(value) {
+            let class = host_array::class_of_key(key);
+            return class.len() == 2 || class == "[Ljava/lang/String;";
+        }
+        match value {
+            Value::Ref(Some(text)) => {
+                value_class::is_plain_string(text)
+                    || text.starts_with("charset/")
+                    || self.string_builders.contains_key(text)
+            }
+            Value::Host(handle) => {
+                matches!(
+                    handle.kind(),
+                    HostKind::Class
+                        | HostKind::MethodType
+                        | HostKind::MethodHandlesLookup
+                        | HostKind::TimeUnit
+                        | HostKind::RoundingMode
+                        | HostKind::CodingErrorAction
+                        | HostKind::StackWalkerOption
+                        | HostKind::RegexPattern
+                        | HostKind::RegexMatcher
+                        | HostKind::Identifier
+                        | HostKind::ResourceKey
+                        | HostKind::TagKey
+                        | HostKind::Path
+                        | HostKind::Uri
+                        | HostKind::Uuid
+                        | HostKind::Duration
+                        | HostKind::Locale
+                        | HostKind::OptionalInt
+                        | HostKind::OptionalLong
+                        | HostKind::OptionalDouble
+                ) || self.is_jdk_value(value)
+            }
+            _ => self.pure_jdk_operand(value),
+        }
+    }
+
+    /// Whether an unknown value is an immutable JDK value: its class's own
+    /// field or member made it from primitives and text at most, so it holds
+    /// no object of the jar's. An element of an array a callee changed names
+    /// that callee instead, which was given the array.
+    fn is_jdk_value(&self, value: &Value) -> bool {
+        let Some(call) = crate::unknown_value_call(value) else {
+            return false;
+        };
+        let owner = call.owner.as_str();
+        (pure_jdk::is_pure_value_class(owner)
+            || matches!(
+                owner,
+                "java/math/BigInteger" | "java/math/BigDecimal" | "java/net/URI"
+            ))
+            && crate::result_descriptor(&call.descriptor)
+                .strip_prefix('L')
+                .and_then(|class| class.strip_suffix(';'))
+                == Some(owner)
+            && jdk_string_builder::parameters(&call.descriptor)
+                .iter()
+                .all(|parameter| parameter.len() == 1 || *parameter == "Ljava/lang/String;")
+    }
+
     /// Whether a counted call can write no array: a JDK member that keeps and
     /// writes none of what it is given and runs no jar code (`pure_jdk.rs`
     /// argues the same for its list). The reachability walk then marks no
@@ -313,23 +383,7 @@ impl<H: Host> Runtime<'_, H> {
         if self.has_class(&r.owner) || self.linked.contains_key(&r.owner) {
             return false;
         }
-        // Text, primitives, host values and arrays whose elements run no code.
-        let inert = |value: &Value| match value {
-            Value::Ref(Some(text)) if value_class::is_plain_string(text) => true,
-            _ => match host_array::array_key(value) {
-                Some(key) => {
-                    let class = host_array::class_of_key(key);
-                    class.len() == 2 || class == "[Ljava/lang/String;"
-                }
-                None => {
-                    !jar_object::is_object(value)
-                        && !matches!(value, Value::Host(handle) if handle.kind() == HostKind::Callback)
-                        && self.host_collection_kind(value).is_none()
-                        && !self.host.holds_collection(value)
-                        && !expect_ref(value).is_some_and(|marker| self.is_live_stream(marker))
-                }
-            },
-        };
+        let inert = |value: &Value| self.operand_runs_no_code(value);
         let reader = match r.owner.as_str() {
             "java/lang/String" => {
                 matches!(r.name.as_str(), "<init>" | "valueOf" | "copyValueOf")

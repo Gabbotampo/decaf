@@ -184,6 +184,20 @@ pub(crate) fn builder_key(value: &Value) -> Option<&str> {
 /// any list a mod builds at load.
 const MAX_ELEMENTS: usize = 1 << 20;
 
+impl Stage {
+    /// The function the stage runs.
+    fn function(&self) -> Option<&Value> {
+        match self {
+            Self::Map(function, _)
+            | Self::Filter(function, _)
+            | Self::Peek(function, _)
+            | Self::FlatMap(function, _)
+            | Self::Sorted(function) => Some(function),
+            Self::Skip(_) | Self::Limit(_) | Self::Distinct | Self::Pass | Self::Widen(_) => None,
+        }
+    }
+}
+
 /// One intermediate stage.
 #[derive(Clone, Debug)]
 enum Stage {
@@ -388,9 +402,9 @@ pub(crate) struct Pipelines {
     /// `Stream.Builder`s: their elements, `None` once built.
     builders: BTreeMap<String, Option<Vec<Value>>>,
     next_builder: usize,
-    /// `Collector.of` collectors: supplier, accumulator, and the finisher
-    /// unless the collector is `IDENTITY_FINISH`.
-    collectors: BTreeMap<String, (Value, Value, Option<Value>)>,
+    /// `Collector.of` collectors: supplier, accumulator, the finisher unless
+    /// the collector is `IDENTITY_FINISH`, and the combiner.
+    collectors: BTreeMap<String, (Value, Value, Option<Value>, Value)>,
     drives: BTreeMap<u64, Drive>,
     next_drive: u64,
     /// Value-list sources over a fail-fast host collection.
@@ -978,17 +992,8 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
     pub(crate) fn stream_reachable(&self, marker: &str, visit: &mut dyn FnMut(&Value)) {
         let mut at = marker;
         while let Some(link) = self.pipelines.links.get(at) {
-            match &link.stage {
-                Stage::Map(function, _)
-                | Stage::Filter(function, _)
-                | Stage::Peek(function, _)
-                | Stage::FlatMap(function, _)
-                | Stage::Sorted(function) => visit(function),
-                Stage::Skip(_)
-                | Stage::Limit(_)
-                | Stage::Distinct
-                | Stage::Pass
-                | Stage::Widen(_) => {}
+            if let Some(function) = link.stage.function() {
+                visit(function);
             }
             at = &link.upstream;
         }
@@ -1006,6 +1011,38 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         }
         if let Some(entry) = self.streams.get(at) {
             entry.values.iter().for_each(visit);
+        }
+    }
+
+    /// What a holder of a `Stream.Builder`, a `Collector.of` collector or a
+    /// `Stream.iterator()` can get at through it.
+    pub(crate) fn stream_handle_reachable(&self, value: &Value, visit: &mut dyn FnMut(&Value)) {
+        if let Some(key) = builder_key(value) {
+            if let Some(Some(elements)) = self.pipelines.builders.get(key) {
+                elements.iter().for_each(visit);
+            }
+        } else if let Some(key) = collector_key(value) {
+            if let Some((supplier, accumulator, finisher, combiner)) =
+                self.pipelines.collectors.get(key)
+            {
+                [supplier, accumulator, combiner]
+                    .into_iter()
+                    .chain(finisher)
+                    .for_each(visit);
+            }
+        } else if let Value::Host(handle) = value
+            && handle.kind() == HostKind::StreamIterator
+            && let Some(iterator) = self.pipelines.iterators.get(handle.key())
+        {
+            let (source, drive) = iterator.held(visit);
+            self.stream_reachable(source, visit);
+            if let Some(drive) = self.pipelines.drives.get(&drive) {
+                drive
+                    .stages
+                    .iter()
+                    .filter_map(Stage::function)
+                    .for_each(visit);
+            }
         }
     }
 
@@ -1636,7 +1673,7 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
             // `Collectors.toMap` collector: its key and value functions per
             // element. Both interleave with the stages.
             ("collect", "(Ljava/util/stream/Collector;)Ljava/lang/Object;") => {
-                if let Some((supplier, accumulator, finisher)) = collector_key(&arg(0))
+                if let Some((supplier, accumulator, finisher, _)) = collector_key(&arg(0))
                     .and_then(|key| self.pipelines.collectors.get(key))
                     .cloned()
                 {
@@ -2720,12 +2757,12 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         if r.owner != "java/util/stream/Collector" || r.name != "of" {
             return Ok(None);
         }
-        let (supplier, accumulator, finisher, characteristics) = match args {
+        let (supplier, accumulator, combiner, finisher, characteristics) = match args {
             [supplier, accumulator, combiner, characteristics] => {
                 if *combiner == Value::Ref(None) {
                     return Err(npe());
                 }
-                (supplier, accumulator, None, characteristics)
+                (supplier, accumulator, combiner, None, characteristics)
             }
             [supplier, accumulator, combiner, finisher, characteristics] => {
                 if *combiner == Value::Ref(None) || *finisher == Value::Ref(None) {
@@ -2734,6 +2771,7 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 (
                     supplier,
                     accumulator,
+                    combiner,
                     Some(finisher.clone()),
                     characteristics,
                 )
@@ -2762,6 +2800,7 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 supplier.clone(),
                 accumulator.clone(),
                 finisher.filter(|_| !identity),
+                combiner.clone(),
             ),
         );
         Ok(Some(Value::Host(HostRef::new(HostKind::Collector, key))))

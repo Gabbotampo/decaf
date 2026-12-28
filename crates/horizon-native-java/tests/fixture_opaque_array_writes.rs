@@ -105,11 +105,51 @@ const COUNTED: &[(&str, &str)] = &[
     ("privateTableSorted", "java/lang/reflect/Array#getInt("),
     ("privateTableCopiedInto", "java/lang/reflect/Array#getInt("),
     ("privateTableAliased", "java/lang/reflect/Array#get("),
+    ("copyOfNarrow", "java/util/Arrays#copyOf("),
+    ("rangeNarrow", "java/util/Arrays#copyOfRange("),
+    ("ownValueOf", "java/lang/reflect/Array#getInt("),
+    ("ownAppend", "java/lang/reflect/Array#getInt("),
+    ("ownToString", "java/lang/reflect/Array#get("),
+    ("newStringHand", "java/lang/String#<init>("),
+    ("valueOfHand", "java/lang/String#valueOf("),
+    ("sumHand", "java/util/stream/IntStream#of("),
+    ("longHand", "java/util/stream/LongStream#of("),
+    ("selfStore", "java/lang/reflect/Array#getInt("),
+    ("selfStoreText", "java/lang/String#<init>("),
+    ("handOverwritten", "java/lang/reflect/Array#getChar("),
+    ("intOfLazy", "java/util/stream/IntStream#findFirst("),
+    ("longOfLazy", "java/util/stream/LongStream#sum("),
+    ("intOfMapped", "java/util/stream/IntStream#sum("),
+    ("bound", "java/lang/reflect/Array#getInt("),
+    ("inserted", "java/lang/reflect/Array#getInt("),
+    ("arrayedHandle", "java/lang/reflect/Array#getInt("),
+    ("listedHandle", "java/lang/reflect/Array#getInt("),
+    ("built", "java/lang/reflect/Array#getInt("),
+    ("supplied", "java/lang/reflect/Array#getInt("),
+    ("combined", "java/lang/reflect/Array#getInt("),
+    ("accumulated", "java/lang/reflect/Array#getInt("),
+    ("finished", "java/lang/reflect/Array#getInt("),
+    ("stagedIterator", "java/lang/reflect/Array#getInt("),
+    ("stagedIteratorCapture", "java/lang/reflect/Array#getInt("),
+    ("stagedIteratorPulled", "java/lang/reflect/Array#getInt("),
+    ("cloneThenPassed", "java/lang/reflect/Array#getInt("),
+    // The `String` is counted; the array it could not write stays exact.
+    ("inertCharset", "java/lang/String#<init>("),
 ];
 
 /// Rows that use an element the callee may have written: the use is refused
 /// with the callee's name, with nothing further to count.
 const REFUSED: &[&str] = &["viewSetOld"];
+
+/// Rows whose own JDK value is counted while the array stays readable: it
+/// holds nothing of the jar's, so printing it can write no array.
+const JDK_VALUES: &[&str] = &[
+    "jdkBigInteger",
+    "jdkDate",
+    "jdkInstant",
+    "jdkAppend",
+    "jdkUriHash",
+];
 
 #[test]
 fn arrays_an_opaque_callee_reaches_count_when_read() {
@@ -156,7 +196,8 @@ fn arrays_an_opaque_callee_reaches_count_when_read() {
                 }
             }
             None => {
-                if !exact || !beyond_mutator.is_empty() {
+                let counted = !beyond_mutator.is_empty() && !JDK_VALUES.contains(&method);
+                if !exact || counted {
                     failures.push(format!(
                         "{method}: want exact {java}, got {actual:?}, {unknown:?}"
                     ));

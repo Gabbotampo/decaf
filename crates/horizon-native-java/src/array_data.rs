@@ -147,6 +147,15 @@ impl ArrayData {
         }));
     }
 
+    /// A copy of the array is one no callee was given.
+    pub(crate) fn unkept(&mut self) {
+        if let Self::Tainted(tainted) = self {
+            tainted.reached = false;
+            tainted.queued = false;
+            self.settle();
+        }
+    }
+
     /// Element `index` may hold something `call` wrote (a copy of such an element).
     pub(crate) fn mark_changed(&mut self, index: usize, call: &MethodRef) {
         if index >= self.len() {

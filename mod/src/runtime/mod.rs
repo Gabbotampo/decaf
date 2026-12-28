@@ -33190,6 +33190,7 @@ impl<H: Host> Runtime<'_, H> {
                         }
                     }
                 }
+                self.push_array_views(&key);
                 sorted.map(|()| Some(Value::Void))
             }
             ("copyOf", _) | ("copyOfRange", _) => {
@@ -33279,13 +33280,29 @@ impl<H: Host> Runtime<'_, H> {
                     value_class::array_component(StdHost::argument(r, args, 0)?),
                     value_class::component_of_array_class(&class),
                 ) && host_array::class_assignable(&source, &component, self) != Some(true)
-                    && (changed.is_some()
-                        || self.first_misfit(&class, &component, &values)?.is_some())
                 {
-                    return match self.arraycopy_store_exception(&source, &component) {
-                        Some(error) => Err(error),
-                        None => self.host.unknown_operand_call(r).map(Some),
+                    // A misfit among the unchanged elements is certain wherever it
+                    // stands. Without one a changed element may still be a misfit,
+                    // so that call is counted.
+                    let known: std::borrow::Cow<'_, [Value]> = match &changed {
+                        None => std::borrow::Cow::Borrowed(&values),
+                        Some((_, offsets)) => values
+                            .iter()
+                            .enumerate()
+                            .filter(|(offset, _)| offsets.binary_search(offset).is_err())
+                            .map(|(_, value)| value.clone())
+                            .collect(),
                     };
+                    let misfit = self.first_misfit(&class, &component, &known)?;
+                    if misfit.is_some() {
+                        return match self.arraycopy_store_exception(&source, &component) {
+                            Some(error) => Err(error),
+                            None => self.host.unknown_operand_call(r).map(Some),
+                        };
+                    }
+                    if changed.is_some() {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                 }
                 let copy = self.new_array_value(&class, values);
                 if let Some(key) = host_array::array_key(&copy) {
@@ -33301,7 +33318,8 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 };
                 let len = self.arrays.get(key).map_or(0, array_data::ArrayData::len);
-                let range = descriptor.ends_with("III)V") || descriptor.contains(";II)V");
+                // `(T[], int fromIndex, int toIndex, T)`.
+                let range = jdk_string_builder::parameters(descriptor).len() == 4;
                 let (from, to, value_index) = if !range {
                     (0, len, 1)
                 } else {
@@ -33344,6 +33362,7 @@ impl<H: Host> Runtime<'_, H> {
                         }
                     }
                 }
+                self.push_array_views(key);
                 Ok(Some(Value::Void))
             }
             _ => Ok(None),
@@ -38250,7 +38269,8 @@ impl<H: Host> Runtime<'_, H> {
         if host_array::is_shared_empty(key) {
             return Some(host_array::shared_empty(host_array::class_of_key(key)));
         }
-        let data = self.array_data(receiver).ok()?.clone();
+        let mut data = self.array_data(receiver).ok()?.clone();
+        data.unkept();
         let class = host_array::class_of_key(key).to_owned();
         Some(self.new_array_data(&class, data))
     }
@@ -44057,10 +44077,12 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         (_, value) => value,
                     };
-                    // A compact array cannot hold an unknown value (a copy of a possibly
+                    // A primitive array holds no unknown value (a copy of a possibly
                     // changed element, say): the element is marked unknown instead.
                     let unknown = unknown_value_call(&value);
-                    let stored = if op == 0x54 && boolean_array {
+                    let stored = if unknown.is_some() && op != 0x53 {
+                        false
+                    } else if op == 0x54 && boolean_array {
                         data.boolean_store(index as usize, value)
                     } else {
                         data.store(index as usize, value)
