@@ -9337,7 +9337,12 @@ impl StdHost {
                         .insert(marker.to_owned(), features);
                 }
                 let Some(properties) = self.item_property_builders.get(builder).cloned() else {
-                    return Ok(None);
+                    // As for `Item` and `Block` below: still this model's constructor.
+                    return Ok((r.descriptor
+                        == format!(
+                            "(Lnet/minecraft/world/level/block/Block;{ITEM_PROPERTIES_DESC})V"
+                        ))
+                    .then_some(Value::Void));
                 };
                 if self.item_property_builders.contains_key(marker)
                     || self.item_property_builders.len() < MAX_PROPERTY_BUILDERS

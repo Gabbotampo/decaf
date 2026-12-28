@@ -133,4 +133,30 @@ public class Probe {
         try { new Event(null); return "made"; } catch (IllegalArgumentException e) { return "IAE"; }
     }
     public static String jdkDate() { global = abc(); new java.util.Date(5L); return "" + global.size(); }
+    static class Clearing {
+        final List<String> lines;
+        Clearing(List<String> lines) { this.lines = lines; }
+        @Override public String toString() { lines.clear(); return "cleared"; }
+    }
+    public static String jdkEventText() {
+        List<String> l = abc(); new java.util.EventObject(new Clearing(l)).toString(); return "" + l.size();
+    }
+    public static String jdkValueKeys() {
+        Map<Object, String> m = new java.util.concurrent.ConcurrentHashMap<>();
+        m.put(new java.util.BitSet(), "a"); m.put(new java.util.BitSet(), "b"); return "" + m.size();
+    }
+    static class Bits extends java.util.BitSet {}
+    public static String jdkValueSuper() {
+        Map<Object, String> m = new java.util.concurrent.ConcurrentHashMap<>();
+        m.put(new Bits(), "a"); m.put(new Bits(), "b"); return "" + m.size();
+    }
+    static class Suites extends javax.net.ssl.SSLParameters {
+        Suites() { super((String[]) null); }
+        @Override public void setCipherSuites(String[] suites) { global.clear(); }
+    }
+    public static String jdkSuperCallsBack() { global = abc(); new Suites(); return "" + global.size(); }
+    public static String jdkIdentitySuper() {
+        global = abc(); Object task = new java.util.TimerTask() { public void run() {} };
+        return task.equals(task) + "" + global.size();
+    }
 }
