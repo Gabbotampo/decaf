@@ -203,7 +203,7 @@ impl MemberStack {
                 self.others(slots);
             }
             // Negations, shifts, and the operations on bits.
-            0x74..=0x77 | 0x78..=0x7d | 0x7e..=0x83 => {
+            0x74..=0x83 => {
                 let slots = if opcode % 2 == 0 { 1 } else { 2 };
                 self.take(match opcode {
                     0x74..=0x77 => slots,
