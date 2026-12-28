@@ -30,6 +30,7 @@
 //! superclass nobody holds, may name enums too: the first read counts them, under the
 //! names `<defaults>` and `<annotations>`, and taints what they can reach.
 
+use super::member_stack::{MemberStack, Slot};
 use super::*;
 
 impl ClassFile {
@@ -137,70 +138,38 @@ fn concatenates_only_values(descriptor: &str) -> bool {
         && return_desc(descriptor) == "Ljava/lang/String;"
 }
 
-/// What a member's code can put on the stack, for
-/// [`Runtime::builds_only_its_own`]: whether an access can throw depends on it.
-struct MemberShape {
-    /// It branches, so the instruction before another need not have run before it.
-    branches: bool,
-    /// It loads an object of the enum other than `this` and new ones: perhaps `null`.
-    held_objects: bool,
-    /// It loads an array other than the one an initializer just made.
-    held_arrays: bool,
+/// Whether `call` is a wrapper's `valueOf` of its primitive.
+fn boxes_a_primitive(call: &MethodRef) -> bool {
+    call.name == "valueOf"
+        && matches!(
+            call.owner.as_str(),
+            "java/lang/Boolean"
+                | "java/lang/Byte"
+                | "java/lang/Character"
+                | "java/lang/Short"
+                | "java/lang/Integer"
+                | "java/lang/Long"
+                | "java/lang/Float"
+                | "java/lang/Double"
+        )
+        && descriptor_arguments(&call.descriptor)
+            .iter()
+            .all(|argument| argument.len() == 1)
 }
 
-/// The field or method the instruction at `pc` names.
-fn used_member(file: &ClassFile, code: &[u8], pc: usize) -> Option<MethodRef> {
-    let index = u16::from_be_bytes([*code.get(pc + 1)?, *code.get(pc + 2)?]);
-    file.field_ref(index)
-        .or_else(|_| file.method_ref(index))
-        .ok()
-}
-
-impl MemberShape {
-    fn of(
-        file: &ClassFile,
-        code: &[u8],
-        descriptor: &str,
-        own: &dyn Fn(&str) -> bool,
-    ) -> Option<Self> {
-        let is_own = |descriptor: &str| {
-            descriptor
-                .strip_prefix('L')
-                .and_then(|name| name.strip_suffix(';'))
-                .is_some_and(own)
-        };
-        let parameters = descriptor_arguments(descriptor);
-        let mut shape = Self {
-            branches: false,
-            held_objects: parameters.iter().any(|parameter| is_own(parameter)),
-            held_arrays: parameters
-                .iter()
-                .any(|parameter| parameter.starts_with('[')),
-        };
-        let mut pc = 0;
-        while pc < code.len() {
-            let next = pc + crate::runtime::reference_identity::instruction_length(code, pc)?;
-            match code[pc] {
-                0x99..=0xa8 | 0xaa | 0xab | 0xc6..=0xc9 => shape.branches = true,
-                // A local may hold anything (`wide` could store one too).
-                0x3a | 0x4b..=0x4e | 0xc4 => {
-                    shape.held_objects = true;
-                    shape.held_arrays = true;
-                }
-                0xb2 | 0xb4 | 0xb6..=0xb9 => {
-                    let used = used_member(file, code, pc)?;
-                    let pushed = result_descriptor(&used.descriptor);
-                    // `$VALUES = $values()` keeps what it got.
-                    let stored = code.get(next) == Some(&0xb3);
-                    shape.held_objects |= is_own(pushed) && !stored;
-                    shape.held_arrays |= pushed.starts_with('[') && !stored;
-                }
-                _ => {}
-            }
-            pc = next;
+/// Whether `code` stores a reference in local 0, or may.
+fn stores_local_0(code: &[u8]) -> bool {
+    let mut pc = 0;
+    while pc < code.len() {
+        if matches!(code[pc], 0x4b | 0xc4) || (code[pc] == 0x3a && code.get(pc + 1) == Some(&0)) {
+            return true;
         }
-        Some(shape)
+        let Some(length) = crate::runtime::reference_identity::instruction_length(code, pc) else {
+            return true;
+        };
+        pc += length;
     }
+    false
 }
 
 impl<H: Host> Runtime<'_, H> {
@@ -472,106 +441,111 @@ impl<H: Host> Runtime<'_, H> {
                     .class(owner)
                     .is_some_and(|file| file.super_name == enum_class)
         };
-        let instance = !method.is_static();
-        let Some(shape) = MemberShape::of(file, code, descriptor, &own) else {
-            return false;
-        };
-        // The instruction before, and the one before that.
-        let mut before = [None::<usize>; 2];
+        // Local 0 is the object being made, unless the code stores another there.
+        let this = !method.is_static() && !stores_local_0(code);
+        // The final fields that hold an object by now.
+        let mut held = BTreeSet::new();
+        let mut stack = MemberStack::new();
         let mut pc = 0;
         while pc < code.len() {
-            let called = |at: Option<usize>| {
-                used_member(
-                    file,
-                    code,
-                    at.filter(|at| matches!(code[*at], 0xb2 | 0xb6))?,
-                )
-            };
-            let on_this =
-                || instance && !shape.branches && before[0].is_some_and(|at| code[at] == 0x2a);
-            let operand = |width: usize| -> Option<u16> {
-                code.get(pc + 1..pc + 1 + width)?
-                    .iter()
-                    .try_fold(0u16, |value, byte| {
-                        value.checked_mul(256)?.checked_add(u16::from(*byte))
-                    })
-            };
-            let allowed = match code[pc] {
-                // Constants, locals, the stack, arithmetic that cannot throw,
-                // conversions, comparisons, branches and returns.
-                0x00..=0x11
-                | 0x15..=0x2d
-                | 0x36..=0x4e
-                | 0x57..=0x6b
-                | 0x6e..=0x6f
-                | 0x74..=0x98
-                | 0x99..=0xa7
-                | 0xaa..=0xb1
-                | 0xc4..=0xc8 => true,
-                // Storing the elements of an array initializer.
-                0x4f..=0x56 => !shape.branches && !shape.held_arrays,
-                // A new array of a constant length.
-                0xbc | 0xbd => {
-                    !shape.branches
-                        && before[0].is_some_and(|at| match code[at] {
-                            0x03..=0x08 => true,
-                            0x10 | 0x11 => code[at + 1] < 0x80,
-                            _ => false,
-                        })
-                }
-                // `ldc`, `ldc_w`, `ldc2_w` of a plain constant or a class literal.
-                opcode @ 0x12..=0x14 => operand(if opcode == 0x12 { 1 } else { 2 })
-                    .and_then(|index| file.pool.get(usize::from(index)))
-                    .is_some_and(|constant| {
-                        matches!(
-                            constant,
-                            Cp::Integer(_)
-                                | Cp::Float(_)
-                                | Cp::Long(_)
-                                | Cp::Double(_)
-                                | Cp::String(_)
-                                | Cp::LossyString
-                                | Cp::Class(_)
-                        )
-                    }),
-                // `getstatic` of an own field or a JDK constant.
-                0xb2 => operand(2)
-                    .and_then(|index| file.field_ref(index).ok())
-                    .is_some_and(|field| own(&field.owner) || field.owner.starts_with("java/")),
-                // `putstatic`, and `getfield` and `putfield` of the object being made.
-                opcode @ 0xb3..=0xb5 => {
-                    operand(2)
-                        .and_then(|index| file.field_ref(index).ok())
-                        .is_some_and(|field| own(&field.owner))
-                        && match opcode {
-                            0xb3 => true,
-                            0xb4 => on_this(),
-                            _ => instance && !shape.held_objects,
+            let mut step = || -> Option<()> {
+                stack.start(pc)?;
+                let index = || Some(u16::from_be_bytes([*code.get(pc + 1)?, *code.get(pc + 2)?]));
+                match code[pc] {
+                    // `ldc`, `ldc_w`, `ldc2_w` of a plain constant or a class literal.
+                    opcode @ 0x12..=0x14 => {
+                        let index = if opcode == 0x12 {
+                            u16::from(*code.get(pc + 1)?)
+                        } else {
+                            index()?
+                        };
+                        match file.pool.get(usize::from(index))? {
+                            Cp::Integer(value) => stack.push(Slot::Int(*value)),
+                            Cp::Float(_) => stack.push(Slot::Other),
+                            Cp::Long(_) | Cp::Double(_) => stack.push_type("J"),
+                            Cp::String(_) | Cp::LossyString | Cp::Class(_) => {
+                                stack.push(Slot::Object);
+                            }
+                            _ => return None,
                         }
-                }
-                // Its `name()` and `ordinal()`, and the case changes of its name or of a
-                // literal.
-                0xb6 => operand(2)
-                    .and_then(|index| file.method_ref(index).ok())
-                    .is_some_and(|call| {
-                        if own(&call.owner) {
-                            return matches!(call.name.as_str(), "name" | "ordinal") && on_this();
+                    }
+                    // `getstatic` of an own field or a JDK constant.
+                    0xb2 => {
+                        let field = file.field_ref(index()?).ok()?;
+                        if !own(&field.owner) && !field.owner.starts_with("java/") {
+                            return None;
                         }
-                        let locale = called(before[0])
-                            .is_some_and(|field| field.owner == "java/util/Locale");
-                        let text = before[usize::from(locale)];
-                        call.owner == "java/lang/String"
-                            && matches!(call.name.as_str(), "toLowerCase" | "toUpperCase")
-                            && !shape.branches
-                            && (text.is_some_and(|at| matches!(code[at], 0x12 | 0x13))
-                                || called(text)
-                                    .is_some_and(|got| own(&got.owner) && got.name == "name"))
-                    }),
-                // A constructor: `Enum`'s, or an own one that passes this test.
-                0xb7 => operand(2)
-                    .and_then(|index| file.method_ref(index).ok())
-                    .is_some_and(|call| {
-                        call.name == "<init>"
+                        if field.owner == "java/util/Locale"
+                            || held.contains(&(field.owner, field.name))
+                        {
+                            stack.push(Slot::Object);
+                        } else {
+                            stack.push_type(&field.descriptor);
+                        }
+                    }
+                    // `putstatic` of an own field.
+                    0xb3 => {
+                        let field = file.field_ref(index()?).ok()?;
+                        if !own(&field.owner) {
+                            return None;
+                        }
+                        if stack.pop()? == Slot::Object {
+                            if stack.always_runs()
+                                && field.owner == class
+                                && file.fields.iter().any(|declared| {
+                                    declared.name == field.name && declared.access & 0x0010 != 0
+                                })
+                            {
+                                held.insert((field.owner, field.name));
+                            }
+                        } else if matches!(field.descriptor.as_str(), "J" | "D") {
+                            stack.pop()?;
+                        }
+                    }
+                    // `getfield` and `putfield` of an own object.
+                    opcode @ (0xb4 | 0xb5) => {
+                        let field = file.field_ref(index()?).ok()?;
+                        if opcode == 0xb5 {
+                            stack.take_type(&field.descriptor)?;
+                        }
+                        if !own(&field.owner) || stack.pop()? != Slot::Object {
+                            return None;
+                        }
+                        if opcode == 0xb4 {
+                            stack.push_type(&field.descriptor);
+                        }
+                    }
+                    // The `name()` and `ordinal()` of an own object, and the case changes
+                    // of a text.
+                    0xb6 => {
+                        let call = file.method_ref(index()?).ok()?;
+                        let changes_case = call.owner == "java/lang/String"
+                            && matches!(call.name.as_str(), "toLowerCase" | "toUpperCase");
+                        if !changes_case
+                            && !(own(&call.owner)
+                                && matches!(
+                                    (call.name.as_str(), call.descriptor.as_str()),
+                                    ("name", "()Ljava/lang/String;") | ("ordinal", "()I")
+                                ))
+                        {
+                            return None;
+                        }
+                        // The receiver and the `Locale`.
+                        for _ in 0..=descriptor_arguments(&call.descriptor).len() {
+                            if stack.pop()? != Slot::Object {
+                                return None;
+                            }
+                        }
+                        stack.push(if call.name == "ordinal" {
+                            Slot::Other
+                        } else {
+                            Slot::Object
+                        });
+                    }
+                    // A constructor: `Enum`'s, or an own one that passes this test.
+                    0xb7 => {
+                        let call = file.method_ref(index()?).ok()?;
+                        let known = call.name == "<init>"
                             && (matches!(
                                 call.owner.as_str(),
                                 "java/lang/Enum" | "java/lang/Object"
@@ -582,70 +556,75 @@ impl<H: Host> Runtime<'_, H> {
                                     "<init>",
                                     &call.descriptor,
                                     visited,
-                                )))
-                    }),
-                // An own static method (`$values`), or boxing.
-                0xb8 => operand(2)
-                    .and_then(|index| file.method_ref(index).ok())
-                    .is_some_and(|call| {
-                        if own(&call.owner) {
-                            return self.builds_only_its_own(
-                                enum_class,
-                                &call.owner,
-                                &call.name,
-                                &call.descriptor,
-                                visited,
-                            );
+                                )));
+                        if !known {
+                            return None;
                         }
-                        call.name == "valueOf"
-                            && matches!(
-                                call.owner.as_str(),
-                                "java/lang/Boolean"
-                                    | "java/lang/Byte"
-                                    | "java/lang/Character"
-                                    | "java/lang/Short"
-                                    | "java/lang/Integer"
-                                    | "java/lang/Long"
-                                    | "java/lang/Float"
-                                    | "java/lang/Double"
-                            )
-                            && descriptor_arguments(&call.descriptor)
-                                .iter()
-                                .all(|argument| argument.len() == 1)
-                    }),
-                // String concatenation of primitives and strings.
-                0xba => operand(2)
-                    .and_then(|index| {
-                        let descriptor = file.invoke_dynamic_descriptor(index).ok()?;
-                        Some((descriptor, file.string_concat_recipe(index)?))
-                    })
-                    .is_some_and(|(descriptor, (recipe, constants))| {
+                        stack.take_arguments(&call.descriptor)?;
+                        stack.pop()?;
+                    }
+                    // An own static method (`$values`), or boxing.
+                    0xb8 => {
+                        let call = file.method_ref(index()?).ok()?;
+                        let boxes = boxes_a_primitive(&call);
+                        if !boxes
+                            && !(own(&call.owner)
+                                && self.builds_only_its_own(
+                                    enum_class,
+                                    &call.owner,
+                                    &call.name,
+                                    &call.descriptor,
+                                    visited,
+                                ))
+                        {
+                            return None;
+                        }
+                        stack.take_arguments(&call.descriptor)?;
+                        if boxes {
+                            stack.push(Slot::Object);
+                        } else {
+                            stack.push_type(return_desc(&call.descriptor));
+                        }
+                    }
+                    // String concatenation of primitives and strings.
+                    0xba => {
+                        let descriptor = file.invoke_dynamic_descriptor(index()?).ok()?;
+                        let (recipe, constants) = file.string_concat_recipe(index()?)?;
                         let marks = |mark| recipe.chars().filter(|c| *c == mark).count();
                         // `makeConcat` has no recipe.
-                        concatenates_only_values(&descriptor)
-                            && (recipe.is_empty()
-                                || marks('\u{1}') == descriptor_arguments(&descriptor).len()
-                                    && marks('\u{2}') == constants.len())
-                    }),
-                // `new` of an own class, whose initializer passes this test.
-                0xbb => operand(2)
-                    .and_then(|index| class_name(&file.pool, index).ok())
-                    .is_some_and(|created| {
-                        own(&created)
+                        let fits = recipe.is_empty()
+                            || marks('\u{1}') == descriptor_arguments(&descriptor).len()
+                                && marks('\u{2}') == constants.len();
+                        if !fits || !concatenates_only_values(&descriptor) {
+                            return None;
+                        }
+                        stack.take_arguments(&descriptor)?;
+                        stack.push(Slot::Object);
+                    }
+                    // `new` of an own class, whose initializer passes this test.
+                    0xbb => {
+                        let created = class_name(&file.pool, index()?).ok()?;
+                        let known = own(&created)
                             && (created == enum_class
                                 || self.builds_only_its_own(
                                     enum_class, &created, "<clinit>", "()V", visited,
-                                ))
-                    }),
-                _ => false,
+                                ));
+                        if !known {
+                            return None;
+                        }
+                        stack.push(Slot::Object);
+                    }
+                    0xbc | 0xbd => stack.make_array(pc)?,
+                    _ => stack.run(code, pc, this)?,
+                }
+                Some(())
             };
+            if step().is_none() {
+                return false;
+            }
             let Some(length) = crate::runtime::reference_identity::instruction_length(code, pc) else {
                 return false;
             };
-            if !allowed {
-                return false;
-            }
-            before = [Some(pc), before[0]];
             pc += length;
         }
         true

@@ -257,6 +257,7 @@ pub use live_menu::{
     ContainerInput, LiveMenuEffect, LiveMenuOutcome, MenuClick, MenuLayout, MenuPlayerFacts,
     MenuSlotRole, MenuTypeDeclaration, Prediction,
 };
+mod member_stack;
 mod method_handles;
 mod mixin_class_loading;
 mod mixin_extras;

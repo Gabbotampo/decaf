@@ -11,6 +11,11 @@ const JAR: &str = include_str!("fixtures/static_init_review/PA.java");
 const OMITTED: &str = include_str!("fixtures/static_init_review/L.java");
 const JAVA25: &str = include_str!("fixtures/static_init_review/java25.txt");
 
+const METAFACTORY: &str = "java/lang/invoke/LambdaMetafactory#metafactory(\
+    Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;\
+    Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)\
+    Ljava/lang/invoke/CallSite;";
+
 /// The rows that are counted, with the call that must be among the counted ones.
 const COUNTED: &[(&str, &str)] = &[
     // The omitted interface is searched before the superclass.
@@ -42,6 +47,25 @@ const COUNTED: &[(&str, &str)] = &[
         "lambdaDeep",
         "java/lang/StackOverflowError#<frame-bound:12>()V",
     ),
+    // The enum's code can throw, or is not followed that far.
+    ("shapeOwnOther", "demo/Probe$DSOwnOther#<defaults>()V"),
+    ("shapePastEnd", "demo/Probe$DSPastEnd#<defaults>()V"),
+    ("shapeBelowZero", "demo/Probe$DSBelowZero#<defaults>()V"),
+    ("shapeNullParam", "demo/Probe$DSNullParam#<defaults>()V"),
+    ("shapeNullField", "demo/Probe$DSNullField#<defaults>()V"),
+    ("shapeNotYet", "demo/Probe$DSNotYet#<defaults>()V"),
+    ("shapeNullPick", "demo/Probe$DSNullPick#<defaults>()V"),
+    ("shapeNullOther", "demo/Probe$DSNullOther#<defaults>()V"),
+    ("shapeNullText", "demo/Probe$DSNullText#<defaults>()V"),
+    ("shapeLoopPast", "demo/Probe$DSLoopPast#<defaults>()V"),
+    ("shapeNegative", "demo/Probe$DSNegative#<defaults>()V"),
+    // Java throws a `LambdaConversionException`.
+    ("linkCount", METAFACTORY),
+    ("linkClass", METAFACTORY),
+    ("linkString", METAFACTORY),
+    ("linkNarrow", METAFACTORY),
+    ("linkSubtype", METAFACTORY),
+    ("linkVoid", METAFACTORY),
 ];
 
 #[test]
