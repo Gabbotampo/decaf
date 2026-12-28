@@ -1078,8 +1078,18 @@ fn immutable_views_and_null_varargs() {
                 "viewContainsAll",
                 "truetruefalsetruetruefalseNPENPEfalsefalsefalseNPEfalseNPE",
             ),
-            ("identityValues", "true,true,true,true,false,false"),
         ],
+    );
+    // The answer is Java's; the one count is the deprecated constructor the row starts with.
+    let fixture = fixture("immutable-views-identity-values");
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    assert_eq!(
+        fixture.text_on(&mut host, "identityValues"),
+        "true,true,true,true,false,false"
+    );
+    assert_eq!(
+        host.unknown_host_calls(),
+        [("java/lang/Integer#<init>(I)V".to_owned(), 1)]
     );
 }
 
