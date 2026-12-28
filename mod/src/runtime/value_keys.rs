@@ -1051,6 +1051,18 @@ impl<H: Host> Runtime<'_, H> {
                 return Err(thrown);
             }
         }
+        // `ConcurrentHashMap.equals` lets out what a sorted map throws for a key it cannot
+        // compare, and the host's scan cannot stand for a comparator.
+        if let (Some(KeyRule::Concurrent), false, "equals", [other]) =
+            (target.rule, target.set, r.name.as_str(), args)
+            && matches!(
+                self.host_collection_class(other).as_deref(),
+                Some("java/util/TreeMap" | "java/util/concurrent/ConcurrentSkipListMap")
+            )
+            && !self.compared_alike(other, &target.list)?
+        {
+            return self.count_and_continue(r);
+        }
         // `ConcurrentHashMap.containsKey` and `getOrDefault` call `get`, which
         // a jar subclass may override.
         if target.rule == Some(KeyRule::Concurrent)
@@ -1428,6 +1440,60 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// Whether the sorted map `sorted` finds the keys of `map` as `equals` would: it is in the
+    /// keys' own order, and all of them are strings or boxes of one type.
+    fn compared_alike(&self, sorted: &Value, map: &Value) -> Result<bool, NativeError> {
+        let mine = self.collection_elements(map)?;
+        let theirs = self.collection_elements(sorted)?;
+        if mine.is_empty() || theirs.is_empty() {
+            return Ok(true);
+        }
+        // The keys' common type: `None` for one the host cannot compare.
+        let kind = |key: &Value| match key {
+            Value::Ref(Some(text)) if crate::runtime::value_class::is_plain_string(text) => {
+                Some("java/lang/String".to_owned())
+            }
+            Value::Ref(_) | Value::Host(_) => None,
+            boxed => class_of_value(boxed),
+        };
+        let first = kind(&mine[0]);
+        Ok(first.is_some()
+            && expect_ref(sorted)
+                .is_some_and(|marker| self.host.collection_comparator(marker).is_none())
+            && [mine, theirs]
+                .iter()
+                .all(|map| map.iter().step_by(2).all(|key| kind(key) == first)))
+    }
+
+    /// Whether `other` has `value` under `key`, asked as `equals` of `target` does. `None`
+    /// where that cannot be told.
+    fn other_map_has(
+        &mut self,
+        target: &Target,
+        other: &Value,
+        key: &Value,
+        value: &Value,
+    ) -> Result<Option<bool>, NativeError> {
+        let null = Value::Ref(None);
+        let Some((present, found)) = self.other_map_get(other, key)? else {
+            return Ok(None);
+        };
+        Ok(Some(if *value == null {
+            // `get`, then `containsKey`.
+            if target.rule == Some(KeyRule::Weak)
+                && !self.silent_key(key, 0)
+                && self.other_map_get(other, key)?.is_none()
+            {
+                return Ok(None);
+            }
+            present && found == null
+        } else if target.rule == Some(KeyRule::Concurrent) {
+            found != null && (identical(&found, value) || self.java_equals(&found, value)?)
+        } else {
+            self.java_equals(value, &found)?
+        }))
+    }
+
     /// `equals` of a `ConcurrentHashMap`, `Hashtable` or `WeakHashMap`.
     fn value_map_equals(
         &mut self,
@@ -1460,26 +1526,16 @@ impl<H: Host> Runtime<'_, H> {
         if !silent && mine.len() > 2 {
             return self.count_and_continue(r);
         }
-        let null = Value::Ref(None);
         let concurrent = target.rule == Some(KeyRule::Concurrent);
         for pair in mine.chunks(2) {
             let [key, value] = pair else { continue };
-            let Some((present, found)) = self.other_map_get(other, key)? else {
-                return self.count_and_continue(r);
-            };
-            let equal = if *value == null {
-                // `get`, then `containsKey`.
-                if target.rule == Some(KeyRule::Weak)
-                    && !self.silent_key(key, 0)
-                    && self.other_map_get(other, key)?.is_none()
-                {
-                    return self.count_and_continue(r);
-                }
-                present && found == null
-            } else if concurrent {
-                found != null && (identical(&found, value) || self.java_equals(&found, value)?)
-            } else {
-                self.java_equals(value, &found)?
+            let equal = match self.other_map_has(target, other, key, value) {
+                // `AbstractMap.equals` and `Hashtable.equals` answer `false` for these.
+                Err(error) if !concurrent && hash_bulk::caught_by_abstract_equals(&error) => false,
+                equal => match equal? {
+                    Some(equal) => equal,
+                    None => return self.count_and_continue(r),
+                },
             };
             if !equal {
                 return boolean(false);
@@ -1833,7 +1889,17 @@ impl<H: Host> Runtime<'_, H> {
         // `ConcurrentHashMap`'s key set checks both ways round.
         let both = !silent && target.rule == Some(KeyRule::Concurrent);
         for element in &theirs {
-            let Some(found) = self.target_find(target, table, element)? else {
+            let found = match self.target_find(target, table, element) {
+                // `AbstractSet.equals` answers `false` for these.
+                Err(error)
+                    if target.rule != Some(KeyRule::Concurrent)
+                        && hash_bulk::caught_by_abstract_equals(&error) =>
+                {
+                    return boolean(false);
+                }
+                found => found?,
+            };
+            let Some(found) = found else {
                 return self.count_and_continue(r);
             };
             if found.is_none() {
