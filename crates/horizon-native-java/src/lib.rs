@@ -33,6 +33,7 @@ mod array_deque;
 mod class_bytes;
 mod interner;
 mod io_mem_sink;
+mod io_self_calls;
 mod jar_bytes;
 use jar_bytes::JarBytes;
 mod pool_text;
@@ -346,6 +347,7 @@ mod stream_codec;
 #[cfg(test)]
 #[path = "stream_codec_tests.rs"]
 mod stream_codec_tests;
+mod stream_coder;
 mod stream_pipeline;
 mod string_code_points;
 mod string_constructors;
@@ -3717,6 +3719,12 @@ pub trait Host {
         None
     }
 
+    /// Which opening of a jar resource the stream marker is, and the bytes it has left,
+    /// without consuming them. `None` for anything else, and for a host with no stream table.
+    fn resource_stream_peek(&self, _marker: &str) -> Option<(u64, &[u8])> {
+        None
+    }
+
     /// Whether a game object marker is an instance of `wanted`, when the host
     /// knows that object's class chain; `None` leaves the interpreter's answer.
     fn game_instance_of(&self, _marker: &str, _wanted: &str) -> Option<bool> {
@@ -4453,6 +4461,8 @@ pub struct StdHost {
     next_placement_handle: u64,
     /// Open resource streams: the shared payload and the read position.
     resource_streams: BTreeMap<String, (ResourceBytes, usize)>,
+    /// How often each resource stream marker was opened again after the seeding.
+    resource_openings: BTreeMap<String, u64>,
     resource_marks: BTreeMap<String, usize>,
     /// Explicitly seeded class names exposed through `ClassLoader.loadClass`.
     /// Values are class markers, and no host classpath or filesystem lookup is
@@ -5072,6 +5082,7 @@ impl StdHost {
             placement_arrays: BTreeMap::new(),
             next_placement_handle: 0,
             resource_streams: BTreeMap::new(),
+            resource_openings: BTreeMap::new(),
             resource_marks: BTreeMap::new(),
             classes: BTreeMap::new(),
             linked_classes: Arc::default(),
@@ -6225,6 +6236,7 @@ impl StdHost {
         if r.name.ends_with("AsStream") {
             let bytes = bytes.clone()?;
             self.resource_streams.insert(marker.clone(), (bytes, 0));
+            *self.resource_openings.entry(marker.clone()).or_default() += 1;
         }
         Some(Ok(Value::Ref(Some(marker))))
     }
@@ -6264,6 +6276,7 @@ impl StdHost {
                 return self.unknown_host_call(r);
             };
             self.resource_streams.insert(marker.clone(), (bytes, 0));
+            *self.resource_openings.entry(marker.clone()).or_default() += 1;
         }
         Ok(Value::Ref(Some(marker)))
     }
@@ -10828,6 +10841,12 @@ impl Host for StdHost {
             "java/util/Collections$SingletonList",
             vec![path_value(path)],
         ))
+    }
+
+    fn resource_stream_peek(&self, marker: &str) -> Option<(u64, &[u8])> {
+        let (bytes, index) = self.resource_streams.get(marker)?;
+        let opening = self.resource_openings.get(marker).copied().unwrap_or(0);
+        Some((opening, bytes.get(*index..).unwrap_or_default()))
     }
 
     fn resource_stream_text(&mut self, marker: &str) -> Option<String> {
@@ -27085,7 +27104,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -27352,7 +27371,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -27472,7 +27491,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -27743,7 +27762,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -30032,7 +30051,7 @@ struct Runtime<'a, H: Host> {
     /// Charset-independent bytes committed for each virtual file. Text is
     /// retained separately for the reader model; File.length() uses these
     /// bytes, as the JDK does.
-    io_file_bytes: BTreeMap<String, Vec<u8>>,
+    io_file_bytes: stream_coder::FileBytes,
     /// The virtual file each `java.io.File`, stream, reader or writer marker
     /// names, keyed by the marker.
     io_paths: BTreeMap<String, String>,
@@ -30293,7 +30312,7 @@ impl<H: Host> Runtime<'_, H> {
         self.host.store_persistent_io_state(
             std::mem::take(&mut self.io_paths),
             std::mem::take(&mut self.io_files),
-            std::mem::take(&mut self.io_file_bytes),
+            std::mem::take(&mut *self.io_file_bytes),
             std::mem::take(&mut self.io_dirs),
         )
     }
@@ -31665,6 +31684,12 @@ impl<H: Host> Runtime<'_, H> {
             // more value than the target declares is a receiver.
             let mut values = callback.captures.clone();
             values.extend_from_slice(args);
+            // A constructor reference is guarded once its object exists (below).
+            if callback.target.name != "<init>"
+                && let Some(value) = self.guard_operands(&callback.target, None, &values, false)?
+            {
+                return Ok(Some(value));
+            }
             let expected = arg_count(&callback.target.descriptor);
             let is_static = match callback.ref_kind {
                 Some(kind) => kind == 6,
@@ -31710,7 +31735,13 @@ impl<H: Host> Runtime<'_, H> {
                 if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                     return Ok(Some(answer));
                 }
-                let value = self.host.invoke(&callback.target, &values)?;
+                // `Objects::equals`, `Objects::hashCode` and the like compare and hash
+                // as the direct call does; the host alone would go by the handles.
+                let value =
+                    match self.invoke_object_methods(&callback.target, 0xb8, None, &values)? {
+                        Some(value) => value,
+                        None => self.host.invoke(&callback.target, &values)?,
+                    };
                 if let Some(token) = token {
                     self.mod_count_after(token, &value)?;
                 }
@@ -31744,6 +31775,12 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(serializer));
                 }
                 let object = self.new_object(&callback.target.owner);
+                if self
+                    .guard_operands(&callback.target, Some(&object), &values, true)?
+                    .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `StringBuilder::new`: the interpreter's own builder, as `new`
                 // and `<init>` make it (`jdk_string_builder.rs`).
                 let builder =
@@ -35477,11 +35514,11 @@ impl<H: Host> Runtime<'_, H> {
         Ok(())
     }
 
-    /// Open a writer marker that appends to the file `path` (`FileWriter(file, true)`,
-    /// `Files.newBufferedWriter(path, APPEND)`): a new encoder over the file as it is now, so its
-    /// text is encoded alone (a UTF-16 writer writes its byte-order mark again) after the bytes
-    /// the file holds, in whatever charset they were written. Another writer still open over the
-    /// file, with its own buffer and position, is counted.
+    /// Open a writer marker that appends to the file `path` (`FileWriter(file, true)`): a new
+    /// encoder over the file as it is now, so its text is encoded alone (a UTF-16 writer writes
+    /// its byte-order mark again) after the bytes the file holds, in whatever charset they were
+    /// written. Another writer still open over the file, with its own buffer and position, is
+    /// counted.
     fn io_open_appending_writer(
         &mut self,
         r: &MethodRef,
@@ -35668,10 +35705,13 @@ impl<H: Host> Runtime<'_, H> {
         }
         let mut text = String::new();
         for line in self.collection_elements(lines).ok()? {
-            let Value::Ref(Some(line)) = &line else {
+            let Value::Ref(Some(content)) = &line else {
                 return None;
             };
-            text.push_str(line);
+            if !self.is_exact_string(&line) {
+                return None;
+            }
+            text.push_str(content);
             text.push_str(self.host.initial_line_separator()?);
         }
         Some(text)
@@ -35792,8 +35832,8 @@ impl<H: Host> Runtime<'_, H> {
 
     /// A flush of `marker` (an explicit one, a `PrintWriter`'s autoFlush or `checkError`): what
     /// the writers up to it hold reaches the sink, and a file shows it. A writer above `marker`
-    /// that still holds text back is not flushed by it, and the sink's text, which the file
-    /// would show, includes it: `false`, for the caller to count.
+    /// that still holds text back is not flushed by it, nor is a sibling over the same file, and
+    /// the sink's text, which the file would show, includes it: `false`, for the caller to count.
     fn io_flush_published(&mut self, marker: &str) -> bool {
         // `flush` and `close` of a `StringWriter` or `ByteArrayOutputStream` do nothing: what a
         // writer above holds stays held, and reads of the sink are counted until its own flush.
@@ -35803,7 +35843,12 @@ impl<H: Host> Runtime<'_, H> {
         ) {
             return true;
         }
-        if self.io_mem.held_above(marker) {
+        let held = self.io_mem.held_above(marker)
+            || (self.io_paths.contains_key(marker)
+                && self
+                    .io_sink_key(marker)
+                    .is_some_and(|key| self.io_mem.overtakes(&key, Some(marker))));
+        if held {
             self.mark_counted_io_sink(marker);
             return false;
         }
@@ -36561,36 +36606,8 @@ impl<H: Host> Runtime<'_, H> {
         {
             self.io_mem.snapshot(marker, path, bytes);
         }
+        self.note_stream_opened(marker);
         Ok(())
-    }
-
-    /// The class whose behaviour a call on the writer or stream `marker` has: a program subclass
-    /// is the JDK class it extends. One that declares `write` or `append` keeps its own name, and
-    /// its calls are counted where they depend on the class: the JDK's writers call those on
-    /// themselves, and the model would not call the program's. A `FileOutputStream` calls none.
-    fn io_call_class(&self, marker: &str) -> String {
-        let jdk_class = self.io_mem.class_of(marker);
-        let Some(own) = jar_object::key_class(marker) else {
-            return jdk_class.to_owned();
-        };
-        if jdk_class == "java/io/FileOutputStream" {
-            return jdk_class.to_owned();
-        }
-        let mut current = own.to_owned();
-        for _ in 0..MAX_SUPERCLASS_WALK {
-            let Some(file) = self.class(&current) else {
-                break;
-            };
-            if file
-                .methods
-                .iter()
-                .any(|method| matches!(method.name.as_str(), "write" | "append"))
-            {
-                return own.to_owned();
-            }
-            current = file.super_name.clone();
-        }
-        jdk_class.to_owned()
     }
 
     /// Answer the bounded `java.io` and `java.nio.file` surface config code
@@ -36624,6 +36641,13 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(jdk_class) = self.vanilla_superclass(class)
         {
             self.io_mem.extends(marker, &jdk_class);
+            // The JDK's method would run the program's override: what that does, and what it
+            // writes or reads, is unknown.
+            if self.io_inherited_call_runs_override(marker, r) {
+                self.mark_counted_io_sink(marker);
+                self.reader_positions_unknown.insert(marker.clone());
+                return self.counted_unknown(r).map(Some);
+            }
         }
         match r.owner.as_str() {
             "java/util/Scanner" => {
@@ -37513,28 +37537,6 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
-                // The writer encodes through the encoder it is given, in the encoder's charset
-                // and state; the model writes the charsets a `Charset` names: counted here, at
-                // the constructor, so a `BufferedWriter` or `PrintWriter` over this writer (which
-                // opens a sink of its own over a writer that has none) stays counted. A `null`
-                // stream is `Writer(lock)`'s NPE, before the encoder is looked at.
-                if r.descriptor == "(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V"
-                    || args.get(1).is_some_and(charset_coder::is_encoder)
-                {
-                    if matches!(args.first(), Some(Value::Ref(None))) {
-                        return Err(NativeError::UncaughtException {
-                            class: "java/lang/NullPointerException".into(),
-                            message: None,
-                            frame: None,
-                        });
-                    }
-                    let counted = self.host.unknown_operand_call(r)?;
-                    // The stream's bytes are the encoder's: counted with the writer.
-                    if let Some(wrapped) = args.first().and_then(jar_object::object_key) {
-                        self.mark_counted_io_sink(wrapped);
-                    }
-                    return Ok(Some(counted));
-                }
                 match null_writer_operand(r, args) {
                     Some(NullOperand::Throw(error)) => return Err(error),
                     Some(NullOperand::Count) => {
@@ -37797,16 +37799,17 @@ impl<H: Host> Runtime<'_, H> {
                 // over input that may not be UTF-8: there the JDK's read throws
                 // `MalformedInputException` for a `REPORT` decoder (the default), drops the bytes
                 // for `IGNORE` and puts `replaceWith`'s text in their place.
-                // A `null` stream is `Reader(lock)`'s NPE, before the decoder is looked at.
-                if args.get(1).is_some_and(charset_coder::is_decoder)
-                    && matches!(args.first(), Some(Value::Ref(None)))
-                {
-                    return null_reader_operand(args);
-                }
                 if args
                     .get(1)
                     .is_some_and(|decoder| charset_coder::reader_refuses_decoder(self, decoder))
                 {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
+                // A program's own reader or stream that overrides `read` gives its own text.
+                if args.first().and_then(expect_ref).is_some_and(|inner| {
+                    self.io_program_declares(inner, io_self_calls::READ_CALLBACKS)
+                }) {
                     self.host.unknown_operand_call(r)?;
                     return Ok(Some(Value::Void));
                 }
@@ -37820,6 +37823,7 @@ impl<H: Host> Runtime<'_, H> {
                     self.host.unknown_operand_call(r)?;
                     return Ok(Some(Value::Void));
                 }
+                let decoder = args.get(1).filter(|value| charset_coder::is_decoder(value));
                 let (stream, text) = match args.first().and_then(expect_ref) {
                     Some(stream) => match self.string_readers.get(stream).cloned() {
                         Some(text) => (stream.clone(), text),
@@ -37827,37 +37831,42 @@ impl<H: Host> Runtime<'_, H> {
                         // config loader's `getResourceAsStream` reaches Gson.
                         // A stream the host holds no text for is not empty:
                         // the reader is left to the host, which counts it.
-                        None => match self.host.resource_stream_text(stream) {
-                            Some(text) => (stream.clone(), text),
-                            None => return Ok(None),
-                        },
+                        None => {
+                            // A resource's text has a U+FFFD where a byte was not UTF-8, so a
+                            // decoder reader takes only text without one. Looked at before the
+                            // stream is drained: a counted constructor leaves it as it was.
+                            if decoder.is_some()
+                                && self.host.resource_stream_peek(stream).is_some_and(
+                                    |(_, rest)| String::from_utf8_lossy(rest).contains('\u{fffd}'),
+                                )
+                            {
+                                return self.host.unknown_operand_call(r).map(Some);
+                            }
+                            match self.host.resource_stream_text(stream) {
+                                Some(text) => (stream.clone(), text),
+                                None => return Ok(None),
+                            }
+                        }
                     },
                     // `Reader(Object lock)` throws a bare NPE for a `null`
                     // stream (#257's review); any other operand is not ours.
                     None => return null_reader_operand(args),
                 };
-                if let Some(decoder) = args.get(1).filter(|value| charset_coder::is_decoder(value))
-                {
+                if decoder.is_some() {
                     // A file's stream is decided on the bytes it has still to read, which must be
                     // the text the reader serves: that text may be what a writer was given in
                     // another charset, or what the file held when the stream was opened, and it
-                    // starts at the file's start. A resource keeps no bytes: its text has a U+FFFD
-                    // where a byte was not UTF-8, so only text without one is known to be exact.
-                    let stream = args.first().and_then(expect_ref);
-                    let exact = match stream.and_then(|s| Some((s, self.io_stream_paths.get(s)?))) {
-                        Some((stream, path)) => {
-                            let position = self.io_stream_positions.get(stream).copied();
-                            self.io_file_bytes.get(path).is_some_and(|bytes| {
-                                let rest = bytes.get(position.unwrap_or(0)..);
-                                rest.unwrap_or_default() == text.as_bytes()
-                            })
+                    // starts at the file's start. No file may have changed since the open.
+                    if let Some(path) = self.io_stream_paths.get(&stream) {
+                        let position = self.io_stream_positions.get(&stream).copied();
+                        let exact = self.io_file_bytes.get(path).is_some_and(|bytes| {
+                            let rest = bytes.get(position.unwrap_or(0)..);
+                            rest.unwrap_or_default() == text.as_bytes()
+                        });
+                        if !exact || !self.files_unchanged_since(&stream) {
+                            return self.host.unknown_operand_call(r).map(Some);
                         }
-                        None => !text.contains('\u{fffd}'),
-                    };
-                    if !exact {
-                        return self.host.unknown_operand_call(r).map(Some);
                     }
-                    charset_coder::claim_decoder_for_reader(self, decoder);
                 }
                 // The model's text is the whole file, from its first byte. A stream that was read
                 // or skipped already (Java's reader starts at the stream's position), or that
@@ -37881,25 +37890,6 @@ impl<H: Host> Runtime<'_, H> {
                         self.host.unknown_operand_call(r)?;
                         return Ok(Some(Value::Void));
                     }
-                    // A `CharsetDecoder` has its own actions for malformed bytes (the default
-                    // throws, others drop or substitute), which this model does not read: it is
-                    // answered only over bytes that are UTF-8, where no action applies. A stream
-                    // of no file (a jar resource) shows malformed bytes as U+FFFD here.
-                    Some("UTF-8")
-                        if r.descriptor
-                            .ends_with("Ljava/nio/charset/CharsetDecoder;)V")
-                            && self
-                                .io_stream_paths
-                                .get(&stream)
-                                .and_then(|path| self.io_file_bytes.get(path))
-                                .map_or_else(
-                                    || text.contains('\u{fffd}'),
-                                    |bytes| std::str::from_utf8(bytes).is_err(),
-                                ) =>
-                    {
-                        self.host.unknown_operand_call(r)?;
-                        return Ok(Some(Value::Void));
-                    }
                     Some("UTF-8") => text,
                     Some(charset) => match self.io_decode_stream(&stream, charset, &text) {
                         Some(decoded) => decoded,
@@ -37919,8 +37909,15 @@ impl<H: Host> Runtime<'_, H> {
                 if self.io_mem.class_of(&stream) == "java/io/FileInputStream" {
                     self.io_mem.wrap_input(&stream);
                 }
+                if let Some(decoder) = decoder {
+                    charset_coder::claim_decoder_for_reader(self, decoder);
+                    self.claim_stream_for_reader(&marker, &stream);
+                }
                 self.io_mem.inherit_snapshot(&stream, &marker);
-                self.io_mem.wrap(&marker, &stream);
+                // Closing this reader closes this opening of a jar resource, not the next one,
+                // which has the same marker.
+                let opened = self.stream_id(&stream).unwrap_or(stream);
+                self.io_mem.wrap(&marker, &opened);
                 self.string_readers.insert(marker, text);
                 Ok(Some(Value::Void))
             }
@@ -37937,6 +37934,13 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return Err(buffer_size_error());
                 }
+                // A program's own reader or stream that overrides `read` gives its own text.
+                if args.first().and_then(expect_ref).is_some_and(|inner| {
+                    self.io_program_declares(inner, io_self_calls::READ_CALLBACKS)
+                }) {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
                 // Only a reader this model holds the text of; a `null` reader
                 // is `Reader(lock)`'s NPE, and any other is left to the host,
                 // which counts it (#257's review: an empty reader made
@@ -37947,6 +37951,7 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(text) = self.string_readers.remove(reader) else {
                     return Ok(None);
                 };
+                self.move_decoder_reader(reader, &marker);
                 if let Some(length) = self.io_reader_errors.remove(reader) {
                     self.io_reader_errors.insert(marker.clone(), length);
                 }
@@ -37991,8 +37996,9 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 };
                 // The class of the stream or writer the call is on (`System.out`, which is no
-                // object, has none), not the class the call site names.
-                let marker_class = self.io_call_class(&marker);
+                // object, has none), not the class the call site names. A program subclass is the
+                // JDK class it extends: calls that would run its overrides were counted above.
+                let marker_class = self.io_mem.class_of(&marker).to_owned();
                 let marker_class = marker_class.as_str();
                 // The array writes of a file stream check their operands first, whatever class
                 // the call site names: they are answered below.
@@ -38039,7 +38045,11 @@ impl<H: Host> Runtime<'_, H> {
                             return self.io_closed_writer_call(r, marker_class, args).map(Some);
                         }
                         _ if r.name == "flush" => {}
-                        "java/io/FileOutputStream" | "java/io/OutputStream" => {
+                        // Only a write throws: `getFD` and `getChannel` still answer, with a
+                        // descriptor that is not valid and a channel that is not open.
+                        "java/io/FileOutputStream" | "java/io/OutputStream"
+                            if r.name == "write" =>
+                        {
                             return Err(closed_write_error);
                         }
                         // A closed `PrintWriter` or `PrintStream` swallows the error into
@@ -39032,7 +39042,16 @@ impl<H: Host> Runtime<'_, H> {
                         Value::Long(skipped as i64)
                     }
                     ("close", "()V") => {
-                        // Closing a reader closes what it was built over.
+                        // Closing a reader closes what it was built over; a program's own `close`
+                        // there would run.
+                        if self
+                            .io_mem
+                            .wrapped_chain(&marker)
+                            .iter()
+                            .any(|inner| self.io_program_declares(inner, &["close"]))
+                        {
+                            return self.host.unknown_operand_call(r).map(Some);
+                        }
                         for inner in self.io_mem.wrapped_chain(&marker) {
                             self.io_closed.insert(inner);
                         }
@@ -40684,12 +40703,17 @@ impl<H: Host> Runtime<'_, H> {
                         prefix,
                         suffix,
                     } => {
-                        let text = values
-                            .iter()
-                            .map(value_text)
-                            .collect::<Vec<_>>()
-                            .join(&delimiter);
-                        Value::Ref(Some(format!("{prefix}{text}{suffix}")))
+                        // A `CharBuffer` element's text is not one `value_text` has.
+                        if values.iter().any(charset_coder::is_char_buffer) {
+                            self.host.unknown_operand_call(r)?
+                        } else {
+                            let text = values
+                                .iter()
+                                .map(value_text)
+                                .collect::<Vec<_>>()
+                                .join(&delimiter);
+                            Value::Ref(Some(format!("{prefix}{text}{suffix}")))
+                        }
                     }
                     host_collector::Builtin::ToMap { .. } => {
                         return self.collect_to_map(&collector, &values);
@@ -43214,6 +43238,16 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(value) = invoke_or_catch!(
                 at,
                 self.count_identity_set_operand(&r, receiver.as_ref(), &args)
+            )
+        {
+            dispatched = Some(value);
+        }
+        // The stream and coder constructors' arguments, a decoder reader's stream and a
+        // `CharBuffer` given as a `CharSequence` (`stream_coder.rs`).
+        if dispatched.is_none()
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.guard_operands(&r, receiver.as_ref(), &args, op == 0xb7)
             )
         {
             dispatched = Some(value);
@@ -51080,7 +51114,7 @@ mod tests {
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -51171,7 +51205,7 @@ mod tests {
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -58538,7 +58572,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -58778,7 +58812,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -58986,7 +59020,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -59373,7 +59407,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -59701,7 +59735,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -65217,7 +65251,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -65295,7 +65329,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -65615,7 +65649,7 @@ mandatory = true
             io_writer_charsets: BTreeMap::new(),
             io_mem: Default::default(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),

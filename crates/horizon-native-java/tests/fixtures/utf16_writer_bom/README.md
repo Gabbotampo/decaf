@@ -276,3 +276,15 @@ The `r7.*` rows write twenty strings whose text looks like a name, a path or an 
 `http://example.org/x#y`, `minecraft:stone`, `textures/block/stone.png`) through `Files.writeString`, whole, appended and
 in `UTF-16BE`, and through a range write on a closed writer. They are only text, and all 120 rows are answered. A first
 version of the `r5.ws.*` fix took such a string for an object and counted the call; `fixture_properties_load` found it.
+
+## Overrides the JDK's own methods call (`R8_*`)
+
+The 610 `r8.*` rows cross every override of a program subclass of `PrintWriter`, `PrintStream`, `BufferedWriter`,
+`OutputStreamWriter`, `StringWriter` and `ByteArrayOutputStream` with every call (`r8.pw|print(S)|println.s` is
+`println("q")` on a subclass that overrides `print(String)`; the number at the end of a line is how often an overriding
+`flush` or `close` ran). A call is exact when no override runs inside the JDK's method, and counted when one does. The
+last rows are sibling writers over one file (`r8.sib.*`), `getFD`, `getChannel` and `write` of a closed stream, and
+subclasses of readers and input streams.
+
+`src/io_self_calls.rs` says which method calls which. It was recorded on JDK 25 with subclasses, made by reflection over
+the public classes, that log every overridable method and then call `super`.

@@ -540,6 +540,58 @@ public final class Probe {
 
     static String[][][] blocks;
 
+    static final String[] R8_PW_OVER = {"print(S)", "write(S)", "write(Sii)", "write(I)", "write(Cii)", "append(CS)", "println()", "println(S)", "format", "flush", "close", "none"};
+    static final String[] R8_PW_CALL = {"print.s", "print.i", "print.c", "println", "println.s", "println.i", "append", "append.c", "append.r", "write.s", "write.c", "write.a", "printf", "format", "check", "flush", "close"};
+    static final String[] R8_PS_OVER = {"print(S)", "write(I)", "write(Bii)", "append(CS)", "println()", "println(S)", "format", "flush", "close", "none"};
+    static final String[] R8_PS_CALL = {"print.s", "print.i", "print.c", "println", "println.s", "println.i", "append", "append.c", "append.r", "write.b", "write.bs", "printf", "format", "check", "flush", "close"};
+    static final String[] R8_BW_OVER = {"write(S)", "write(Sii)", "write(I)", "write(Cii)", "append(CS)", "newLine", "flush", "close", "none"};
+    static final String[] R8_BW_CALL = {"write.s", "write.c", "write.a", "append", "append.c", "append.r", "newLine", "flush", "close"};
+    static final String[] R8_OSW_OVER = {"write(S)", "write(Sii)", "write(I)", "write(Cii)", "append(CS)", "flush", "close", "none"};
+    static final String[] R8_OSW_CALL = {"write.s", "write.c", "write.a", "append", "append.c", "append.r", "flush", "close"};
+    static final String[] R8_SW_OVER = {"write(S)", "write(Sii)", "write(I)", "write(Cii)", "append(CS)", "flush", "none"};
+    static final String[] R8_SW_CALL = {"write.s", "write.c", "write.a", "append", "append.c", "append.r", "flush"};
+    static final String[] R8_BOS_OVER = {"write(I)", "write(Bii)", "none"};
+    static final String[] R8_BOS_CALL = {"write.b", "write.bs", "writeBytes", "size", "tostring"};
+    static final String[] R8_ROUTES = {
+        "r8.sib.flush",
+        "r8.sib.close",
+        "r8.sib.own",
+        "r8.sib.both",
+        "r8.sib.length",
+        "r8.sib.pw",
+        "r8.sib.check",
+        "r8.sib.inner",
+        "r8.sib.fos",
+        "r8.sib.fos.close",
+        "r8.sib.two",
+        "r8.sib.sw",
+        "r8.sib.sw.after",
+        "r8.sib.sw.order",
+        "r8.fd.closed",
+        "r8.fd.open",
+        "r8.channel.closed",
+        "r8.channel.open",
+        "r8.closed.write",
+        "r8.closed.hash",
+        "r8.in.fd.closed",
+        "r8.in.channel.closed",
+        "r8.br.lines",
+        "r8.br.readLine",
+        "r8.br.read",
+        "r8.br.inner",
+        "r8.isr.read",
+        "r8.fis.all",
+        "r8.fis.read",
+        "r8.br.close",
+        "r8.br.plain",
+        "r8.isr.inner",
+        "r8.isr.close",
+        "r8.isr.plain",
+        "r8.trace",
+        "r8.fw.append",
+        "r8.twice",
+    };
+
     /**
      * The row blocks, in the order of the oracle: routes, charsets and texts of each. No table
      * of a row per element is kept: the runtime walks what the static fields hold when a call is
@@ -568,6 +620,13 @@ public final class Probe {
             {R5_ROUTES, R4_CHARSETS, ascii},
             {R6_ROUTES, R4_CHARSETS, ascii},
             {R7_ROUTES, R4_CHARSETS, ascii},
+            {{"r8.pw"}, R8_PW_OVER, R8_PW_CALL},
+            {{"r8.ps"}, R8_PS_OVER, R8_PS_CALL},
+            {{"r8.bw"}, R8_BW_OVER, R8_BW_CALL},
+            {{"r8.osw"}, R8_OSW_OVER, R8_OSW_CALL},
+            {{"r8.sw"}, R8_SW_OVER, R8_SW_CALL},
+            {{"r8.bos"}, R8_BOS_OVER, R8_BOS_CALL},
+            {R8_ROUTES, R4_CHARSETS, ascii},
         };
         return blocks;
     }
@@ -606,7 +665,9 @@ public final class Probe {
         String result;
         int firstFile = files;
         try {
-            result = exec(part[0], part[1], text(part[2]));
+            result = part[0].startsWith("r8.")
+                ? r8(part[0].substring("r8.".length()), part[1], part[2]).replace("\n", "\\n")
+                : exec(part[0], part[1], text(part[2]));
         } catch (Throwable error) {
             result = "EXC " + error.getClass().getName() + ": " + error.getMessage();
         }
@@ -5331,6 +5392,547 @@ public final class Probe {
                 }
                 return hex(out.toByteArray());
             }
+        }
+    }
+
+    // ---- Program subclasses that override what the JDK's own methods call (`R8_*`). ----
+
+    static final int[] R8_LOG = new int[1];
+
+    static PrintWriter r8pw(String over, OutputStream out) throws IOException {
+        switch (over) {
+            case "print(S)": return new PrintWriter(out) {
+                public void print(String x) { super.print("[" + x + "]"); }
+            };
+            case "write(S)": return new PrintWriter(out) {
+                public void write(String x) { super.write("[" + x + "]"); }
+            };
+            case "write(Sii)": return new PrintWriter(out) {
+                public void write(String x, int from, int n) { super.write("[" + x.substring(from, from + n) + "]", 0, n + 2); }
+            };
+            case "write(I)": return new PrintWriter(out) {
+                public void write(int c) { super.write(c == 'q' ? 'Q' : c); }
+            };
+            case "write(Cii)": return new PrintWriter(out) {
+                public void write(char[] x, int from, int n) { super.write(x, from, n); super.write(33); }
+            };
+            case "append(CS)": return new PrintWriter(out) {
+                public PrintWriter append(CharSequence x) { return super.append("<" + x + ">"); }
+            };
+            case "println()": return new PrintWriter(out) {
+                public void println() { super.print(";"); }
+            };
+            case "println(S)": return new PrintWriter(out) {
+                public void println(String x) { super.println("{" + x + "}"); }
+            };
+            case "format": return new PrintWriter(out) {
+                public PrintWriter format(String f, Object... a) { return super.format("%" + f, a); }
+            };
+            case "flush": return new PrintWriter(out) {
+                public void flush() { R8_LOG[0]++; super.flush(); }
+            };
+            case "close": return new PrintWriter(out) {
+                public void close() { R8_LOG[0]++; super.close(); }
+            };
+            default: return new PrintWriter(out) {};
+        }
+    }
+
+    static String r8pwCall(String over, String call) throws Exception {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        PrintWriter w = r8pw(over, sink);
+        switch (call) {
+            case "print.s": w.print("q"); break;
+            case "print.i": w.print(5); break;
+            case "print.c": w.print('q'); break;
+            case "println": w.println(); break;
+            case "println.s": w.println("q"); break;
+            case "println.i": w.println(5); break;
+            case "append": w.append("q"); break;
+            case "append.c": w.append('q'); break;
+            case "append.r": w.append("aqb", 1, 2); break;
+            case "write.s": w.write("q"); break;
+            case "write.c": w.write('q'); break;
+            case "write.a": w.write(new char[] {'a', 'q'}); break;
+            case "printf": w.printf("%s", "q"); break;
+            case "format": w.format("%s", "q"); break;
+            case "check": w.print("q"); w.checkError(); break;
+            case "flush": w.write("q"); w.flush(); break;
+            case "close": w.write("q"); w.close(); break;
+            default: return "?";
+        }
+        w.flush();
+        return sink.toString() + " " + R8_LOG[0];
+    }
+
+    static PrintStream r8ps(String over, OutputStream out) throws IOException {
+        switch (over) {
+            case "print(S)": return new PrintStream(out) {
+                public void print(String x) { super.print("[" + x + "]"); }
+            };
+            case "write(I)": return new PrintStream(out) {
+                public void write(int c) { super.write(c == 'q' ? 'Q' : c); }
+            };
+            case "write(Bii)": return new PrintStream(out) {
+                public void write(byte[] x, int from, int n) { super.write(x, from, n); super.write(33); }
+            };
+            case "append(CS)": return new PrintStream(out) {
+                public PrintStream append(CharSequence x) { return super.append("<" + x + ">"); }
+            };
+            case "println()": return new PrintStream(out) {
+                public void println() { super.print(";"); }
+            };
+            case "println(S)": return new PrintStream(out) {
+                public void println(String x) { super.println("{" + x + "}"); }
+            };
+            case "format": return new PrintStream(out) {
+                public PrintStream format(String f, Object... a) { return super.format("%" + f, a); }
+            };
+            case "flush": return new PrintStream(out) {
+                public void flush() { R8_LOG[0]++; super.flush(); }
+            };
+            case "close": return new PrintStream(out) {
+                public void close() { R8_LOG[0]++; super.close(); }
+            };
+            default: return new PrintStream(out) {};
+        }
+    }
+
+    static String r8psCall(String over, String call) throws Exception {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        PrintStream w = r8ps(over, sink);
+        switch (call) {
+            case "print.s": w.print("q"); break;
+            case "print.i": w.print(5); break;
+            case "print.c": w.print('q'); break;
+            case "println": w.println(); break;
+            case "println.s": w.println("q"); break;
+            case "println.i": w.println(5); break;
+            case "append": w.append("q"); break;
+            case "append.c": w.append('q'); break;
+            case "append.r": w.append("aqb", 1, 2); break;
+            case "write.b": w.write(113); break;
+            case "write.bs": w.write(new byte[] {65, 113}); break;
+            case "printf": w.printf("%s", "q"); break;
+            case "format": w.format("%s", "q"); break;
+            case "check": w.print("q"); w.checkError(); break;
+            case "flush": w.print("q"); w.flush(); break;
+            case "close": w.print("q"); w.close(); break;
+            default: return "?";
+        }
+        return sink.toString() + " " + R8_LOG[0];
+    }
+
+    static BufferedWriter r8bw(String over, Writer sink) throws IOException {
+        switch (over) {
+            case "write(S)": return new BufferedWriter(sink) {
+                public void write(String x) throws IOException { super.write("[" + x + "]"); }
+            };
+            case "write(Sii)": return new BufferedWriter(sink) {
+                public void write(String x, int from, int n) throws IOException { super.write("[" + x.substring(from, from + n) + "]", 0, n + 2); }
+            };
+            case "write(I)": return new BufferedWriter(sink) {
+                public void write(int c) throws IOException { super.write(c == 'q' ? 'Q' : c); }
+            };
+            case "write(Cii)": return new BufferedWriter(sink) {
+                public void write(char[] x, int from, int n) throws IOException { super.write(x, from, n); super.write(33); }
+            };
+            case "append(CS)": return new BufferedWriter(sink) {
+                public Writer append(CharSequence x) throws IOException { return super.append("<" + x + ">"); }
+            };
+            case "newLine": return new BufferedWriter(sink) {
+                public void newLine() throws IOException { super.write(";"); }
+            };
+            case "flush": return new BufferedWriter(sink) {
+                public void flush() throws IOException { R8_LOG[0]++; super.flush(); }
+            };
+            case "close": return new BufferedWriter(sink) {
+                public void close() throws IOException { R8_LOG[0]++; super.close(); }
+            };
+            default: return new BufferedWriter(sink) {};
+        }
+    }
+
+    static String r8bwCall(String over, String call) throws Exception {
+        StringWriter sink = new StringWriter();
+        BufferedWriter w = r8bw(over, sink);
+        switch (call) {
+            case "write.s": w.write("q"); break;
+            case "write.c": w.write('q'); break;
+            case "write.a": w.write(new char[] {'a', 'q'}); break;
+            case "append": w.append("q"); break;
+            case "append.c": w.append('q'); break;
+            case "append.r": w.append("aqb", 1, 2); break;
+            case "newLine": w.newLine(); break;
+            case "flush": w.write("q"); w.flush(); break;
+            case "close": w.write("q"); w.close(); break;
+            default: return "?";
+        }
+        w.flush();
+        return sink.toString() + " " + R8_LOG[0];
+    }
+
+    static OutputStreamWriter r8osw(String over, OutputStream out) throws IOException {
+        switch (over) {
+            case "write(S)": return new OutputStreamWriter(out) {
+                public void write(String x) throws IOException { super.write("[" + x + "]"); }
+            };
+            case "write(Sii)": return new OutputStreamWriter(out) {
+                public void write(String x, int from, int n) throws IOException { super.write("[" + x.substring(from, from + n) + "]", 0, n + 2); }
+            };
+            case "write(I)": return new OutputStreamWriter(out) {
+                public void write(int c) throws IOException { super.write(c == 'q' ? 'Q' : c); }
+            };
+            case "write(Cii)": return new OutputStreamWriter(out) {
+                public void write(char[] x, int from, int n) throws IOException { super.write(x, from, n); super.write(33); }
+            };
+            case "append(CS)": return new OutputStreamWriter(out) {
+                public Writer append(CharSequence x) throws IOException { return super.append("<" + x + ">"); }
+            };
+            case "flush": return new OutputStreamWriter(out) {
+                public void flush() throws IOException { R8_LOG[0]++; super.flush(); }
+            };
+            case "close": return new OutputStreamWriter(out) {
+                public void close() throws IOException { R8_LOG[0]++; super.close(); }
+            };
+            default: return new OutputStreamWriter(out) {};
+        }
+    }
+
+    static String r8oswCall(String over, String call) throws Exception {
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        OutputStreamWriter w = r8osw(over, sink);
+        switch (call) {
+            case "write.s": w.write("q"); break;
+            case "write.c": w.write('q'); break;
+            case "write.a": w.write(new char[] {'a', 'q'}); break;
+            case "append": w.append("q"); break;
+            case "append.c": w.append('q'); break;
+            case "append.r": w.append("aqb", 1, 2); break;
+            case "flush": w.write("q"); w.flush(); break;
+            case "close": w.write("q"); w.close(); break;
+            default: return "?";
+        }
+        w.flush();
+        return sink.toString() + " " + R8_LOG[0];
+    }
+
+    static StringWriter r8sw(String over) throws IOException {
+        switch (over) {
+            case "write(S)": return new StringWriter() {
+                public void write(String x) { super.write("[" + x + "]"); }
+            };
+            case "write(Sii)": return new StringWriter() {
+                public void write(String x, int from, int n) { super.write("[" + x.substring(from, from + n) + "]", 0, n + 2); }
+            };
+            case "write(I)": return new StringWriter() {
+                public void write(int c) { super.write(c == 'q' ? 'Q' : c); }
+            };
+            case "write(Cii)": return new StringWriter() {
+                public void write(char[] x, int from, int n) { super.write(x, from, n); super.write(33); }
+            };
+            case "append(CS)": return new StringWriter() {
+                public StringWriter append(CharSequence x) { return super.append("<" + x + ">"); }
+            };
+            case "flush": return new StringWriter() {
+                public void flush() { R8_LOG[0]++; super.flush(); }
+            };
+            default: return new StringWriter() {};
+        }
+    }
+
+    static String r8swCall(String over, String call) throws Exception {
+        StringWriter w = r8sw(over);
+        switch (call) {
+            case "write.s": w.write("q"); break;
+            case "write.c": w.write('q'); break;
+            case "write.a": w.write(new char[] {'a', 'q'}); break;
+            case "append": w.append("q"); break;
+            case "append.c": w.append('q'); break;
+            case "append.r": w.append("aqb", 1, 2); break;
+            case "flush": w.write("q"); w.flush(); break;
+            default: return "?";
+        }
+        return w.toString() + " " + R8_LOG[0];
+    }
+
+    static ByteArrayOutputStream r8bos(String over) throws IOException {
+        switch (over) {
+            case "write(I)": return new ByteArrayOutputStream() {
+                public synchronized void write(int c) { super.write(c == 'q' ? 'Q' : c); }
+            };
+            case "write(Bii)": return new ByteArrayOutputStream() {
+                public synchronized void write(byte[] x, int from, int n) { super.write(x, from, n); super.write(33); }
+            };
+            default: return new ByteArrayOutputStream() {};
+        }
+    }
+
+    static String r8bosCall(String over, String call) throws Exception {
+        ByteArrayOutputStream w = r8bos(over);
+        switch (call) {
+            case "write.b": w.write(113); break;
+            case "write.bs": w.write(new byte[] {65, 113}); break;
+            case "writeBytes": w.writeBytes(new byte[] {65, 113}); break;
+            case "size": w.write(113); return String.valueOf(w.size());
+            case "tostring": w.write(113); return w.toString();
+            default: return "?";
+        }
+        return hex(w.toByteArray()) + " " + R8_LOG[0];
+    }
+
+    static String r8(String route, String over, String call) throws Exception {
+        R8_LOG[0] = 0;
+        switch (route) {
+            case "pw": return r8pwCall(over, call);
+            case "ps": return r8psCall(over, call);
+            case "bw": return r8bwCall(over, call);
+            case "osw": return r8oswCall(over, call);
+            case "sw": return r8swCall(over, call);
+            case "bos": return r8bosCall(over, call);
+            default:
+        }
+        Path p = path();
+        File f = p.toFile();
+        switch (route) {
+            case "sib.flush": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw), b = new BufferedWriter(fw);
+                a.write("A");
+                b.flush();
+                return state(p);
+            }
+            case "sib.close": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw), b = new BufferedWriter(fw);
+                a.write("A");
+                b.close();
+                return state(p);
+            }
+            case "sib.own": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw), b = new BufferedWriter(fw);
+                a.write("A");
+                a.flush();
+                b.flush();
+                return state(p);
+            }
+            case "sib.both": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw), b = new BufferedWriter(fw);
+                a.write("A");
+                b.write("B");
+                b.flush();
+                a.flush();
+                return state(p);
+            }
+            case "sib.length": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw), b = new BufferedWriter(fw);
+                a.write("A");
+                b.flush();
+                return String.valueOf(f.length());
+            }
+            case "sib.pw": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw);
+                PrintWriter b = new PrintWriter(fw, true);
+                a.write("A");
+                b.println("B");
+                return state(p);
+            }
+            case "sib.check": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw);
+                PrintWriter b = new PrintWriter(fw);
+                a.write("A");
+                b.checkError();
+                return state(p);
+            }
+            case "sib.inner": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw);
+                a.write("A");
+                fw.flush();
+                return state(p);
+            }
+            case "sib.fos": {
+                FileOutputStream out = new FileOutputStream(f);
+                Writer a = new OutputStreamWriter(out), b = new OutputStreamWriter(out);
+                a.write("A");
+                b.flush();
+                return state(p);
+            }
+            case "sib.fos.close": {
+                FileOutputStream out = new FileOutputStream(f);
+                Writer a = new OutputStreamWriter(out), b = new OutputStreamWriter(out);
+                a.write("A");
+                b.close();
+                return state(p);
+            }
+            case "sib.two": {
+                Writer a = new FileWriter(f), b = new FileWriter(f, true);
+                a.write("A");
+                b.flush();
+                return state(p);
+            }
+            case "sib.sw": {
+                StringWriter s = new StringWriter();
+                BufferedWriter a = new BufferedWriter(s), b = new BufferedWriter(s);
+                a.write("A");
+                b.flush();
+                return "<" + s + ">";
+            }
+            case "sib.sw.after": {
+                StringWriter s = new StringWriter();
+                BufferedWriter a = new BufferedWriter(s), b = new BufferedWriter(s);
+                a.write("A");
+                b.flush();
+                a.flush();
+                return "<" + s + ">";
+            }
+            case "sib.sw.order": {
+                StringWriter s = new StringWriter();
+                BufferedWriter a = new BufferedWriter(s), b = new BufferedWriter(s);
+                a.write("A");
+                b.write("B");
+                b.flush();
+                a.flush();
+                return "<" + s + ">";
+            }
+            case "fd.closed": {
+                FileOutputStream out = new FileOutputStream(f);
+                out.close();
+                return String.valueOf(out.getFD().valid());
+            }
+            case "fd.open": {
+                FileOutputStream out = new FileOutputStream(f);
+                boolean valid = out.getFD().valid();
+                out.close();
+                return String.valueOf(valid);
+            }
+            case "channel.closed": {
+                FileOutputStream out = new FileOutputStream(f);
+                out.close();
+                return String.valueOf(out.getChannel().isOpen());
+            }
+            case "channel.open": {
+                FileOutputStream out = new FileOutputStream(f);
+                boolean open = out.getChannel().isOpen();
+                out.close();
+                return String.valueOf(open);
+            }
+            case "closed.write": {
+                FileOutputStream out = new FileOutputStream(f);
+                out.close();
+                out.write(65);
+                return "wrote";
+            }
+            case "closed.hash": {
+                FileOutputStream out = new FileOutputStream(f);
+                out.close();
+                return String.valueOf(out.equals(out));
+            }
+            case "in.fd.closed": {
+                Files.writeString(p, "A");
+                FileInputStream in = new FileInputStream(f);
+                in.close();
+                return String.valueOf(in.getFD().valid());
+            }
+            case "in.channel.closed": {
+                Files.writeString(p, "A");
+                FileInputStream in = new FileInputStream(f);
+                in.close();
+                return String.valueOf(in.getChannel().isOpen());
+            }
+            case "br.lines": {
+                BufferedReader r = new BufferedReader(new StringReader("a\nb")) { public String readLine() throws IOException { String x = super.readLine(); return x == null ? null : "[" + x + "]"; } };
+                return String.valueOf(r.lines().toList());
+            }
+            case "br.readLine": {
+                BufferedReader r = new BufferedReader(new StringReader("a\nb")) { public int read(char[] x, int from, int n) throws IOException { return -1; } };
+                return r.readLine();
+            }
+            case "br.read": {
+                BufferedReader r = new BufferedReader(new StringReader("ab")) { public int read(char[] x, int from, int n) throws IOException { return -1; } };
+                return String.valueOf(r.read(new char[2]));
+            }
+            case "br.inner": {
+                Reader r = new StringReader("ab") { public int read(char[] x, int from, int n) throws IOException { return -1; } };
+                return String.valueOf(new BufferedReader(r).readLine());
+            }
+            case "isr.read": {
+                Reader r = new InputStreamReader(new ByteArrayInputStream(new byte[] {65, 66})) { public int read(char[] x, int from, int n) throws IOException { return -1; } };
+                return String.valueOf(r.read(new char[2]));
+            }
+            case "fis.all": {
+                Files.writeString(p, "AB");
+                FileInputStream in = new FileInputStream(f) { public int read(byte[] x, int from, int n) throws IOException { return -1; } };
+                String got = hex(in.readAllBytes());
+                in.close();
+                return got;
+            }
+            case "fis.read": {
+                Files.writeString(p, "AB");
+                FileInputStream in = new FileInputStream(f) { public int read(byte[] x, int from, int n) throws IOException { return -1; } };
+                int got = in.read(new byte[2]);
+                in.close();
+                return String.valueOf(got);
+            }
+            case "br.close": {
+                Reader r = new StringReader("ab") { public void close() { R8_LOG[0]++; super.close(); } };
+                new BufferedReader(r).close();
+                return String.valueOf(R8_LOG[0]);
+            }
+            case "br.plain": {
+                Reader r = new StringReader("ab") {};
+                BufferedReader b = new BufferedReader(r);
+                String got = b.readLine();
+                b.close();
+                return got;
+            }
+            case "isr.inner": {
+                Files.writeString(p, "AB");
+                FileInputStream in = new FileInputStream(f) { public int read(byte[] x, int from, int n) throws IOException { return -1; } };
+                Reader r = new InputStreamReader(in);
+                int got = r.read();
+                r.close();
+                return String.valueOf(got);
+            }
+            case "isr.close": {
+                Files.writeString(p, "AB");
+                FileInputStream in = new FileInputStream(f) { public void close() throws IOException { R8_LOG[0]++; super.close(); } };
+                Reader r = new InputStreamReader(in);
+                r.close();
+                return String.valueOf(R8_LOG[0] > 0);
+            }
+            case "isr.plain": {
+                Files.writeString(p, "AB");
+                FileInputStream in = new FileInputStream(f) {};
+                Reader r = new InputStreamReader(in);
+                int got = r.read();
+                r.close();
+                return String.valueOf(got);
+            }
+            case "trace": {
+                StringWriter s = new StringWriter();
+                PrintWriter w = new PrintWriter(s) { public void println(Object x) { super.println("[" + x + "]"); } };
+                new IllegalStateException("m").printStackTrace(w);
+                return s.toString().substring(0, 12);
+            }
+            case "fw.append": {
+                FileWriter w = new FileWriter(f) { public void write(String x, int from, int n) throws IOException { super.write("[" + x + "]", 0, n + 2); } };
+                w.append("q");
+                w.close();
+                return state(p);
+            }
+            case "twice": {
+                ByteArrayOutputStream s = new ByteArrayOutputStream();
+                PrintWriter w = new PrintWriter(s, true) { public void print(String x) { super.print("[" + x + "]"); } public void println(String x) { print(x); println(); } };
+                w.println("q");
+                return s.toString();
+            }
+            default: return "?";
         }
     }
 }

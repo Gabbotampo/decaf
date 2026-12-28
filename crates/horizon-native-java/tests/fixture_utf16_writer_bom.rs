@@ -581,7 +581,6 @@ fn reader_constructors_answer_only_shapes_with_an_oracle_row() {
     let mut runner = Runner::new("utf16-writer-bom-readers");
     runner.assert_counted(&[
         "rdc.isr.bais.nope|UTF-8|bmp",
-        "rdc.isr.bais.nullcs|UTF-8|bmp",
         "rdc.fr.nullstring|UTF-8|bmp",
         "rdc.fis.nullstring|UTF-8|bmp",
         "rdc.br.afterclose|UTF-8|bmp",
@@ -594,6 +593,7 @@ fn reader_constructors_answer_only_shapes_with_an_oracle_row() {
         "mix.fr.rewrite|UTF-8|bmp",
     ]);
     runner.assert_exact(&[
+        "rdc.isr.bais.nullcs|UTF-8|bmp",
         "rdc.fr.missing|UTF-8|bmp",
         "rdc.fis.missing|UTF-8|bmp",
         "rdc.br.doubleclose|UTF-8|bmp",

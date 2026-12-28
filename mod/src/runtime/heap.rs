@@ -3402,6 +3402,8 @@ mod tests {
             "resource_generation",
             "pending_container_clamp",
             "resource_marks",
+            // How often a resource stream was opened again: the names `resource_streams` holds.
+            "resource_openings",
             "classes",
             "linked_classes",
             "game_block_classes",

@@ -209,6 +209,61 @@ fn load_coder<H: Host>(rt: &Runtime<'_, H>, key: &str) -> Option<Coder> {
     Coder::from_text(text)
 }
 
+/// The charset of a coder, which nothing changes: known even when the rest is forgotten.
+fn coder_charset<H: Host>(rt: &Runtime<'_, H>, key: &str) -> Option<Charset> {
+    let text = rt.fields.get(&field(key, CODER)).and_then(expect_ref)?;
+    Charset::from_name(text.split('|').next()?)
+}
+
+/// The key prefixes of the objects this model makes, for [`forget_all`].
+const KEYS: [&str; 4] = [
+    "byte-buffer#",
+    "char-buffer#",
+    "charset-encoder#",
+    "charset-decoder#",
+];
+
+/// An opaque call can reach `handle`, so it may have moved the buffer or changed the coder:
+/// drops what such a call can change. A later call that needs it is counted. A buffer keeps
+/// its array and capacity, a coder its charset.
+pub(crate) fn forget<H: Host>(rt: &mut Runtime<'_, H>, handle: &HostRef) {
+    if matches!(
+        handle.kind(),
+        HostKind::ByteBuffer
+            | HostKind::CharBuffer
+            | HostKind::CharsetEncoder
+            | HostKind::CharsetDecoder
+    ) {
+        forget_key(rt, handle.key());
+    }
+}
+
+fn forget_key<H: Host>(rt: &mut Runtime<'_, H>, key: &str) {
+    rt.fields.remove(&field(key, POSITION));
+    rt.fields.remove(&field(key, LIMIT));
+    if let Some(charset) = coder_charset(rt, key) {
+        rt.fields.insert(
+            field(key, CODER),
+            Value::Ref(Some(charset.name().to_owned())),
+        );
+    }
+}
+
+/// [`forget`] for every buffer and coder: an opaque call reaches more than was followed.
+pub(crate) fn forget_all<H: Host>(rt: &mut Runtime<'_, H>) {
+    for prefix in KEYS {
+        let keys: BTreeSet<String> = rt
+            .fields
+            .range(prefix.to_owned()..)
+            .take_while(|(name, _)| name.starts_with(prefix))
+            .filter_map(|(name, _)| Some(name.split_once('|')?.0.to_owned()))
+            .collect();
+        for key in keys {
+            forget_key(rt, &key);
+        }
+    }
+}
+
 fn store_coder<H: Host>(rt: &mut Runtime<'_, H>, key: &str, coder: &Coder) {
     rt.fields
         .insert(field(key, CODER), Value::Ref(Some(coder.to_text())));
@@ -326,24 +381,23 @@ fn window<H: Host>(rt: &Runtime<'_, H>, key: &str) -> Option<Window> {
 
 /// The bytes of a `byte[]` handle; `None` for anything else.
 fn bytes_of<H: Host>(rt: &Runtime<'_, H>, array: &Value) -> Option<Vec<u8>> {
-    match rt.array_data(array).ok()? {
-        ArrayData::Byte(bytes) => Some(bytes.iter().map(|byte| *byte as u8).collect()),
-        ArrayData::Ref(_) => None,
-    }
+    let bytes = rt.array_data(array).ok()?.bytes()?;
+    Some(bytes.iter().map(|byte| *byte as u8).collect())
 }
 
 /// The units of a `char[]` handle; `None` for anything else.
 fn units_of<H: Host>(rt: &Runtime<'_, H>, array: &Value) -> Option<Vec<u16>> {
-    match rt.array_data(array).ok()? {
-        ArrayData::Ref(values) => values
-            .iter()
-            .map(|value| match value {
-                Value::Int(unit) => u16::try_from(*unit).ok(),
-                _ => None,
-            })
-            .collect(),
-        ArrayData::Byte(_) => None,
+    let data = rt.array_data(array).ok()?;
+    if data.bytes().is_some() {
+        return None;
     }
+    data.values()
+        .iter()
+        .map(|value| match value {
+            Value::Int(unit) => u16::try_from(*unit).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every unit a `CharBuffer` is backed by, its position and limit.
@@ -482,18 +536,23 @@ fn buffer_common<H: Host>(
     if !matches!(r.owner.as_str(), BYTE_BUFFER | CHAR_BUFFER | BUFFER) {
         return Ok(None);
     }
+    let count = |value: usize| Ok(Some(Value::Int(value as i32)));
+    let flag = |value: bool| Ok(Some(Value::Int(i32::from(value))));
+    match (r.name.as_str(), r.descriptor.as_str()) {
+        ("capacity", "()I") => {
+            return Ok(int_field(rt, key, CAPACITY).map(|n| Value::Int(n as i32)));
+        }
+        ("isDirect", "()Z") => return flag(false),
+        _ => {}
+    }
     let Some(window) = window(rt, key) else {
         return Ok(None);
     };
-    let count = |value: usize| Ok(Some(Value::Int(value as i32)));
-    let flag = |value: bool| Ok(Some(Value::Int(i32::from(value))));
     match (r.name.as_str(), r.descriptor.as_str()) {
         ("remaining", "()I") => count(window.limit - window.position),
         ("hasRemaining", "()Z") => flag(window.limit > window.position),
         ("position", "()I") => count(window.position),
         ("limit", "()I") => count(window.limit),
-        ("capacity", "()I") => count(window.capacity),
-        ("isDirect", "()Z") => flag(false),
         _ => Ok(None),
     }
 }
@@ -511,17 +570,20 @@ fn invoke_byte_buffer<H: Host>(
     if !matches!(r.owner.as_str(), BYTE_BUFFER | BUFFER) {
         return Ok(None);
     }
-    let Some(window) = window(rt, key) else {
-        return Ok(None);
-    };
     let Some(array) = rt.fields.get(&field(key, ARRAY)).cloned() else {
         return Ok(None);
     };
     match (r.name.as_str(), r.descriptor.as_str()) {
-        ("hasArray", "()Z") => Ok(Some(Value::Int(1))),
-        ("isReadOnly", "()Z") => Ok(Some(Value::Int(0))),
-        ("arrayOffset", "()I") => Ok(Some(Value::Int(0))),
-        ("array", "()[B") => Ok(Some(array)),
+        ("hasArray", "()Z") => return Ok(Some(Value::Int(1))),
+        ("isReadOnly", "()Z") => return Ok(Some(Value::Int(0))),
+        ("arrayOffset", "()I") => return Ok(Some(Value::Int(0))),
+        ("array", "()[B") => return Ok(Some(array)),
+        _ => {}
+    }
+    let Some(window) = window(rt, key) else {
+        return Ok(None);
+    };
+    match (r.name.as_str(), r.descriptor.as_str()) {
         ("toString", "()Ljava/lang/String;") => Ok(Some(Value::Ref(Some(format!(
             "java.nio.HeapByteBuffer[pos={} lim={} cap={}]",
             window.position, window.limit, window.capacity
@@ -627,7 +689,7 @@ fn float(value: f32) -> Option<Value> {
     Some(Value::Float(f64::from(value)))
 }
 
-/// The calls an encoder and a decoder answer alike; `Ok(None)` for any other.
+/// The calls an encoder and a decoder answer alike from their state; `Ok(None)` for any other.
 fn coder_common<H: Host>(
     rt: &mut Runtime<'_, H>,
     r: &MethodRef,
@@ -639,7 +701,6 @@ fn coder_common<H: Host>(
     let key = handle.key();
     let this = || Some(Value::Host(handle.clone()));
     match (r.name.as_str(), r.descriptor.as_str()) {
-        ("charset", "()Ljava/nio/charset/Charset;") => Ok(Some(charset_value(coder.charset))),
         ("malformedInputAction", _) if signature(r, "", ACTION_TYPE) => {
             Ok(Some(action_value(coder.actions.malformed)))
         }
@@ -697,16 +758,36 @@ fn invoke_encoder<H: Host>(
         return Ok(None);
     }
     let key = handle.key();
+    let Some(charset) = coder_charset(rt, key) else {
+        return Ok(None);
+    };
+    match (r.name.as_str(), r.descriptor.as_str()) {
+        ("charset", "()Ljava/nio/charset/Charset;") => return Ok(Some(charset_value(charset))),
+        ("maxBytesPerChar", "()F") => return Ok(float(charset.max_bytes_per_char())),
+        ("averageBytesPerChar", "()F") => return Ok(float(charset.average_bytes_per_char())),
+        ("isLegalReplacement", "([B)Z") => {
+            let legal = args
+                .first()
+                .and_then(|array| bytes_of(rt, array))
+                .map(|bytes| codec::is_legal_replacement(charset, &bytes));
+            return Ok(legal.map(|legal| Value::Int(i32::from(legal))));
+        }
+        ("canEncode", "(C)Z") => {
+            let Some(Value::Int(unit)) = args.first() else {
+                return Ok(None);
+            };
+            let encodable = charset.can_encode_char(*unit as u16);
+            return Ok(Some(Value::Int(i32::from(encodable))));
+        }
+        _ => {}
+    }
     let Some(mut coder) = load_coder(rt, key) else {
         return Ok(None);
     };
     if let Some(value) = coder_common(rt, r, handle, &mut coder, args, ENCODER_TYPE)? {
         return Ok(Some(value));
     }
-    let charset = coder.charset;
     match (r.name.as_str(), r.descriptor.as_str()) {
-        ("maxBytesPerChar", "()F") => Ok(float(charset.max_bytes_per_char())),
-        ("averageBytesPerChar", "()F") => Ok(float(charset.average_bytes_per_char())),
         ("replacement", "()[B") => Ok(Some(new_byte_array(rt, coder.replacement.clone()))),
         ("replaceWith", _) if signature(r, "[B", ENCODER_TYPE) => {
             let Some(array) = args.first() else {
@@ -730,25 +811,6 @@ fn invoke_encoder<H: Host>(
             coder.replacement = bytes;
             store_coder(rt, key, &coder);
             Ok(Some(Value::Host(handle.clone())))
-        }
-        ("isLegalReplacement", "([B)Z") => {
-            let Some(array) = args.first() else {
-                return Ok(None);
-            };
-            let Some(bytes) = bytes_of(rt, array) else {
-                return Ok(None);
-            };
-            Ok(Some(Value::Int(i32::from(codec::is_legal_replacement(
-                charset, &bytes,
-            )))))
-        }
-        ("canEncode", "(C)Z") => {
-            let Some(Value::Int(unit)) = args.first() else {
-                return Ok(None);
-            };
-            Ok(Some(Value::Int(i32::from(
-                charset.can_encode_char(*unit as u16),
-            ))))
         }
         ("canEncode", "(Ljava/lang/CharSequence;)Z") => {
             let Some(sequence) = args.first() else {
@@ -795,6 +857,14 @@ fn invoke_encoder<H: Host>(
                 return Ok(Some(new_buffer(rt, HostKind::ByteBuffer, array, 0, 0, 0)));
             }
             let coded = codec::encode(charset, remaining, coder.actions, &coder.replacement);
+            // The answer buffer is bounded like `ByteBuffer.allocate`: counted before the
+            // coder or the input move.
+            let total = coded.output.len();
+            let capacity =
+                codec::capacity(remaining.len(), charset.average_bytes_per_char(), total);
+            if coded.failure.is_none() && capacity > MAX_ALLOCATION {
+                return Ok(None);
+            }
             coder.state = if coded.failure.is_some() {
                 State::End
             } else {
@@ -805,9 +875,6 @@ fn invoke_encoder<H: Host>(
             if let Some(failure) = coded.failure {
                 return Err(thrown(failure.class(), Some(&failure.message())));
             }
-            let total = coded.output.len();
-            let capacity =
-                codec::capacity(remaining.len(), charset.average_bytes_per_char(), total);
             let mut bytes = coded.output;
             bytes.resize(capacity, 0);
             let array = new_byte_array(rt, bytes);
@@ -834,16 +901,22 @@ fn invoke_decoder<H: Host>(
         return Ok(None);
     }
     let key = handle.key();
+    let Some(charset) = coder_charset(rt, key) else {
+        return Ok(None);
+    };
+    match (r.name.as_str(), r.descriptor.as_str()) {
+        ("charset", "()Ljava/nio/charset/Charset;") => return Ok(Some(charset_value(charset))),
+        ("maxCharsPerByte", "()F") => return Ok(float(1.0)),
+        ("averageCharsPerByte", "()F") => return Ok(float(charset.average_chars_per_byte())),
+        _ => {}
+    }
     let Some(mut coder) = load_coder(rt, key) else {
         return Ok(None);
     };
     if let Some(value) = coder_common(rt, r, handle, &mut coder, args, DECODER_TYPE)? {
         return Ok(Some(value));
     }
-    let charset = coder.charset;
     match (r.name.as_str(), r.descriptor.as_str()) {
-        ("maxCharsPerByte", "()F") => Ok(float(1.0)),
-        ("averageCharsPerByte", "()F") => Ok(float(charset.average_chars_per_byte())),
         ("replacement", "()Ljava/lang/String;") => {
             Ok(String::from_utf16(&coder.decoder_replacement())
                 .ok()
@@ -984,12 +1057,40 @@ pub(super) fn claim_decoder_for_reader<H: Host>(rt: &mut Runtime<'_, H>, value: 
     }
 }
 
-/// Whether `value` is a `CharsetEncoder`: an `OutputStreamWriter` over one is left to the host,
-/// which counts it. The JDK's writer encodes through that very object, in its charset, with its
-/// actions and replacement, and throws `IllegalStateException` for one that is not in the `RESET`
-/// state; the writer model only writes the charsets a `Charset` argument names.
-pub(super) fn is_encoder(value: &Value) -> bool {
-    matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharsetEncoder)
+/// Whether `value` is a coder or a buffer of this model.
+pub(crate) fn is_coder_or_buffer(value: &Value) -> bool {
+    matches!(value, Value::Host(handle) if matches!(
+        handle.kind(),
+        HostKind::CharsetEncoder
+            | HostKind::CharsetDecoder
+            | HostKind::ByteBuffer
+            | HostKind::CharBuffer
+    ))
+}
+
+/// Whether `value` is a `CharBuffer` of this model.
+pub(crate) fn is_char_buffer(value: &Value) -> bool {
+    matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharBuffer)
+}
+
+/// Whether the call hands a `CharBuffer`, alone or in an array, to a `CharSequence` parameter
+/// of a method that is not the jar's own. The models behind those read a `String`, and took a
+/// buffer for empty text. `CharsetEncoder.canEncode` reads it.
+pub(super) fn reads_char_buffer<H: Host>(
+    rt: &Runtime<'_, H>,
+    r: &MethodRef,
+    receiver: Option<&Value>,
+    args: &[Value],
+) -> bool {
+    r.descriptor.contains("Ljava/lang/CharSequence;")
+        && !(r.owner == ENCODER && r.name == "canEncode")
+        && args.iter().any(|value| {
+            is_char_buffer(value)
+                || rt
+                    .owned_array(value)
+                    .is_some_and(|values| values.iter().any(is_char_buffer))
+        })
+        && !rt.runs_jar_code(r, receiver)
 }
 
 /// Whether `value` is a `CharsetDecoder`.
