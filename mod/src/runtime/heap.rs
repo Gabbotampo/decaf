@@ -3439,7 +3439,6 @@ mod tests {
             "incoming_payloads",
             "level_resources",
             "holder_binding",
-            "charset_decoders",
             "persistent_initialized_classes",
             "initialized_game_mixins",
             "dfu_codec_nodes",

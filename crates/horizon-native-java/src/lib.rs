@@ -59,7 +59,8 @@ mod boxed;
 pub mod brigadier;
 mod call_log;
 mod callback_marker;
-mod charset_decoder;
+mod charset_codec;
+mod charset_coder;
 mod checkcast;
 mod class_init;
 mod class_precedence;
@@ -4698,8 +4699,6 @@ pub struct StdHost {
     /// ones (`java_immutable.rs`); `list_equality.rs` runs their
     /// null-hostile `List12`/`ListN` rules.
     jdk_list_of: std::collections::BTreeSet<String>,
-    /// UTF-8 decoders `Charset.newDecoder` made (`charset_decoder.rs`).
-    charset_decoders: BTreeMap<String, charset_decoder::DecoderState>,
     /// `Collections.synchronized*` views and the collection each wraps
     /// (`synchronized_views.rs`).
     synchronized_views: BTreeMap<String, Value>,
@@ -5168,7 +5167,6 @@ impl StdHost {
             voxel_shapes: BTreeMap::new(),
             array_views: Default::default(),
             jdk_list_of: std::collections::BTreeSet::new(),
-            charset_decoders: BTreeMap::new(),
             synchronized_views: BTreeMap::new(),
             reversed_views: BTreeMap::new(),
             hash_tables: BTreeMap::new(),
@@ -11132,8 +11130,8 @@ impl Host for StdHost {
         if let Some(value) = self.neoforge_loader_static(r) {
             return Ok(value);
         }
-        // `CodingErrorAction`'s constants (`charset_decoder.rs`).
-        if let Some(value) = Self::coding_error_action_static(r) {
+        // `CodingErrorAction`'s constants (`host_jdk_constant.rs`).
+        if let Some(value) = host_jdk_constant::coding_error_action_static(r) {
             return Ok(value);
         }
         // `Character.UnicodeBlock` constants (`jdk_character.rs`).
@@ -13536,10 +13534,6 @@ impl Host for StdHost {
         // The loading stages' event objects (`neoforge_lifecycle.rs`).
         if let Some(value) = self.neoforge_lifecycle_instance(r, receiver, args) {
             return Ok(value);
-        }
-        // UTF-8 decoders and their error actions (`charset_decoder.rs`).
-        if let Some(value) = self.charset_decoder_call(r, receiver, args) {
-            return value;
         }
         // A synchronized view runs every call on what it wraps
         // (`synchronized_views.rs`). For `subList`, delegate to the wrapped
@@ -19574,6 +19568,15 @@ fn jdk_exception_superclass(owner: &str) -> Option<&'static str> {
         gson_tree::parse::JSON_SYNTAX_EXCEPTION => "com/google/gson/JsonParseException",
         "com/google/gson/JsonParseException" => "java/lang/RuntimeException",
         gson_tree::parse::MALFORMED_JSON_EXCEPTION => "java/io/IOException",
+        // The coders' failures (`charset_coder.rs`).
+        "java/nio/charset/MalformedInputException"
+        | "java/nio/charset/UnmappableCharacterException" => {
+            "java/nio/charset/CharacterCodingException"
+        }
+        "java/nio/charset/CharacterCodingException" => "java/io/IOException",
+        "java/nio/BufferUnderflowException" | "java/nio/BufferOverflowException" => {
+            "java/lang/RuntimeException"
+        }
         "java/lang/NumberFormatException"
         | "java/nio/charset/UnsupportedCharsetException"
         | "java/nio/charset/IllegalCharsetNameException" => "java/lang/IllegalArgumentException",
@@ -31940,6 +31943,13 @@ impl<H: Host> Runtime<'_, H> {
             {
                 return Ok(Some(value));
             }
+            // `encoder::canEncode`: the coder's own model (`charset_coder.rs`).
+            if callback.target.owner.starts_with("java/nio/")
+                && let Some(value) =
+                    charset_coder::invoke(self, &callback.target, Some(&receiver), &rest)?
+            {
+                return Ok(Some(value));
+            }
             if let Some(value) =
                 dfu_codec::runtime_instance_call(self, &callback.target, Some(&receiver), &rest)?
             {
@@ -36228,11 +36238,13 @@ impl<H: Host> Runtime<'_, H> {
             Some("Ljava/lang/String;") => {
                 jdk_model::canonical_charset(expect_ref(args.get(1)?)?).map(str::to_owned)
             }
-            // The decoder's own charset, for the decoders `Charset.newDecoder` made here
-            // (`charset_decoder.rs`); any other decoder is not known.
-            Some("Ljava/nio/charset/CharsetDecoder;") => {
-                charset_decoder::decoder_charset(expect_ref(args.get(1)?)?).map(str::to_owned)
-            }
+            // UTF-8 for a decoder made here: the constructor has already turned away one of
+            // another charset (`charset_coder::reader_refuses_decoder`). A `null` or any
+            // other decoder is not known.
+            Some("Ljava/nio/charset/CharsetDecoder;") => args
+                .get(1)
+                .filter(|value| charset_coder::is_decoder(value))
+                .map(|_| "UTF-8".into()),
             _ => None,
         }
     }
@@ -37501,6 +37513,28 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                // The writer encodes through the encoder it is given, in the encoder's charset
+                // and state; the model writes the charsets a `Charset` names: counted here, at
+                // the constructor, so a `BufferedWriter` or `PrintWriter` over this writer (which
+                // opens a sink of its own over a writer that has none) stays counted. A `null`
+                // stream is `Writer(lock)`'s NPE, before the encoder is looked at.
+                if r.descriptor == "(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V"
+                    || args.get(1).is_some_and(charset_coder::is_encoder)
+                {
+                    if matches!(args.first(), Some(Value::Ref(None))) {
+                        return Err(NativeError::UncaughtException {
+                            class: "java/lang/NullPointerException".into(),
+                            message: None,
+                            frame: None,
+                        });
+                    }
+                    let counted = self.host.unknown_operand_call(r)?;
+                    // The stream's bytes are the encoder's: counted with the writer.
+                    if let Some(wrapped) = args.first().and_then(jar_object::object_key) {
+                        self.mark_counted_io_sink(wrapped);
+                    }
+                    return Ok(Some(counted));
+                }
                 match null_writer_operand(r, args) {
                     Some(NullOperand::Throw(error)) => return Err(error),
                     Some(NullOperand::Count) => {
@@ -37511,15 +37545,6 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 if self.io_unmodelled_stream_argument(r, args) {
                     self.host.unknown_operand_call(r)?;
-                    return Ok(Some(Value::Void));
-                }
-                // An encoder writes in its own charset, with its own replacement and error
-                // actions, none of which the model reads: counted, and so are the stream's bytes.
-                if r.descriptor == "(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V" {
-                    self.host.unknown_operand_call(r)?;
-                    if let Some(wrapped) = args.first().and_then(jar_object::object_key) {
-                        self.mark_counted_io_sink(wrapped);
-                    }
                     return Ok(Some(Value::Void));
                 }
                 if self.io_chain_conflict(r, &marker, args)? {
@@ -37765,6 +37790,26 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                // A reader over a decoder is modelled for UTF-8 only and for a new one: a decoder of
+                // another charset, one whose state cannot be read or is not `RESET`, or one another
+                // reader already took, is left to the host, which counts it (`charset_coder.rs`).
+                // The reader does not follow the decoder's actions and replacement, so it is counted
+                // over input that may not be UTF-8: there the JDK's read throws
+                // `MalformedInputException` for a `REPORT` decoder (the default), drops the bytes
+                // for `IGNORE` and puts `replaceWith`'s text in their place.
+                // A `null` stream is `Reader(lock)`'s NPE, before the decoder is looked at.
+                if args.get(1).is_some_and(charset_coder::is_decoder)
+                    && matches!(args.first(), Some(Value::Ref(None)))
+                {
+                    return null_reader_operand(args);
+                }
+                if args
+                    .get(1)
+                    .is_some_and(|decoder| charset_coder::reader_refuses_decoder(self, decoder))
+                {
+                    self.host.unknown_operand_call(r)?;
+                    return Ok(Some(Value::Void));
+                }
                 // A `null` charset or charset name, a name the model does not know and a decoder
                 // that is `null` are the JDK's exceptions (or a charset it cannot decode): the
                 // oracle shows none of them, so they are counted, whatever the stream is.
@@ -37791,6 +37836,29 @@ impl<H: Host> Runtime<'_, H> {
                     // stream (#257's review); any other operand is not ours.
                     None => return null_reader_operand(args),
                 };
+                if let Some(decoder) = args.get(1).filter(|value| charset_coder::is_decoder(value))
+                {
+                    // A file's stream is decided on the bytes it has still to read, which must be
+                    // the text the reader serves: that text may be what a writer was given in
+                    // another charset, or what the file held when the stream was opened, and it
+                    // starts at the file's start. A resource keeps no bytes: its text has a U+FFFD
+                    // where a byte was not UTF-8, so only text without one is known to be exact.
+                    let stream = args.first().and_then(expect_ref);
+                    let exact = match stream.and_then(|s| Some((s, self.io_stream_paths.get(s)?))) {
+                        Some((stream, path)) => {
+                            let position = self.io_stream_positions.get(stream).copied();
+                            self.io_file_bytes.get(path).is_some_and(|bytes| {
+                                let rest = bytes.get(position.unwrap_or(0)..);
+                                rest.unwrap_or_default() == text.as_bytes()
+                            })
+                        }
+                        None => !text.contains('\u{fffd}'),
+                    };
+                    if !exact {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                    charset_coder::claim_decoder_for_reader(self, decoder);
+                }
                 // The model's text is the whole file, from its first byte. A stream that was read
                 // or skipped already (Java's reader starts at the stream's position), or that
                 // another reader or filter was built over (that one pulled a decoder buffer
@@ -37881,6 +37949,9 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 if let Some(length) = self.io_reader_errors.remove(reader) {
                     self.io_reader_errors.insert(marker.clone(), length);
+                }
+                if self.reader_positions_unknown.remove(reader) {
+                    self.reader_positions_unknown.insert(marker.clone());
                 }
                 self.io_mem.inherit_snapshot(reader, &marker);
                 self.io_mem.wrap(&marker, reader);
@@ -38876,24 +38947,22 @@ impl<H: Host> Runtime<'_, H> {
                     return Err(Self::io_malformed_error(*length));
                 }
                 Ok(Some(match (r.name.as_str(), r.descriptor.as_str()) {
-                    // A supplementary character is two reads, the high surrogate and then the
-                    // low one: the model's text cannot be left holding a lone low surrogate (it
-                    // returned the high half and dropped the other), so that read is counted.
-                    ("read", "()I")
-                        if self.string_readers.get(&marker).is_some_and(|text| {
-                            text.encode_utf16()
-                                .next()
-                                .is_some_and(|unit| (0xd800..0xdc00).contains(&unit))
-                        }) =>
-                    {
-                        return self.counted_unknown(r).map(Some);
-                    }
                     ("read", "()I") => match self.string_readers.get_mut(&marker) {
                         Some(text) if !text.is_empty() => {
                             let first = text.encode_utf16().next().unwrap_or(0);
+                            let consumed = if (0xd800..0xdc00).contains(&first) {
+                                2
+                            } else {
+                                1
+                            };
                             let mut remaining = text.encode_utf16().collect::<Vec<_>>();
-                            remaining.drain(..1);
+                            remaining.drain(..consumed.min(remaining.len()));
                             *text = String::from_utf16_lossy(&remaining);
+                            // The JDK's next unit is the pair's low surrogate, which a `String`
+                            // cannot hold: the reader's position is unknown from here, counted.
+                            if consumed == 2 {
+                                self.reader_positions_unknown.insert(marker.clone());
+                            }
                             Value::Int(first as i32)
                         }
                         _ => Value::Int(-1),
@@ -43187,6 +43256,17 @@ impl<H: Host> Runtime<'_, H> {
             && r.owner.starts_with("java/util/Base64")
             && let Some(value) =
                 invoke_or_catch!(at, jdk_base64::invoke(self, &r, receiver.as_ref(), &args))
+        {
+            dispatched = Some(value);
+        }
+        // `Charset.newEncoder()`/`newDecoder()`, the coders and the buffers they code through
+        // (`charset_coder.rs`).
+        if dispatched.is_none()
+            && r.owner.starts_with("java/nio/")
+            && let Some(value) = invoke_or_catch!(
+                at,
+                charset_coder::invoke(self, &r, receiver.as_ref(), &args)
+            )
         {
             dispatched = Some(value);
         }
