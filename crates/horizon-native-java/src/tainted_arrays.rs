@@ -341,6 +341,7 @@ impl<H: Host> Runtime<'_, H> {
                         | HostKind::OptionalLong
                         | HostKind::OptionalDouble
                 ) || self.is_jdk_value(value)
+                    || self.host.is_plain_command_object(value)
             }
             _ => self.pure_jdk_operand(value),
         }
@@ -382,6 +383,10 @@ impl<H: Host> Runtime<'_, H> {
     ) -> bool {
         if self.has_class(&r.owner) || self.linked.contains_key(&r.owner) {
             return false;
+        }
+        // Two references compared with `==`: nothing runs.
+        if r.owner == "java/lang/Object" && r.name == "if_acmp" {
+            return true;
         }
         let inert = |value: &Value| self.operand_runs_no_code(value);
         let reader = match r.owner.as_str() {

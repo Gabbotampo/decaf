@@ -3299,6 +3299,12 @@ pub trait Host {
         None
     }
 
+    /// Whether `value` is a command object (a Brigadier node, an argument type, a
+    /// permission) known to hold no object of the jar's.
+    fn is_plain_command_object(&self, _value: &Value) -> bool {
+        false
+    }
+
     /// Whether [`Self::mutable_collection_values`] would answer for `value`,
     /// without copying the values out (#203).
     fn holds_collection(&self, value: &Value) -> bool {
@@ -10241,6 +10247,10 @@ impl Host for StdHost {
             .get(marker)
             .map(|(count, _)| *count)
             .or_else(|| self.mutable_collections.get(marker).map(Vec::len))
+    }
+
+    fn is_plain_command_object(&self, value: &Value) -> bool {
+        self.brigadier.is_plain(value)
     }
 
     fn holds_collection(&self, value: &Value) -> bool {
