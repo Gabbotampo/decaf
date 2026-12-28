@@ -31635,8 +31635,21 @@ impl<H: Host> Runtime<'_, H> {
                     if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                         return Ok(Some(answer));
                     }
-                    self.host
-                        .invoke_instance(&callback.target, &object, &values)?;
+                    // `Hashtable::new` over a map hashes its keys as `new`
+                    // does.
+                    let copied = matches!(
+                        callback.target.owner.as_str(),
+                        "java/util/concurrent/ConcurrentHashMap"
+                            | "java/util/concurrent/CopyOnWriteArraySet"
+                            | "java/util/Hashtable"
+                            | "java/util/WeakHashMap"
+                    ) && self
+                        .invoke_hash_collection(&callback.target, 0xb7, Some(&object), &mut values)?
+                        .is_some();
+                    if !copied {
+                        self.host
+                            .invoke_instance(&callback.target, &object, &values)?;
+                    }
                     if let Some(token) = token {
                         self.mod_count_after(token, &Value::Void)?;
                     }
@@ -31838,7 +31851,19 @@ impl<H: Host> Runtime<'_, H> {
                 return Ok(Some(answer));
             }
             self.note_string_intern(&callback.target, Some(&receiver));
-            let value = self.invoke_host_instance(&callback.target, &receiver, &rest)?;
+            // `m::get`, `set::addAll` on a collection that finds keys by
+            // value, as the direct call runs it (`value_keys.rs`).
+            let keyed = if self.host_collection_kind(&receiver).is_some()
+                && self.hash_table_kind(&receiver).is_none()
+            {
+                self.invoke_hash_collection(&callback.target, 0xb9, Some(&receiver), &mut rest)?
+            } else {
+                None
+            };
+            let value = match keyed {
+                Some(value) => value,
+                None => self.invoke_host_instance(&callback.target, &receiver, &rest)?,
+            };
             if let Some(token) = token {
                 self.mod_count_after(token, &value)?;
             }

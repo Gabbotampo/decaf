@@ -32,3 +32,84 @@ valuesWithTheirOwnEquals	truetruefalsetruetruetrue truetruefalsetruetruetrue tru
 crowdedBin	abnullca2truetrue abnullca2truetrue abnullca2truetrue
 subclassedGet	0truefalseG;G;G;
 copiedNulls	npenpe1
+reGetChm	inner 1/
+reClearChm	null 1 new/
+reEqHt	old 0 null/
+reCompute	inner 1/
+reRemoveVal	true -1/
+reSetHash	false 1/
+nulAddChm	NullPointerException:null/
+nulHasChm	NullPointerException:Cannot invoke "Object.hashCode()" because "key" is null/
+nulDelChm	NullPointerException:Cannot invoke "Object.hashCode()" because "key" is null/
+wCompute	out 1 out/
+wIfAbsent	out 1 out/
+wMerge	out 1 out/
+wDrop	null 0 null/
+wDropP	null 0 null/
+wPresentGone	out 1 out/
+desyncId	true true false 2 [Num[a=1], Num[a=7]] truetrue/
+desyncEnd	2 [Num[a=3], Num[a=5]]/
+desyncMap	2 [Num[a=1], Num[a=5]]/
+cowNull2	true/
+cowSame	true/
+cowSizeLess	false/e3?L1;e3?L2;
+cowSizeMore	false/e1?L1;
+cowAddOk	true [Num[a=1], Num[a=2]]/
+cowEqOk	true false false/
+qCowThrow	ae 1/
+entryChm	null false/
+entryHt	null false/
+entryLoud	1 true/h1;h1;
+collideHt	1 true/eq a;eq a;
+entryLoudHt	1 true/h1;e1?L1;h1;e1?L1;
+simpleChm	null false/
+unChm	null false/
+unList	null/
+unRecord	v v/
+unUuid	v v/
+vEntryNullKeyHt	NullPointerException:Cannot invoke "Object.hashCode()" because "key" is null/
+vAllShortHt	false/
+vEntryUuidChm	true/
+vEntryRec	true/
+vEntryNullValHt	false/e1?null;
+sDivValues	true/
+sAtValues	true/
+sCastValues	true F1F2!/
+sNulValues	true/
+sModConst	17 1 true/
+bPutHt	0/h3;h2;h1;
+nCopyHt	NullPointerException:Cannot invoke "Object.hashCode()" because "key" is null/
+nPutHt	NPE 1/
+nPutChm	NPE 1/
+nPutHtV	NPE 1/
+qEqSizeSet	false/
+qEmptyRemove	false/
+lRemNull	false 1/
+lHtValue	false false/e1?x;e1?y;
+lHtRemove	false false 1/e1?x;e1?x;
+lHtValueRec	true true 0/
+wReplace	null/h1;e1?L1;h1;e1?L1;h1;e1?L1;
+wRemove	true/h1;e1?L1;h1;e1?L1;h1;e1?L1;
+wCompNull	null/h1;e1?L1;h1;e1?L1;h1;e1?L1;
+wEquals	true/h1;e1?L1;h1;e1?L1;
+weakNullPlain	null 0 {Num[a=1]=v}/
+hHt	null v2/
+hWeak	v1 v2/
+hHtUuid	null v2/
+hChm	v1 v2/
+nfPut	2 b/
+nfEq	true/
+nfTern	2/
+nfHash	2 true/
+mrGet	v/h1;e1?L1;
+mrHas	true/e1?L1;
+mrPutAll	NPE {}/
+mrNew	NPE/
+mrPut	a b/
+ksNull	false/
+repPlain	true true false/
+repLoud	true w/e1?L1;
+weakHeld	v w/
+immMut	null false/
+wDirectNew	2/h2;h1;
+wUmPut	2/h2;h1;

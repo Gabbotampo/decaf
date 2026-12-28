@@ -709,6 +709,18 @@ impl<H: Host> Runtime<'_, H> {
             && matches!(args, [source]
                 if self.host_collection_kind(source) == Some(object_methods::CollectionKind::Map)
                     && self.collection_elements(source)?.contains(&Value::Ref(None)));
+        // The copy hashes the keys before the `null` it throws at, which is
+        // seen where their `hashCode` is jar code.
+        if null_copied
+            && let [source] = args
+            && self
+                .collection_elements(source)?
+                .iter()
+                .step_by(2)
+                .any(|key| !self.pure_equality(key) && *key != Value::Ref(None))
+        {
+            return self.count_and_continue(r);
+        }
         if null_member
             || null_copied
             || is_concurrent_hash_map && concurrent_map_rejects_null(r, args)
@@ -723,6 +735,14 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         if r.name == "<init>" {
+            if r.owner == "java/util/concurrent/ConcurrentHashMap"
+                && r.descriptor == "(Ljava/util/Map;)V"
+                && let [source] = args
+                && self.host_collection_kind(source) == Some(object_methods::CollectionKind::Map)
+                && self.copy_order_unknown(source)?
+            {
+                return self.count_and_continue(r);
+            }
             if table_kind_of(&r.owner).is_none() {
                 return Ok(None);
             }

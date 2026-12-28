@@ -16,9 +16,33 @@ const PROBE: &str = include_str!("fixtures/value_keys/Probe.java");
 const EXPECTED: &str = include_str!("fixtures/value_keys/expected.txt");
 
 /// Methods whose answer is not known and must be counted: two same-hash keys
-/// with jar `equals`, `BigInteger` keys, and a jar map overriding the `get`
-/// that `containsKey` calls.
-const COUNTED: [&str; 3] = ["sharedHash", "bigKeys", "subclassedGet"];
+/// with jar `equals`, `BigInteger` keys, a jar map overriding the `get` that
+/// `containsKey` calls, jar code that changes the collection it is a key of,
+/// entries whose members are not modelled, a changed key,
+/// members that can throw or write, and unmodelled iteration orders.
+const COUNTED: [&str; 21] = [
+    "sharedHash",
+    "bigKeys",
+    "subclassedGet",
+    "reGetChm",
+    "reClearChm",
+    "reEqHt",
+    "reCompute",
+    "reRemoveVal",
+    "reSetHash",
+    "collideHt",
+    "entryLoudHt",
+    "simpleChm",
+    "sDivValues",
+    "sAtValues",
+    "sCastValues",
+    "sNulValues",
+    "bPutHt",
+    "qEmptyRemove",
+    "immMut",
+    "wDirectNew",
+    "wUmPut",
+];
 
 fn run(fixture: &Fixture, method: &str) -> (Result<Value, NativeError>, Vec<String>) {
     let mut host = fixture.jar.seed_host(StdHost::new());
