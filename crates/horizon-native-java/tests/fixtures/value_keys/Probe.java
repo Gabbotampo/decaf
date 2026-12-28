@@ -922,4 +922,80 @@ public final class Probe {
     public static String repPlain() { return run(() -> { var m = new Hashtable<Object,Object>(); m.put("k", "v"); return m.replace("k", "v", "w") + " " + m.remove("k", "w") + " " + m.remove("k", "w"); }); }
     public static String repLoud() { return run(() -> { var m = new Hashtable<Object,Object>(); m.put("k", new Loud(1)); take(); return m.replace("k", new Loud(1), "w") + " " + m.get("k"); }); }
     public static String weakHeld() { return run(() -> { var m = new WeakHashMap<Object,Object>(); m.put("a", "v"); var e = m.entrySet().iterator().next(); m.remove("z"); m.remove("a"); m.put("a", "w"); return e.getValue() + " " + m.get("a"); }); }
+    static final class NoNull { final int n; NoNull(int n) { this.n = n; } public int hashCode() { return 1; } public boolean equals(Object o) { if (getClass() != o.getClass()) return false; return n == ((NoNull) o).n; } }
+    static final class Casts { final int n; Casts(int n) { this.n = n; } public int hashCode() { return 1; } public boolean equals(Object o) { return n == ((Casts) o).n; } }
+    static final class Throws { public int hashCode() { return 1; } public boolean equals(Object o) { throw new IllegalStateException("eq"); } }
+    static Map<Object, Object> with(Map<Object, Object> m, Object k, Object v) { m.put(k, v); return m; }
+    static Set<Object> setWith(Map<Object, Boolean> m, Object k) { Set<Object> s = Collections.newSetFromMap(m); s.add(k); return s; }
+    static Object told(Supplier<Object> s) { try { return s.get(); } catch (RuntimeException e) { return e.getClass().getSimpleName(); } }
+    public static String eqHtMissing() { return "" + told(() -> with(new Hashtable<>(), "a", new NoNull(1)).equals(with(new Hashtable<>(), "b", new NoNull(1)))); }
+    public static String eqHtClass() { return "" + told(() -> with(new Hashtable<>(), "a", new Casts(1)).equals(with(new Hashtable<>(), "a", new NoNull(1)))); }
+    public static String eqHtTree() { return "" + told(() -> with(new Hashtable<>(), "a", 1).equals(with(new TreeMap<>(), 7, 1))); }
+    public static String eqHtKey() { return "" + told(() -> with(new Hashtable<>(), new NoNull(1), 1).equals(with(new Hashtable<>(), new Casts(1), 1))); }
+    public static String eqHtThrows() { return "" + told(() -> with(new Hashtable<>(), "a", new Throws()).equals(with(new Hashtable<>(), "a", new Throws()))); }
+    public static String eqHtSame() { return "" + told(() -> with(new Hashtable<>(), "a", new NoNull(1)).equals(with(new Hashtable<>(), "a", new NoNull(1)))); }
+    public static String eqHtSet() { return "" + told(() -> setWith(new Hashtable<>(), new Casts(1)).equals(setWith(new Hashtable<>(), new NoNull(1)))); }
+    public static String eqHtSetRef() { return "" + told(() -> { Predicate<Object> p = setWith(new Hashtable<>(), new Casts(1))::equals; return p.test(setWith(new Hashtable<>(), new NoNull(1))); }); }
+    public static String eqHtSetBack() { return "" + told(() -> { Predicate<Object> p = setWith(new Hashtable<>(), new NoNull(1))::equals; return p.test(setWith(new Hashtable<>(), new Casts(1))); }); }
+    public static String eqHtSetThrows() { return "" + told(() -> { Predicate<Object> p = setWith(new Hashtable<>(), new Throws())::equals; return p.test(setWith(new Hashtable<>(), new Throws())); }); }
+    public static String eqWkMissing() { return "" + told(() -> with(new WeakHashMap<>(), "a", new NoNull(1)).equals(with(new WeakHashMap<>(), "b", new NoNull(1)))); }
+    public static String eqWkClass() { return "" + told(() -> with(new WeakHashMap<>(), "a", new Casts(1)).equals(with(new WeakHashMap<>(), "a", new NoNull(1)))); }
+    public static String eqWkTree() { return "" + told(() -> with(new WeakHashMap<>(), "a", 1).equals(with(new TreeMap<>(), 7, 1))); }
+    public static String eqWkKey() { return "" + told(() -> with(new WeakHashMap<>(), new NoNull(1), 1).equals(with(new WeakHashMap<>(), new Casts(1), 1))); }
+    public static String eqWkThrows() { return "" + told(() -> with(new WeakHashMap<>(), "a", new Throws()).equals(with(new WeakHashMap<>(), "a", new Throws()))); }
+    public static String eqWkSame() { return "" + told(() -> with(new WeakHashMap<>(), "a", new NoNull(1)).equals(with(new WeakHashMap<>(), "a", new NoNull(1)))); }
+    public static String eqWkSet() { return "" + told(() -> setWith(new WeakHashMap<>(), new Casts(1)).equals(setWith(new WeakHashMap<>(), new NoNull(1)))); }
+    public static String eqWkSetRef() { return "" + told(() -> { Predicate<Object> p = setWith(new WeakHashMap<>(), new Casts(1))::equals; return p.test(setWith(new WeakHashMap<>(), new NoNull(1))); }); }
+    public static String eqWkSetBack() { return "" + told(() -> { Predicate<Object> p = setWith(new WeakHashMap<>(), new NoNull(1))::equals; return p.test(setWith(new WeakHashMap<>(), new Casts(1))); }); }
+    public static String eqWkSetThrows() { return "" + told(() -> { Predicate<Object> p = setWith(new WeakHashMap<>(), new Throws())::equals; return p.test(setWith(new WeakHashMap<>(), new Throws())); }); }
+    public static String eqChmMissing() { return "" + told(() -> with(new ConcurrentHashMap<>(), "a", new NoNull(1)).equals(with(new ConcurrentHashMap<>(), "b", new NoNull(1)))); }
+    public static String eqChmClass() { return "" + told(() -> with(new ConcurrentHashMap<>(), "a", new Casts(1)).equals(with(new ConcurrentHashMap<>(), "a", new NoNull(1)))); }
+    public static String eqChmTree() { return "" + told(() -> with(new ConcurrentHashMap<>(), "a", 1).equals(with(new TreeMap<>(), 7, 1))); }
+    public static String eqChmKey() { return "" + told(() -> with(new ConcurrentHashMap<>(), new NoNull(1), 1).equals(with(new ConcurrentHashMap<>(), new Casts(1), 1))); }
+    public static String eqChmThrows() { return "" + told(() -> with(new ConcurrentHashMap<>(), "a", new Throws()).equals(with(new ConcurrentHashMap<>(), "a", new Throws()))); }
+    public static String eqChmSame() { return "" + told(() -> with(new ConcurrentHashMap<>(), "a", new NoNull(1)).equals(with(new ConcurrentHashMap<>(), "a", new NoNull(1)))); }
+    public static String eqChmSet() { return "" + told(() -> setWith(new ConcurrentHashMap<>(), new Casts(1)).equals(setWith(new ConcurrentHashMap<>(), new NoNull(1)))); }
+    public static String eqChmSetRef() { return "" + told(() -> { Predicate<Object> p = setWith(new ConcurrentHashMap<>(), new Casts(1))::equals; return p.test(setWith(new ConcurrentHashMap<>(), new NoNull(1))); }); }
+    public static String eqChmSetBack() { return "" + told(() -> { Predicate<Object> p = setWith(new ConcurrentHashMap<>(), new NoNull(1))::equals; return p.test(setWith(new ConcurrentHashMap<>(), new Casts(1))); }); }
+    public static String eqChmSetThrows() { return "" + told(() -> { Predicate<Object> p = setWith(new ConcurrentHashMap<>(), new Throws())::equals; return p.test(setWith(new ConcurrentHashMap<>(), new Throws())); }); }
+    public static String eqHmMissing() { return "" + told(() -> with(new HashMap<>(), "a", new NoNull(1)).equals(with(new HashMap<>(), "b", new NoNull(1)))); }
+    public static String eqHmClass() { return "" + told(() -> with(new HashMap<>(), "a", new Casts(1)).equals(with(new HashMap<>(), "a", new NoNull(1)))); }
+    public static String eqHmTree() { return "" + told(() -> with(new HashMap<>(), "a", 1).equals(with(new TreeMap<>(), 7, 1))); }
+    public static String eqHmKey() { return "" + told(() -> with(new HashMap<>(), new NoNull(1), 1).equals(with(new HashMap<>(), new Casts(1), 1))); }
+    public static String eqHmThrows() { return "" + told(() -> with(new HashMap<>(), "a", new Throws()).equals(with(new HashMap<>(), "a", new Throws()))); }
+    public static String eqHmSame() { return "" + told(() -> with(new HashMap<>(), "a", new NoNull(1)).equals(with(new HashMap<>(), "a", new NoNull(1)))); }
+    public static String eqHmSet() { return "" + told(() -> setWith(new HashMap<>(), new Casts(1)).equals(setWith(new HashMap<>(), new NoNull(1)))); }
+    public static String eqHmSetRef() { return "" + told(() -> { Predicate<Object> p = setWith(new HashMap<>(), new Casts(1))::equals; return p.test(setWith(new HashMap<>(), new NoNull(1))); }); }
+    public static String eqHmSetBack() { return "" + told(() -> { Predicate<Object> p = setWith(new HashMap<>(), new NoNull(1))::equals; return p.test(setWith(new HashMap<>(), new Casts(1))); }); }
+    public static String eqHmSetThrows() { return "" + told(() -> { Predicate<Object> p = setWith(new HashMap<>(), new Throws())::equals; return p.test(setWith(new HashMap<>(), new Throws())); }); }
+    public static String eqWkNullImm() { return "" + told(() -> with(new WeakHashMap<>(), null, 1).equals(Map.of("a", 1))); }
+    public static String eqHmNullImm() { return "" + told(() -> with(new HashMap<>(), null, 1).equals(Map.of("a", 1))); }
+    static final class Bad { final int n; Bad(int n) { this.n = n; } public int hashCode() { return n; } public boolean equals(Object o) { return ((Bad) o).n == n; } }
+    static final class Good { public int hashCode() { return 1; } }
+    static Map<Object, Object> fold(Object k, Object v) { Map<Object, Object> m = new TreeMap<>((a, b) -> ("" + a).compareToIgnoreCase("" + b)); m.put(k, v); return m; }
+    public static String eqHtLookup() { return "" + told(() -> with(new Hashtable<>(), new Bad(1), 1).equals(with(new HashMap<>(), new Good(), 1))); }
+    public static String eqHtLookupBack() { return "" + told(() -> with(new Hashtable<>(), new Good(), 1).equals(with(new HashMap<>(), new Bad(1), 1))); }
+    public static String eqHtKeySet() { return "" + told(() -> { Predicate<Object> p = with(new Hashtable<>(), new Bad(1), 1).keySet()::equals; return p.test(with(new Hashtable<>(), new Good(), 1).keySet()); }); }
+    public static String eqHtKeySetBack() { return "" + told(() -> { Predicate<Object> p = with(new Hashtable<>(), new Good(), 1).keySet()::equals; return p.test(with(new Hashtable<>(), new Bad(1), 1).keySet()); }); }
+    public static String eqHtTreeSame() { return "" + told(() -> with(new Hashtable<>(), "a", 1).equals(with(new TreeMap<>(), "a", 1))); }
+    public static String eqHtTreeInts() { return "" + told(() -> with(new Hashtable<>(), 1, 1).equals(with(new TreeMap<>(), 2, 1))); }
+    public static String eqWkLookup() { return "" + told(() -> with(new WeakHashMap<>(), new Bad(1), 1).equals(with(new HashMap<>(), new Good(), 1))); }
+    public static String eqWkLookupBack() { return "" + told(() -> with(new WeakHashMap<>(), new Good(), 1).equals(with(new HashMap<>(), new Bad(1), 1))); }
+    public static String eqWkKeySet() { return "" + told(() -> { Predicate<Object> p = with(new WeakHashMap<>(), new Bad(1), 1).keySet()::equals; return p.test(with(new WeakHashMap<>(), new Good(), 1).keySet()); }); }
+    public static String eqWkKeySetBack() { return "" + told(() -> { Predicate<Object> p = with(new WeakHashMap<>(), new Good(), 1).keySet()::equals; return p.test(with(new WeakHashMap<>(), new Bad(1), 1).keySet()); }); }
+    public static String eqWkTreeSame() { return "" + told(() -> with(new WeakHashMap<>(), "a", 1).equals(with(new TreeMap<>(), "a", 1))); }
+    public static String eqWkTreeInts() { return "" + told(() -> with(new WeakHashMap<>(), 1, 1).equals(with(new TreeMap<>(), 2, 1))); }
+    public static String eqChmLookup() { return "" + told(() -> with(new ConcurrentHashMap<>(), new Bad(1), 1).equals(with(new HashMap<>(), new Good(), 1))); }
+    public static String eqChmLookupBack() { return "" + told(() -> with(new ConcurrentHashMap<>(), new Good(), 1).equals(with(new HashMap<>(), new Bad(1), 1))); }
+    public static String eqChmKeySet() { return "" + told(() -> { Predicate<Object> p = with(new ConcurrentHashMap<>(), new Bad(1), 1).keySet()::equals; return p.test(with(new ConcurrentHashMap<>(), new Good(), 1).keySet()); }); }
+    public static String eqChmKeySetBack() { return "" + told(() -> { Predicate<Object> p = with(new ConcurrentHashMap<>(), new Good(), 1).keySet()::equals; return p.test(with(new ConcurrentHashMap<>(), new Bad(1), 1).keySet()); }); }
+    public static String eqChmTreeSame() { return "" + told(() -> with(new ConcurrentHashMap<>(), "a", 1).equals(with(new TreeMap<>(), "a", 1))); }
+    public static String eqChmTreeInts() { return "" + told(() -> with(new ConcurrentHashMap<>(), 1, 1).equals(with(new TreeMap<>(), 2, 1))); }
+    public static String eqChmFold() { return "" + told(() -> with(new ConcurrentHashMap<>(), "a", 1).equals(fold("A", 1))); }
+    public static String eqHmLookup() { return "" + told(() -> with(new HashMap<>(), new Bad(1), 1).equals(with(new HashMap<>(), new Good(), 1))); }
+    public static String eqHmLookupBack() { return "" + told(() -> with(new HashMap<>(), new Good(), 1).equals(with(new HashMap<>(), new Bad(1), 1))); }
+    public static String eqHmKeySet() { return "" + told(() -> { Predicate<Object> p = with(new HashMap<>(), new Bad(1), 1).keySet()::equals; return p.test(with(new HashMap<>(), new Good(), 1).keySet()); }); }
+    public static String eqHmKeySetBack() { return "" + told(() -> { Predicate<Object> p = with(new HashMap<>(), new Good(), 1).keySet()::equals; return p.test(with(new HashMap<>(), new Bad(1), 1).keySet()); }); }
+    public static String eqHmTreeSame() { return "" + told(() -> with(new HashMap<>(), "a", 1).equals(with(new TreeMap<>(), "a", 1))); }
+    public static String eqHmTreeInts() { return "" + told(() -> with(new HashMap<>(), 1, 1).equals(with(new TreeMap<>(), 2, 1))); }
 }

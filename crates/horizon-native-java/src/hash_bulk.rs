@@ -36,7 +36,7 @@ use object_methods::Equality;
 
 /// Whether `AbstractMap.equals`/`AbstractSet.equals` catch `error`
 /// (`ClassCastException` and `NullPointerException` answer `false`).
-fn caught_by_abstract_equals(error: &NativeError) -> bool {
+pub(crate) fn caught_by_abstract_equals(error: &NativeError) -> bool {
     matches!(
         error,
         NativeError::UncaughtException { class, .. }
@@ -682,19 +682,19 @@ impl<H: Host> Runtime<'_, H> {
         if kind.map {
             for pair in mine.chunks(2) {
                 let [key, value] = pair else { continue };
-                let Some((present, found)) = self.other_map_get(other, key)? else {
-                    return self.count_and_continue(r);
-                };
-                let equal = if *value == Value::Ref(None) {
-                    found == Value::Ref(None) && present
-                } else {
-                    // `catch (ClassCastException | NullPointerException)`:
-                    // `false`.
-                    match self.java_equals(value, &found) {
-                        Ok(equal) => equal,
-                        Err(error) if caught_by_abstract_equals(&error) => false,
-                        Err(error) => return Err(error),
+                // `catch (ClassCastException | NullPointerException)`: `false`, for the
+                // lookup as for the values' `equals`.
+                let equal = match self.other_map_get(other, key) {
+                    Ok(None) => return self.count_and_continue(r),
+                    Ok(Some((present, found))) if *value == Value::Ref(None) => {
+                        Ok(present && found == Value::Ref(None))
                     }
+                    Ok(Some((_, found))) => self.java_equals(value, &found),
+                    Err(error) => Err(error),
+                };
+                let equal = match equal {
+                    Err(error) if caught_by_abstract_equals(&error) => false,
+                    equal => equal?,
                 };
                 if !equal {
                     return Ok(Some(Value::Int(0)));
