@@ -590,6 +590,12 @@ public final class Probe {
         "r8.trace",
         "r8.fw.append",
         "r8.twice",
+        "r8.sib.mem.pw",
+        "r8.sib.mem.bw",
+        "r8.sib.mem.empty",
+        "r8.sib.mem.osw",
+        "r8.sib.mem.nest",
+        "r8.sib.file.bw",
     };
 
     /**
@@ -5931,6 +5937,59 @@ public final class Probe {
                 PrintWriter w = new PrintWriter(s, true) { public void print(String x) { super.print("[" + x + "]"); } public void println(String x) { print(x); println(); } };
                 w.println("q");
                 return s.toString();
+            }
+            case "sib.mem.pw": {
+                ByteArrayOutputStream s = new ByteArrayOutputStream();
+                Writer w = new OutputStreamWriter(s);
+                PrintWriter a = new PrintWriter(new BufferedWriter(w)), b = new PrintWriter(new BufferedWriter(w));
+                a.write("A");
+                b.close();
+                a.close();
+                return hex(s.toByteArray()) + "|" + a.checkError();
+            }
+            case "sib.mem.bw": {
+                ByteArrayOutputStream s = new ByteArrayOutputStream();
+                Writer w = new OutputStreamWriter(s);
+                BufferedWriter a = new BufferedWriter(w), b = new BufferedWriter(w);
+                a.write("A");
+                b.close();
+                a.close();
+                return hex(s.toByteArray());
+            }
+            case "sib.mem.empty": {
+                ByteArrayOutputStream s = new ByteArrayOutputStream();
+                Writer w = new OutputStreamWriter(s);
+                BufferedWriter a = new BufferedWriter(w), b = new BufferedWriter(w);
+                b.write("B");
+                b.close();
+                a.close();
+                return hex(s.toByteArray());
+            }
+            case "sib.mem.osw": {
+                ByteArrayOutputStream s = new ByteArrayOutputStream();
+                Writer a = new OutputStreamWriter(s), b = new OutputStreamWriter(s);
+                a.write("A");
+                b.write("B");
+                b.close();
+                a.close();
+                return hex(s.toByteArray());
+            }
+            case "sib.mem.nest": {
+                ByteArrayOutputStream s = new ByteArrayOutputStream();
+                Writer w = new OutputStreamWriter(s);
+                BufferedWriter in = new BufferedWriter(w), out = new BufferedWriter(in);
+                in.write("A");
+                w.close();
+                out.close();
+                return hex(s.toByteArray());
+            }
+            case "sib.file.bw": {
+                FileWriter fw = new FileWriter(f);
+                BufferedWriter a = new BufferedWriter(fw), b = new BufferedWriter(fw);
+                a.write("A");
+                b.close();
+                a.close();
+                return state(p);
             }
             default: return "?";
         }

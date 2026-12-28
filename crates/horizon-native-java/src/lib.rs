@@ -38510,7 +38510,13 @@ impl<H: Host> Runtime<'_, H> {
                     ("close", "()V") => {
                         if !self.io_closed.contains(&marker) {
                             // A writer above this one that holds text back cannot write it to
-                            // what this close closes: counted.
+                            // what this close closes: counted. So is text held here or below
+                            // when a sibling closed what it goes to: Java drops it, and a
+                            // `Writer` throws.
+                            if self.io_mem.holds_over_closed(&marker, &self.io_closed) {
+                                self.mark_counted_io_sink(&marker);
+                                return self.counted_unknown(r).map(Some);
+                            }
                             if !self.io_flush_published(&marker) {
                                 return self.counted_unknown(r).map(Some);
                             }

@@ -208,6 +208,22 @@ impl IoMem {
             .any(|outer| outer != marker && self.reaches(outer, marker))
     }
 
+    /// Whether `marker` or a writer it wraps holds text back over a writer or stream that is
+    /// closed already. A `StringWriter` or `ByteArrayOutputStream` is never in `closed`.
+    pub(crate) fn holds_over_closed(
+        &self,
+        marker: &str,
+        closed: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        let chain = self.wrapped_chain(marker);
+        let Some(first_closed) = chain.iter().position(|inner| closed.contains(inner)) else {
+            return false;
+        };
+        std::iter::once(marker)
+            .chain(chain[..first_closed].iter().map(String::as_str))
+            .any(|holder| self.dirty.contains_key(holder))
+    }
+
     /// The writers and streams `marker` wraps, nearest first.
     pub(crate) fn wrapped_chain(&self, marker: &str) -> Vec<String> {
         let mut chain = Vec::new();
