@@ -235,9 +235,11 @@ pub(super) fn declares_default_method(file: &ClassFile) -> bool {
 }
 
 impl<H: Host> Runtime<'_, H> {
-    /// Whether nothing knows `class`: not the jar, a linked library or a model.
+    /// Whether nothing knows `class`: not the jar, a linked library or a model. The
+    /// empty name, the superclass of `java/lang/Object`, is no class.
     pub(crate) fn is_omitted_class(&self, class: &str) -> bool {
-        !host_models_class(class)
+        !class.is_empty()
+            && !host_models_class(class)
             && !jvm_dispatch::library_modelled(class)
             && !MODELLED_LIBRARY_ROOTS
                 .iter()
