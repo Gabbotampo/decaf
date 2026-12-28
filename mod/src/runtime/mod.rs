@@ -9354,7 +9354,12 @@ impl StdHost {
                         .insert(marker.to_owned(), features);
                 }
                 let Some(properties) = self.item_property_builders.get(builder).cloned() else {
-                    return Ok(None);
+                    // As for `Item` and `Block` below: still this model's constructor.
+                    return Ok((r.descriptor
+                        == format!(
+                            "(Lnet/minecraft/world/level/block/Block;{ITEM_PROPERTIES_DESC})V"
+                        ))
+                    .then_some(Value::Void));
                 };
                 if self.item_property_builders.contains_key(marker)
                     || self.item_property_builders.len() < MAX_PROPERTY_BUILDERS
@@ -9382,7 +9387,14 @@ impl StdHost {
                     &mut self.item_property_builders
                 };
                 let Some(properties) = builders.get(builder).cloned() else {
-                    return Ok(None);
+                    // A builder past `MAX_PROPERTY_BUILDERS` has no recorded settings.
+                    // The constructor is still this model's: no opaque call (#720).
+                    let descriptor = if is_block {
+                        BLOCK_PROPERTIES_DESC
+                    } else {
+                        ITEM_PROPERTIES_DESC
+                    };
+                    return Ok((r.descriptor == format!("({descriptor})V")).then_some(Value::Void));
                 };
                 let copied = is_block
                     && self.block_copied_properties.contains(builder)
@@ -14483,8 +14495,11 @@ impl Host for StdHost {
                     self.mutable_collections
                         .entry(marker.to_owned())
                         .or_default();
-                    if matches!(owner, "java/util/ArrayList" | "java/util/Vector") {
-                        let vector = owner == "java/util/Vector";
+                    if matches!(
+                        owner,
+                        "java/util/ArrayList" | "java/util/Vector" | "java/util/Stack"
+                    ) {
+                        let vector = owner != "java/util/ArrayList";
                         let capacity = if descriptor == "()V" {
                             if vector { 10 } else { 0 }
                         } else if descriptor == "(I)V" {
@@ -14742,6 +14757,9 @@ impl Host for StdHost {
                 }
                 (owner, "remove", "(I)Ljava/lang/Object;") if is_list_like_owner(owner) => {
                     let at = expect_int(r, Self::argument(r, args, 0)?)?;
+                    if let Some(out) = self.vector_remove_out_of_range(r, marker, at) {
+                        return out;
+                    }
                     let cow_sub = self.is_cow_sub_list_marker(marker);
                     let values = self
                         .mutable_collections
@@ -18031,18 +18049,11 @@ impl Host for StdHost {
                     }
                     return Ok(Value::Ref(Some(value_text(receiver))));
                 }
-                // A constructor the host does not model still leaves the
-                // object `new` made (its marker); what the object then does is
-                // a call of its own and is counted there. `super()` into
-                // `Object.<init>` and friends is the common case.
-                if r.name == "<init>" {
-                    if matches!(
-                        r.owner.as_str(),
-                        "java/util/concurrent/atomic/AtomicReference"
-                            | "java/util/concurrent/atomic/AtomicReferenceArray"
-                    ) {
-                        return self.unknown_host_call(r);
-                    }
+                // `new` has already made the object (its marker). A constructor no
+                // model answered runs code nobody here can see, so it is counted and
+                // taints what it can reach (#720). `super()` into `Object` and the
+                // other constructors that do nothing a program can see are exact.
+                if r.name == "<init>" && pure_jdk::constructor_is_no_op(r, receiver, args) {
                     return Ok(Value::Void);
                 }
                 // Any other unmodelled instance call is an unknown host call,
@@ -36775,6 +36786,7 @@ impl<H: Host> Runtime<'_, H> {
                 if r.name == "<init>" {
                     // `UnixFileSystem.normalize`, and `resolve` against a
                     // parent (an empty one is `/`), as JDK 25's constructors.
+                    // `resolve` drops a child that is empty or only `/` (#755).
                     let normal = |value: Option<&Value>| expect_ref(value?).map(|t| unix_normal(t));
                     let path = match r.descriptor.as_str() {
                         "(Ljava/lang/String;)V" => normal(args.first()),
@@ -36795,7 +36807,7 @@ impl<H: Host> Runtime<'_, H> {
                                 };
                                 let parent = if parent.is_empty() { "/" } else { parent };
                                 match (parent, child.as_str()) {
-                                    (parent, "") => parent.to_owned(),
+                                    (parent, "" | "/") => parent.to_owned(),
                                     ("/", child) => format!("/{}", child.trim_start_matches('/')),
                                     (parent, child) if child.starts_with('/') => {
                                         format!("{parent}{child}")
