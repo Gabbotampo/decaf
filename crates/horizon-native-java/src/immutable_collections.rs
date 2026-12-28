@@ -190,6 +190,21 @@ fn null_receiver() -> NativeError {
     )
 }
 
+pub(crate) fn contains_all_null(class: Option<&str>) -> NativeError {
+    // `AbstractCollection` iterates its argument; the empty list and set only
+    // ask it whether it is empty.
+    let member = match class {
+        Some("java/util/Collections$EmptyList" | "java/util/Collections$EmptySet") => "isEmpty",
+        _ => "iterator",
+    };
+    thrown(
+        "java/lang/NullPointerException",
+        Some(format!(
+            "Cannot invoke \"java.util.Collection.{member}()\" because \"c\" is null"
+        )),
+    )
+}
+
 fn thrown(class: &str, message: Option<String>) -> NativeError {
     NativeError::UncaughtException {
         class: class.into(),
@@ -2341,7 +2356,17 @@ impl<H: Host> Runtime<'_, H> {
             )
             && args.first() == Some(&Value::Ref(None))
         {
-            return Err(thrown("java/lang/NullPointerException", None));
+            let name = if r.name == "ofEntries" {
+                "entries"
+            } else {
+                "elements"
+            };
+            return Err(thrown(
+                "java/lang/NullPointerException",
+                Some(format!(
+                    "Cannot read the array length because \"{name}\" is null"
+                )),
+            ));
         }
         let array = |runtime: &Self| -> Option<Vec<Value>> {
             let array = args.first()?;
@@ -2519,7 +2544,24 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         }
         if looks_up_null {
-            Err(thrown("java/lang/NullPointerException", None))
+            if r.name == "containsAll" {
+                return Err(contains_all_null(class.as_deref()));
+            }
+            // `Map1` and `Set12` compare with `equals`, `MapN.get` hashes, and
+            // the rest (the empty ones too) require the argument to be there.
+            let len = self.collection_elements(&set)?.len();
+            let map = class.as_deref().is_some_and(|class| MAPS.contains(&class));
+            let message = if len == 2 && map || !map && matches!(len, 1 | 2) {
+                Some("Cannot invoke \"Object.equals(Object)\" because \"o\" is null")
+            } else if map && len > 0 && matches!(r.name.as_str(), "get" | "getOrDefault") {
+                Some("Cannot invoke \"Object.hashCode()\" because \"pk\" is null")
+            } else {
+                None
+            };
+            Err(thrown(
+                "java/lang/NullPointerException",
+                message.map(str::to_owned),
+            ))
         } else if set == *receiver && laid_out {
             Ok(None)
         } else {
@@ -3584,7 +3626,8 @@ impl<H: Host> Runtime<'_, H> {
                 &[Value::Ref(None)],
             )
         {
-            return Err(thrown("java/lang/NullPointerException", None));
+            let class = self.host_collection_class(&looked_up);
+            return Err(contains_all_null(class.as_deref()));
         }
         let kind = self.host.view_copy_kind(view);
         let unknown = |runtime: &Self, value: &Value, among: &[Value]| {
@@ -3980,17 +4023,27 @@ impl<H: Host> Runtime<'_, H> {
             let ambiguous = stored
                 .iter()
                 .any(|stored| self.identity_unknown(value, stored));
+            let (_, tokens) = self.load_identity_tokens(marker.as_deref(), stored.len());
+            let token = identity_args.first().and_then(Option::as_ref);
+            let matches: Vec<IdentityMatch> = stored
+                .iter()
+                .zip(&tokens)
+                .map(|(stored, held)| self.identity_match(value, token, stored, held.as_ref()))
+                .collect();
+            // One stored value proved to be `value` itself (the same literal
+            // or cached box) settles it, whatever the others are; every one
+            // proved another object answers `false`, though the host's markers
+            // may be equal.
+            if matches.contains(&IdentityMatch::Same) && ambiguous {
+                return Ok(Some(Value::Int(1)));
+            }
+            if matches
+                .iter()
+                .all(|found| *found == IdentityMatch::Different)
+            {
+                return Ok(Some(Value::Int(0)));
+            }
             if ambiguous {
-                // One stored value proved to be `value` itself (the same
-                // literal or cached box) settles it, whatever the others are.
-                let (_, tokens) = self.load_identity_tokens(marker.as_deref(), stored.len());
-                let token = identity_args.first().and_then(Option::as_ref);
-                let held = stored.iter().zip(&tokens).any(|(stored, held)| {
-                    self.identity_match(value, token, stored, held.as_ref()) == IdentityMatch::Same
-                });
-                if held {
-                    return Ok(Some(Value::Int(1)));
-                }
                 return self.count_identity_call(r, receiver).map(Some);
             }
             return Ok(None);

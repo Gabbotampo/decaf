@@ -15816,11 +15816,9 @@ impl Host for StdHost {
             {
                 let source = Self::argument(r, args, 0)?;
                 if matches!(source, Value::Ref(None)) {
-                    return Err(NativeError::UncaughtException {
-                        class: "java/lang/NullPointerException".into(),
-                        message: None,
-                        frame: None,
-                    });
+                    return Err(immutable_collections::contains_all_null(
+                        expect_ref(receiver).map(|marker| jar_object::collection_class(marker)),
+                    ));
                 }
                 let source = host_collection_values(self, source)?;
                 let values = host_collection_values(self, receiver)?;

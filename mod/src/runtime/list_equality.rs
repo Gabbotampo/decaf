@@ -390,13 +390,13 @@ impl<H: Host> Runtime<'_, H> {
     pub(crate) fn marker_exact(&self, value: &Value) -> bool {
         matches!(
             self.equality_of(value),
-            Equality::Platform | Equality::Identity | Equality::Jar { equals: None, .. }
+            Equality::Platform | Equality::Identity
         )
     }
 
     /// Whether comparing `value` runs nothing a jar can see, so a hash
     /// lookup and a scan of every element answer alike.
-    fn silent_equality(&self, value: &Value, depth: usize) -> bool {
+    pub(crate) fn silent_equality(&self, value: &Value, depth: usize) -> bool {
         if depth >= MAX_SILENT_DEPTH {
             return false;
         }
@@ -407,7 +407,29 @@ impl<H: Host> Runtime<'_, H> {
                     .all(|element| self.silent_equality(element, depth + 1))
             });
         }
-        !self.runs_jar_equals(value) || self.pure_equality(value)
+        match self.equality_of(value) {
+            Equality::Null | Equality::Platform | Equality::Identity => true,
+            Equality::Jar { .. } => self.pure_equality(value),
+            // A map entry hashes and compares its key and value; any other
+            // host value what it holds. A jar class over a JDK one may have
+            // a `hashCode` of its own.
+            Equality::Host => {
+                let parts = self
+                    .host
+                    .map_entry_parts(value)
+                    .or_else(|| self.simple_entry_parts(value));
+                if let Some((key, entry)) = parts {
+                    self.silent_equality(&key, depth + 1) && self.silent_equality(&entry, depth + 1)
+                } else if let Value::Host(handle) = value {
+                    handle.values().is_none_or(|held| {
+                        held.iter()
+                            .all(|held| self.silent_equality(held, depth + 1))
+                    })
+                } else {
+                    self.interpreted_object_class(value).is_none()
+                }
+            }
+        }
     }
 
     /// Whether `value` is a map or set that orders by `compareTo` or a
@@ -460,6 +482,79 @@ impl<H: Host> Runtime<'_, H> {
         Some(rows)
     }
 
+    /// Whether `map` is one whose lookups hash and compare by `equals`, so
+    /// its views' `contains` is its `containsKey` or `containsValue`. The
+    /// other maps' views are scanned.
+    fn looks_up_by_equals(&self, map: &Value) -> bool {
+        matches!(
+            self.host_collection_class(map).as_deref(),
+            Some("java/util/HashMap" | "java/util/LinkedHashMap")
+        )
+    }
+
+    /// The map behind `view` when it is the `values()` of one whose
+    /// `containsValue` is the view's `contains`.
+    fn hash_map_of_values(&self, view: &Value) -> Option<Value> {
+        let view = self.root_map_of_view(view.clone()).0;
+        let marker = expect_ref(&view)?;
+        let source = self.host.view_copy_source(marker)?;
+        if self.host.view_copy_kind(marker).as_deref() != Some("values") {
+            return None;
+        }
+        let map = self
+            .root_map_of_view(crate::runtime::jar_object::stored_value(&source))
+            .0;
+        self.looks_up_by_equals(&map).then_some(map)
+    }
+
+    /// Whether `view` is a `ConcurrentHashMap`'s `values()`, whose search
+    /// takes a stored value that is the needle itself before any `equals`
+    /// (`v == o || o.equals(v)`).
+    fn concurrent_values(&self, view: &Value) -> bool {
+        let view = self.root_map_of_view(view.clone()).0;
+        let Some(marker) = expect_ref(&view) else {
+            return false;
+        };
+        self.host.view_copy_kind(marker).as_deref() == Some("values")
+            && self.host.view_copy_source(marker).is_some_and(|source| {
+                let map = self
+                    .root_map_of_view(crate::runtime::jar_object::stored_value(&source))
+                    .0;
+                self.host_collection_class(&map).as_deref()
+                    == Some("java/util/concurrent/ConcurrentHashMap")
+            })
+    }
+
+    /// `ConcurrentHashMap`'s `values().contains(needle)`.
+    fn concurrent_values_contain(
+        &mut self,
+        view: &Value,
+        needle: &Value,
+    ) -> Result<bool, NativeError> {
+        for element in self.collection_elements(view)? {
+            if identical(&element, needle) || self.needle_equals(needle, &element)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn map_lookup(
+        &mut self,
+        member: &str,
+        map: &Value,
+        args: &[Value],
+    ) -> Result<Value, NativeError> {
+        self.call_virtual(
+            crate::runtime::jdk_call::Site::Interface,
+            "java/util/Map",
+            member,
+            "(Ljava/lang/Object;)Z",
+            map,
+            args,
+        )
+    }
+
     /// `needle.equals(element)` as a search runs it.
     fn needle_equals(&mut self, needle: &Value, element: &Value) -> Result<bool, NativeError> {
         if self.runs_jar_equals(needle) {
@@ -502,6 +597,25 @@ impl<H: Host> Runtime<'_, H> {
             .as_ref()
             .and(expect_ref(&looked_up))
             .and_then(|view| self.host.view_copy_kind(view));
+        // An unmodifiable map's entry set iterates its argument itself, under
+        // a parameter name of its own.
+        if all
+            && *needle == Value::Ref(None)
+            && view.as_deref() == Some("entrySet")
+            && let Some(source) = &source
+            && self
+                .root_map_of_view(crate::runtime::jar_object::stored_value(source))
+                .1
+        {
+            return Err(NativeError::UncaughtException {
+                class: "java/lang/NullPointerException".into(),
+                message: Some(
+                    "Cannot invoke \"java.util.Collection.iterator()\" because \"coll\" is null"
+                        .into(),
+                ),
+                frame: None,
+            });
+        }
         // A sorted map's `keySet().contains` is the map's `containsKey`: its
         // order (and its `NullPointerException`) decides, not `equals`.
         let sorted_keys = view.as_deref() == Some("keySet") && self.sorted_lookup(receiver);
@@ -520,9 +634,62 @@ impl<H: Host> Runtime<'_, H> {
                 )
                 .map(Some);
         }
+        // An unmodifiable view's `contains` is the collection's own, which
+        // hashes or compares as it does.
+        let (root, unmodifiable) = self.root_map_of_view(receiver.clone());
+        // An empty sorted set's `contains` still asks for a `Comparable`
+        // (or its comparator), which the host does not.
+        if r.name == "contains"
+            && unmodifiable
+            && root != *receiver
+            && self.sorted_lookup(receiver)
+            && !matches!(
+                self.equality_of(needle),
+                Equality::Null | Equality::Platform
+            )
+            && expect_ref(&root).is_some_and(|set| self.host.collection_comparator(set).is_none())
+            && self.collection_elements(&root)?.is_empty()
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        if r.name == "contains"
+            && unmodifiable
+            && root != *receiver
+            && (self.sorted_lookup(receiver)
+                || !(*needle == Value::Ref(None) || self.marker_exact(needle)))
+        {
+            return self
+                .call_virtual(
+                    crate::runtime::jdk_call::Site::Interface,
+                    "java/util/Collection",
+                    "contains",
+                    "(Ljava/lang/Object;)Z",
+                    &root,
+                    args,
+                )
+                .map(Some);
+        }
         // An argument that needs no `equals` leaves the host's answer as it is.
         if !all && (*needle == Value::Ref(None) || self.marker_exact(needle)) {
             return Ok(None);
+        }
+        // Some maps' `keySet().contains` is their `containsKey`, and their
+        // `values().contains` their `containsValue`.
+        if r.name == "contains" {
+            let map = match (&source, view.as_deref()) {
+                (Some(source), Some("keySet")) => {
+                    let map = crate::runtime::jar_object::stored_value(source);
+                    let map = self.root_map_of_view(map).0;
+                    self.looks_up_by_equals(&map)
+                        .then_some((map, "containsKey"))
+                }
+                _ => self
+                    .hash_map_of_values(receiver)
+                    .map(|map| (map, "containsValue")),
+            };
+            if let Some((map, member)) = map {
+                return self.map_lookup(member, &map, args).map(Some);
+            }
         }
         let kind = self.host_collection_kind(receiver);
         // `nCopies`: a large one is kept as its size and element, a small one
@@ -569,21 +736,19 @@ impl<H: Host> Runtime<'_, H> {
                         .iter()
                         .all(|element| self.silent_equality(element, 0))));
         if unsettled {
-            return if name == "contains"
-                && elements.iter().any(|element| identical(element, needle))
-            {
-                Ok(Some(Value::Int(1)))
-            } else {
-                self.host.unknown_operand_call(r).map(Some)
-            };
+            // Counted even for an element that is the needle itself.
+            return self.host.unknown_operand_call(r).map(Some);
         }
         let mut order = (0..elements.len()).collect::<Vec<_>>();
         if name == "lastIndexOf" {
             order.reverse();
         }
+        let same_first = self.concurrent_values(receiver);
         let mut found = -1;
         for index in order {
-            if self.needle_equals(needle, &elements[index])? {
+            if same_first && identical(&elements[index], needle)
+                || self.needle_equals(needle, &elements[index])?
+            {
                 found = i32::try_from(index).unwrap_or(i32::MAX);
                 break;
             }
@@ -1207,6 +1372,15 @@ impl<H: Host> Runtime<'_, H> {
                 if !self.jar_equals(needle) {
                     return Ok(None);
                 }
+                if name == "contains"
+                    && let Some(map) = self.hash_map_of_values(receiver)
+                {
+                    return self.map_lookup("containsValue", &map, args).map(Some);
+                }
+                if name == "contains" && self.concurrent_values(receiver) {
+                    let found = self.concurrent_values_contain(receiver, needle)?;
+                    return Ok(Some(Value::Int(i32::from(found))));
+                }
                 let elements = self.collection_elements(receiver)?;
                 let from_end = match name {
                     "contains" => rules.reversed,
@@ -1239,6 +1413,23 @@ impl<H: Host> Runtime<'_, H> {
                 let wanted = self.collection_elements(collection)?;
                 if !wanted.iter().any(|value| self.jar_equals(value)) {
                     return Ok(None);
+                }
+                // `values()` asks its own `contains` for each.
+                if let Some(map) = self.hash_map_of_values(receiver) {
+                    for value in wanted {
+                        if self.map_lookup("containsValue", &map, &[value])? != Value::Int(1) {
+                            return Ok(Some(Value::Int(0)));
+                        }
+                    }
+                    return Ok(Some(Value::Int(1)));
+                }
+                if self.concurrent_values(receiver) {
+                    for value in &wanted {
+                        if !self.concurrent_values_contain(receiver, value)? {
+                            return Ok(Some(Value::Int(0)));
+                        }
+                    }
+                    return Ok(Some(Value::Int(1)));
                 }
                 let elements = self.collection_elements(receiver)?;
                 for value in &wanted {
@@ -1361,6 +1552,9 @@ impl<H: Host> Runtime<'_, H> {
         other: &Value,
     ) -> Result<Option<Value>, NativeError> {
         if *other == Value::Ref(None) {
+            if r.name == "containsAll" {
+                return Err(crate::runtime::immutable_collections::contains_all_null(None));
+            }
             return Err(NativeError::UncaughtException {
                 class: "java/lang/NullPointerException".into(),
                 message: None,

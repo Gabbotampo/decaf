@@ -11,7 +11,7 @@
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
 
-use horizon_native_java::StdHost;
+use horizon_native_java::{StdHost, Value};
 use javac_fixture::Fixture;
 
 const PROBE: &str = r#"package demo;
@@ -1265,4 +1265,434 @@ fn random_orders_and_ambiguous_identities_are_counted() {
     assert!(host.unknown_host_calls().iter().any(|(call, count)| call
         == "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;"
         && *count > 0));
+}
+
+const ANSWERS: &str = r#"package demo;
+
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+public class Answers {
+    static int calls;
+    static int next;
+    static StringBuilder log = new StringBuilder();
+
+    static class Fresh { public int hashCode() { calls++; return ++next; } }
+
+    static class Fixed { public int hashCode() { calls++; return 3; } }
+
+    static class Shifting {
+        public int hashCode() { calls++; return ++next; }
+        public boolean equals(Object o) { return o == this; }
+    }
+
+    static class Named {
+        final String name;
+        Named(String name) { this.name = name; }
+        public boolean equals(Object o) {
+            log.append(o instanceof Named n ? n.name : "?");
+            return o instanceof Named n && n.name.equals(name);
+        }
+        public int hashCode() { return name.hashCode(); }
+    }
+
+    interface Body { Object run(); }
+
+    static String run(Body body) {
+        calls = 0;
+        log.setLength(0);
+        String r;
+        try {
+            r = String.valueOf(body.run());
+        } catch (NullPointerException e) {
+            r = "NPE " + e.getMessage();
+        } catch (RuntimeException e) {
+            r = e.getClass().getSimpleName();
+        }
+        return r + " " + calls + log;
+    }
+
+    static <K, V> HashMap<K, V> map(K k, V v) {
+        var m = new HashMap<K, V>();
+        m.put(k, v);
+        return m;
+    }
+
+    static HashMap<String, Named> three() {
+        var m = new HashMap<String, Named>();
+        m.put("c", new Named("x"));
+        m.put("a", new Named("y"));
+        m.put("b", new Named("z"));
+        return m;
+    }
+
+    static ArrayList<Integer> ints() { return new ArrayList<>(List.of(1, 2, 3)); }
+
+    public static String freshSetReference() {
+        var k = new Fresh();
+        var s = new HashSet<>(List.of(k));
+        Predicate<Fresh> f = s::contains;
+        return run(() -> f.test(k));
+    }
+
+    public static String fixedSetReference() {
+        var k = new Fixed();
+        var s = new HashSet<>(List.of(k));
+        Predicate<Fixed> f = s::contains;
+        return run(() -> f.test(k));
+    }
+
+    public static String optionalKey() {
+        var k = Optional.of(new Shifting());
+        var m = map(k, 1);
+        return run(() -> m.keySet().contains(k));
+    }
+
+    public static String unmodifiableTree() {
+        var t = new TreeSet<String>((a, b) -> 1);
+        t.add("a");
+        var s = Collections.unmodifiableSet(t);
+        return run(() -> s.contains("a"));
+    }
+
+    public static String namedTree() {
+        var k = new Named("k");
+        var t = new TreeSet<Named>((a, b) -> { log.append('c'); return 0; });
+        t.add(k);
+        var s = Collections.unmodifiableSet(t);
+        return run(() -> s.contains(k));
+    }
+
+    public static String valuesHoldItself() {
+        var m = three();
+        var v = m.get("c");
+        return run(() -> m.values().contains(v));
+    }
+
+    public static String valuesHoldAllOfItself() {
+        var m = three();
+        var v = m.get("c");
+        return run(() -> m.values().containsAll(List.of(v)));
+    }
+
+    public static String linkedValuesHoldItself() {
+        var v = new Named("y");
+        var m = new LinkedHashMap<String, Named>();
+        m.put("b", new Named("z"));
+        m.put("a", v);
+        return run(() -> m.values().contains(v));
+    }
+
+    public static String unmodifiableValuesEqual() {
+        var u = Collections.unmodifiableMap(map(1, new Named("q")));
+        return run(() -> u.values().contains(new Named("q")));
+    }
+
+    public static String identityValueOtherString() {
+        var m = new IdentityHashMap<String, String>();
+        m.put("k", "v");
+        return run(() -> m.containsValue(new String("v")));
+    }
+
+    public static String clearEmptyReversed() {
+        var b = new ArrayList<Integer>();
+        var s = b.subList(0, 0);
+        b.reversed().clear();
+        return run(() -> s.size());
+    }
+
+    public static String clearEmptyLinked() {
+        var b = new LinkedList<Integer>();
+        var s = b.subList(0, 0);
+        b.reversed().clear();
+        return run(() -> s.size());
+    }
+
+    public static String equalsString() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals("x"));
+    }
+
+    public static String equalsSet() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(Set.of(1)));
+    }
+
+    public static String equalsNull() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(null));
+    }
+
+    public static String equalsQueue() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(new ArrayDeque<>()));
+    }
+
+    public static String equalsStaleList() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(List.of(1)));
+    }
+
+    public static String npeListOf() {
+        return run(() -> List.of((Object[]) null));
+    }
+
+    public static String npeOfEntries() {
+        return run(() -> Map.ofEntries((Map.Entry<Object, Object>[]) null));
+    }
+
+    public static String npeGetOne() {
+        return run(() -> Map.of(1, 2).get(null));
+    }
+
+    public static String npeGetTwo() {
+        return run(() -> Map.of(1, 2, 3, 4).get(null));
+    }
+
+    public static String npeKeyTwo() {
+        return run(() -> Map.of(1, 2, 3, 4).containsKey(null));
+    }
+
+    public static String npeSetTwo() {
+        return run(() -> Set.of(1, 2).contains(null));
+    }
+
+    public static String npeListAll() {
+        return run(() -> List.of(1).containsAll(null));
+    }
+
+    public static String npeArrayList() {
+        return run(() -> new ArrayList<>().containsAll(null));
+    }
+
+    public static String npeDeque() {
+        return run(() -> new ArrayDeque<>().containsAll(null));
+    }
+
+    public static String npePriority() {
+        return run(() -> new PriorityQueue<>().containsAll(null));
+    }
+
+    public static String npeTree() {
+        return run(() -> new TreeSet<>().containsAll(null));
+    }
+
+    public static String npeEmptyList() {
+        return run(() -> Collections.emptyList().containsAll(null));
+    }
+
+    public static String entryOtherHash() {
+        var m = map(new Named("b"), 2);
+        return run(() -> m.entrySet().contains(new AbstractMap.SimpleEntry<>(new Named("b"), 2)));
+    }
+
+    public static String entryStoredEquals() {
+        var m = map("a", new Named("v"));
+        return run(() -> m.entrySet().contains(new AbstractMap.SimpleEntry<>("a", "str")));
+    }
+
+    public static String freshKeysContainsAll() {
+        var k = new Fresh();
+        var m = map(k, 1);
+        return run(() -> m.keySet().containsAll(List.of(k)));
+    }
+
+    public static String unmodifiableShiftingKeys() {
+        var k = new Shifting();
+        var s = Collections.unmodifiableSet(map(k, 1).keySet());
+        return run(() -> s.contains(k));
+    }
+
+    public static String unmodifiableIdentitySet() {
+        Set<Named> b = Collections.newSetFromMap(new IdentityHashMap<>());
+        b.add(new Named("i"));
+        var s = Collections.unmodifiableSet(b);
+        return run(() -> s.contains(new Named("i")));
+    }
+
+    public static String concurrentValuesHoldItself() {
+        var m = new ConcurrentHashMap<String, Named>();
+        m.put("a", new Named("y"));
+        var v = new Named("z");
+        m.put("b", v);
+        return run(() -> m.values().contains(v));
+    }
+
+    public static String concurrentValuesEqualRecord() {
+        var m = new ConcurrentHashMap<String, List<String>>();
+        m.put("k", List.of("v"));
+        return run(() -> m.values().contains(new ArrayList<>(List.of("v"))));
+    }
+
+    public static String singletonKeyEqual() {
+        var m = Collections.singletonMap(List.of("a"), 1);
+        return run(() -> m.keySet().contains(new ArrayList<>(List.of("a"))));
+    }
+
+    public static String hashtableKeyEqual() {
+        var m = new Hashtable<UUID, Integer>();
+        m.put(new UUID(1, 2), 1);
+        return run(() -> m.keySet().contains(new UUID(1, 2)));
+    }
+
+    public static String equalsArray() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(new int[0]));
+    }
+
+    public static String equalsStaleArrayList() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(new ArrayList<>()));
+    }
+
+    public static String npeEntrySet() {
+        var u = Collections.unmodifiableMap(Map.of(1, 2));
+        return run(() -> u.entrySet().containsAll(null));
+    }
+
+    public static String emptyTreeObject() {
+        var s = Collections.unmodifiableSet(new TreeSet<Object>());
+        return run(() -> s.contains(new Object()));
+    }
+
+    public static String simpleEntryFreshValue() {
+        var k = new AbstractMap.SimpleEntry<>(1, new Fresh());
+        var s = new HashSet<Object>();
+        s.add(k);
+        return run(() -> s.contains(k));
+    }
+}
+"#;
+
+/// JDK 25's answers: each row is the result, the `hashCode` calls and what
+/// `equals` or a comparator logged.
+const ANSWERED: &[(&str, &str)] = &[
+    ("concurrentValuesEqualRecord", "true 0"),
+    ("concurrentValuesHoldItself", "true 0y"),
+    ("equalsArray", "false 0"),
+    ("equalsStaleArrayList", "ConcurrentModificationException 0"),
+    ("hashtableKeyEqual", "true 0"),
+    (
+        "npeEntrySet",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"coll\" is null 0",
+    ),
+    ("singletonKeyEqual", "true 0"),
+    ("clearEmptyLinked", "ConcurrentModificationException 0"),
+    ("clearEmptyReversed", "ConcurrentModificationException 0"),
+    ("equalsNull", "false 0"),
+    ("equalsQueue", "false 0"),
+    ("equalsSet", "false 0"),
+    ("equalsStaleList", "ConcurrentModificationException 0"),
+    ("equalsString", "false 0"),
+    ("fixedSetReference", "true 1"),
+    ("freshSetReference", "false 1"),
+    ("identityValueOtherString", "false 0"),
+    ("linkedValuesHoldItself", "true 0z"),
+    ("namedTree", "true 0c"),
+    (
+        "npeArrayList",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeDeque",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeEmptyList",
+        "NPE Cannot invoke \"java.util.Collection.isEmpty()\" because \"c\" is null 0",
+    ),
+    (
+        "npeGetOne",
+        "NPE Cannot invoke \"Object.equals(Object)\" because \"o\" is null 0",
+    ),
+    (
+        "npeGetTwo",
+        "NPE Cannot invoke \"Object.hashCode()\" because \"pk\" is null 0",
+    ),
+    ("npeKeyTwo", "NPE null 0"),
+    (
+        "npeListAll",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeListOf",
+        "NPE Cannot read the array length because \"elements\" is null 0",
+    ),
+    (
+        "npeOfEntries",
+        "NPE Cannot read the array length because \"entries\" is null 0",
+    ),
+    (
+        "npePriority",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeSetTwo",
+        "NPE Cannot invoke \"Object.equals(Object)\" because \"o\" is null 0",
+    ),
+    (
+        "npeTree",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    ("optionalKey", "false 1"),
+    ("unmodifiableTree", "false 0"),
+    ("unmodifiableValuesEqual", "true 0q"),
+    ("valuesHoldAllOfItself", "true 0yz"),
+    ("valuesHoldItself", "true 0yz"),
+];
+
+/// Rows the runtime does not answer: a hashed search it cannot run as Java
+/// does, an identity set behind a wrapper, and an empty sorted set asked for
+/// a value that is not `Comparable`.
+const UNANSWERED: &[&str] = &[
+    "entryOtherHash",
+    "entryStoredEquals",
+    "freshKeysContainsAll",
+    "unmodifiableShiftingKeys",
+    "unmodifiableIdentitySet",
+    "emptyTreeObject",
+    "simpleEntryFreshValue",
+];
+
+#[test]
+fn lookups_hash_compare_and_throw_like_jdk_25() {
+    let fixture = Fixture::build("lookup-answers", &[("demo/Answers.java", ANSWERS)]);
+    let run = |method: &str| {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let result = fixture.jar.invoke_method(
+            "demo/Answers",
+            method,
+            "()Ljava/lang/String;",
+            None,
+            &mut host,
+        );
+        (result, host.unknown_host_call_count())
+    };
+    for (method, expected) in ANSWERED {
+        let (result, counted) = run(method);
+        assert_eq!(counted, 0, "{method}");
+        assert!(
+            matches!(&result, Ok(Value::Ref(Some(text))) if text == expected),
+            "{method}: {result:?}, JDK 25: {expected}"
+        );
+    }
+    for method in UNANSWERED {
+        let (result, counted) = run(method);
+        assert!(counted > 0, "{method}: {result:?}");
+    }
 }

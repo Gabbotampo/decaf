@@ -42,6 +42,7 @@
 //! sub-list of a sub-list writes through both.
 
 use super::*;
+use crate::runtime::object_methods::{CollectionKind, Equality};
 
 /// A collection's `modCount`, how many of its bumps were guesses, and whether
 /// an unmodelled bulk mutation through a sub-list left its contents unknown.
@@ -844,6 +845,10 @@ impl<H: Host> Runtime<'_, H> {
         if r.name == "reversed" || (r.name == "equals" && args.first() == receiver) {
             return Ok(None);
         }
+        // Nor does `equals` read anything before it has a `List`.
+        if r.name == "equals" && args.first().is_some_and(|other| self.surely_no_list(other)) {
+            return Ok(None);
+        }
         let Some(source) = self.read_source_marker(&Value::Ref(Some(marker.clone()))) else {
             return Ok(None);
         };
@@ -883,7 +888,12 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(Some(ModToken {
                 marker: base.clone(),
                 name: r.name.clone(),
-                rule: Some(ModRule::Resized),
+                // `clear` counts even when there is nothing to remove.
+                rule: Some(if r.name == "clear" {
+                    ModRule::Always
+                } else {
+                    ModRule::Resized
+                }),
                 size: self.element_count(&crate::runtime::jar_object::stored_value(&base)),
                 stamp: self.host.mod_stamp(&base),
                 creates: None,
@@ -894,6 +904,37 @@ impl<H: Host> Runtime<'_, H> {
         }
         let answer = self.host.unknown_operand_call(r)?;
         Ok(Some(self.counted_read_token(r, marker, answer)))
+    }
+
+    /// Whether `value` is certainly not a `List`: `null`, a string, a box, a
+    /// host set, map, queue or map view, or any value `instanceof List` is
+    /// known to refuse.
+    fn surely_no_list(&self, value: &Value) -> bool {
+        match value {
+            Value::Ref(None) | Value::Int(_) | Value::Long(_) | Value::Boxed(_) => true,
+            _ if self.equality_of(value) == Equality::Platform => true,
+            _ => {
+                matches!(
+                    self.host_collection_kind(value),
+                    Some(kind) if kind != CollectionKind::List
+                ) || self
+                    .jdk_object_instance_of(value, "java/util/List")
+                    .unwrap_or_else(|| self.known_instance_of(value, "java/util/List"))
+                    == Some(false)
+                    || expect_ref(value).is_some_and(|view| {
+                        matches!(
+                            self.host.view_copy_kind(view).as_deref(),
+                            Some("keySet" | "values" | "entrySet")
+                        )
+                    })
+                    || matches!(
+                        self.host_collection_class(value).as_deref(),
+                        Some("java/util/ArrayDeque" | "java/util/PriorityQueue")
+                    )
+                    || expect_ref(value)
+                        .is_some_and(|marker| marker.starts_with("java/lang/Object#"))
+            }
+        }
     }
 
     /// A `Collections` member that writes the list it is given, on a reversed
