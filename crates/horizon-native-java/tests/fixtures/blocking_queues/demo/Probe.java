@@ -491,9 +491,201 @@ public class Probe {
         return q.toString();
     }
 
+    public static String forEachNull() {
+        StringBuilder out = new StringBuilder();
+        List<Queue<Object>> queues = new ArrayList<>(every());
+        queues.add(new PriorityBlockingQueue<>());
+        queues.add(new PriorityQueue<>());
+        for (Queue<Object> q : queues) {
+            out.append(of(() -> { q.forEach(null); return 'x'; }).length());
+            q.add("a");
+            out.append(of(() -> { q.forEach(null); return 'x'; }).length()).append(' ');
+        }
+        return out.toString();
+    }
+    private static Collection<Object> with(Supplier<Queue<Object>> make, String... elements) {
+        Queue<Object> q = make.get();
+        q.addAll(List.of(elements));
+        return q;
+    }
+    public static String remaining() {
+        StringBuilder out = new StringBuilder();
+        for (Supplier<Queue<Object>> make : WEAK) {
+            Collection<Object> q = with(make, "a", "b", "c", "d");
+            Iterator<Object> it = q.iterator();
+            out.append(it.next());
+            it.forEachRemaining(out::append);
+            out.append(it.hasNext());
+            Iterator<Object> polled = q.iterator();
+            polled.forEachRemaining(e -> { out.append(e); ((Queue<Object>) q).poll(); });
+            out.append(q).append('|');
+        }
+        return out.toString();
+    }
+    public static String duplicateWalk() {
+        StringBuilder out = new StringBuilder();
+        for (Supplier<Queue<Object>> make : WEAK) {
+            Collection<Object> q = with(make, "a", "b", "a");
+            Iterator<Object> it = q.iterator();
+            out.append(it.next());
+            q.remove("b");
+            while (it.hasNext()) out.append(it.next());
+            out.append(q).append('|');
+        }
+        return out.toString();
+    }
+    public static String drainedIntoDeque() {
+        StringBuilder out = new StringBuilder();
+        for (BlockingQueue<Object> q : bounded(9)) {
+            ArrayDeque<Object> d = new ArrayDeque<>(4);
+            for (int i = 0; i < 6; i++) q.add(i);
+            q.drainTo(d);
+            d.forEach(out::append);
+            d.descendingIterator().forEachRemaining(out::append);
+            d.addFirst("x");
+            for (Object e : d) out.append(e);
+            out.append('|');
+        }
+        return out.toString();
+    }
+    public static String queueIsNoList() {
+        StringBuilder out = new StringBuilder();
+        List<Object> list = List.of("a");
+        for (Queue<Object> q : every()) {
+            q.add("a");
+            List<Object> held = new ArrayList<>(List.of(q));
+            out.append(held.contains(list)).append(held.indexOf(list)).append(held.remove(list))
+                .append(list.equals(q)).append(Objects.equals(list, q)).append(Objects.equals(q, list))
+                .append(List.of(list).equals(List.of(q))).append(held.contains(q)).append(' ');
+        }
+        return out.toString();
+    }
+    public static String nullArguments() {
+        return of(() -> new PriorityBlockingQueue<Object>((Collection<Object>) null))
+            + of(() -> new PriorityQueue<Object>((Collection<Object>) null))
+            + of(() -> new PriorityQueue<Object>((PriorityQueue<Object>) null))
+            + of(() -> new PriorityQueue<Object>((SortedSet<Object>) null))
+            + of(() -> new PriorityQueue<Object>((Comparator<Object>) null))
+            + of(() -> new PriorityBlockingQueue<Object>().containsAll(null))
+            + of(() -> new PriorityQueue<Object>().containsAll(null));
+    }
+    public static String staleReferences() {
+        List<String> list = new ArrayList<>(List.of("a", "b", "c"));
+        List<String> part = list.subList(0, 2);
+        list.add("d");
+        Function<Collection<String>, Collection<String>> linked = LinkedBlockingQueue::new;
+        Function<Collection<String>, Collection<String>> blocking = PriorityBlockingQueue::new;
+        return of(() -> linked.apply(part)) + of(() -> blocking.apply(part));
+    }
+    public static String countedDuplicateWalk() {
+        Deque<Object> q = new LinkedBlockingDeque<>(List.of("a", "a"));
+        Iterator<Object> it = q.iterator();
+        q.pollLast();
+        StringBuilder out = new StringBuilder();
+        while (it.hasNext()) out.append(it.next());
+        return out.toString();
+    }
+    public static String countedIteratorRemove() {
+        Queue<Object> q = new LinkedBlockingQueue<>(List.of("a", "b"));
+        Iterator<Object> it = q.iterator();
+        it.next();
+        q.add("c");
+        return of(() -> { it.remove(); return q; });
+    }
+    private static String thrownAtB(BlockingQueue<Object> q) {
+        StringBuilder out = new StringBuilder();
+        q.addAll(List.of("a", "b", "c", "d"));
+        Iterator<Object> it = q.iterator();
+        of(() -> {
+            it.forEachRemaining(e -> {
+                out.append(e);
+                if (e.equals("b")) throw new IllegalStateException();
+            });
+            return 1;
+        });
+        while (it.hasNext()) out.append(it.next());
+        return out.toString();
+    }
+    public static String countedThrowingRemaining() {
+        return thrownAtB(array(9));
+    }
+    public static String countedThrowingLinkedRemaining() {
+        return thrownAtB(linked(9));
+    }
+    public static String countedClearedRemaining() {
+        Queue<Object> q = new ArrayBlockingQueue<>(9, false, List.of("a", "b"));
+        StringBuilder out = new StringBuilder();
+        q.iterator().forEachRemaining(e -> { out.append(e); q.clear(); });
+        return out.toString();
+    }
+    public static String countedBatchRemaining() {
+        Queue<Object> q = new LinkedBlockingQueue<>();
+        for (int i = 0; i < 70; i++) q.add("x" + i);
+        StringBuilder out = new StringBuilder();
+        q.iterator().forEachRemaining(e -> { out.append(e); if (e.equals("x63")) q.remove("x64"); });
+        return out.indexOf("x64") + "," + out.length();
+    }
+    public static String countedPolledAndAdded() {
+        Queue<Object> q = new ArrayBlockingQueue<>(9, false, List.of("a", "b"));
+        StringBuilder out = new StringBuilder();
+        boolean[] first = {true};
+        q.forEach(e -> {
+            out.append(e);
+            if (first[0]) { first[0] = false; q.poll(); q.poll(); q.add("a"); q.add("b"); }
+        });
+        return out.toString();
+    }
+    /** Equal to `name`, after running `action`. */
+    static Object acting(String name, Runnable action) {
+        return new Object() {
+            @Override public boolean equals(Object other) { action.run(); return name.equals(other); }
+            @Override public int hashCode() { return name.hashCode(); }
+        };
+    }
+    public static String countedEqualsRemoves() {
+        Queue<Object> q = new ArrayBlockingQueue<>(9, false, List.of("a", "b", "c"));
+        return "" + q.contains(acting("b", () -> q.remove("b"))) + q;
+    }
+    public static String countedEqualsClears() {
+        Queue<Object> q = new PriorityBlockingQueue<>(List.of("a", "b", "c"));
+        return "" + q.remove(acting("c", q::clear)) + q;
+    }
+    public static String countedSetReference() {
+        Function<Collection<String>, Collection<String>> make = LinkedBlockingQueue::new;
+        return "" + make.apply(Set.of("a", "b")).size();
+    }
+    public static String countedToArray() {
+        PriorityBlockingQueue<Object> q = new PriorityBlockingQueue<>() {
+            @Override public Object[] toArray() { return new Object[] {"z"}; }
+        };
+        q.add("a");
+        StringBuilder out = new StringBuilder();
+        for (Object e : q) out.append(e);
+        return out.toString();
+    }
     public static void main(String[] rows) throws Exception {
         for (String row : rows) {
             System.out.println(row + "=" + Probe.class.getMethod(row).invoke(null));
         }
+    }
+
+    public static String longWalk() {
+        StringBuilder out = new StringBuilder();
+        for (Queue<Integer> q : List.<Queue<Integer>>of(
+                new ArrayBlockingQueue<>(200), new LinkedBlockingQueue<>(),
+                new LinkedBlockingDeque<>(), new ConcurrentLinkedQueue<>(),
+                new ConcurrentLinkedDeque<>())) {
+            for (int i = 0; i < 150; i++) q.add(i);
+            int[] sum = {0};
+            q.iterator().forEachRemaining(x -> sum[0] += x);
+            Iterator<Integer> late = q.iterator();
+            late.next();
+            late.next();
+            q.poll();
+            late.forEachRemaining(x -> sum[0] += x);
+            q.iterator().forEachRemaining(x -> { sum[0] += x; q.poll(); });
+            out.append(sum[0]).append(q).append(' ');
+        }
+        return out.toString();
     }
 }

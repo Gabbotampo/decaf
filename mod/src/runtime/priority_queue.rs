@@ -37,8 +37,22 @@ const BLOCKING_CALLS: blocking_queue::SelfCalls = &[
     ("addAll/1", &["add/1", "offer/1"]),
     ("containsAll/1", &["contains/1"]),
     ("isEmpty/0", &["size/0"]),
+    ("iterator/0", &["toArray/0"]),
+    ("toString/0", &["toArray/0"]),
     ("drainTo/1", &["drainTo/2"]),
 ];
+
+/// The `NullPointerException` a `null` collection `c` gets, naming the method
+/// the JDK called on it.
+fn null_argument(method: &str) -> NativeError {
+    NativeError::UncaughtException {
+        class: "java/lang/NullPointerException".into(),
+        message: Some(format!(
+            "Cannot invoke \"{method}()\" because \"c\" is null"
+        )),
+        frame: None,
+    }
+}
 
 /// The queue's state for one call: its array and comparator (`None`:
 /// natural order).
@@ -222,7 +236,7 @@ impl<H: Host> Runtime<'_, H> {
                 PRIORITY_BLOCKING_QUEUE => PRIORITY_BLOCKING_QUEUE,
                 _ => return Ok(None),
             };
-            return self.construct_priority_queue(owner, receiver, args);
+            return self.construct_priority_queue(owner, &r.descriptor, receiver, args);
         }
         let Some(owner) = self.priority_queue_class(receiver) else {
             return Ok(None);
@@ -349,7 +363,10 @@ impl<H: Host> Runtime<'_, H> {
                 None => Ok(Some(Value::Ref(None))),
             },
             ("remove", "(Ljava/lang/Object;)Z", [element]) => {
-                match self.heap_index_of(heap, element)? {
+                let Some(found) = self.heap_search(r, heap, element)? else {
+                    return Ok(boolean(false));
+                };
+                match found {
                     Some(index) => {
                         self.remove_at(heap, index)?;
                         Ok(boolean(true))
@@ -357,14 +374,14 @@ impl<H: Host> Runtime<'_, H> {
                     None => Ok(boolean(false)),
                 }
             }
-            ("contains", "(Ljava/lang/Object;)Z", [element]) => {
-                Ok(boolean(self.heap_index_of(heap, element)?.is_some()))
-            }
+            ("contains", "(Ljava/lang/Object;)Z", [element]) => Ok(boolean(
+                self.heap_search(r, heap, element)?.flatten().is_some(),
+            )),
             ("containsAll", "(Ljava/util/Collection;)Z", [source]) => {
                 // `AbstractCollection.containsAll`: `contains(e)` for each of
                 // `c`'s elements, in `c`'s order.
                 if *source == Value::Ref(None) {
-                    return Err(thrown("java/lang/NullPointerException"));
+                    return Err(null_argument("java.util.Collection.iterator"));
                 }
                 if self.host_collection_kind(source) != Some(object_methods::CollectionKind::List) {
                     let others = self.collection_elements(source).unwrap_or_default();
@@ -380,7 +397,7 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 }
                 for element in self.collection_elements(source)? {
-                    if self.heap_index_of(heap, &element)?.is_none() {
+                    if self.heap_search(r, heap, &element)?.flatten().is_none() {
                         return Ok(boolean(false));
                     }
                 }
@@ -410,6 +427,9 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 Ok(boolean(changed))
             }
+            ("forEach", "(Ljava/util/function/Consumer;)V", [Value::Ref(None)]) => {
+                Err(thrown("java/lang/NullPointerException"))
+            }
             ("forEach", "(Ljava/util/function/Consumer;)V", [action]) => {
                 // `for (i = 0, n = size; i < n; i++) action.accept(es[i])`,
                 // then the `modCount` check. After a change the JDK reads the
@@ -423,7 +443,7 @@ impl<H: Host> Runtime<'_, H> {
                         || this.collection_elements(receiver)? != before)
                 };
                 for element in before.clone() {
-                    self.run_functional(
+                    if !self.run_functional(
                         (
                             "java/util/function/Consumer",
                             "accept",
@@ -431,7 +451,9 @@ impl<H: Host> Runtime<'_, H> {
                         ),
                         &action,
                         &[element],
-                    )?;
+                    )? {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                     if !counted && changed(self, heap)? {
                         self.host.unknown_operand_call(r)?;
                         counted = true;
@@ -480,6 +502,29 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// [`Self::heap_index_of`], `None` when an `equals` changed the queue:
+    /// counted, and the call leaves the queue as the `equals` made it.
+    fn heap_search(
+        &mut self,
+        r: &MethodRef,
+        heap: &mut Heap,
+        element: &Value,
+    ) -> Result<Option<Option<usize>>, NativeError> {
+        let marker = heap
+            .receiver
+            .as_ref()
+            .and_then(expect_ref)
+            .cloned()
+            .unwrap_or_default();
+        let generation = self.host.collection_generation(&marker);
+        let found = self.heap_index_of(heap, element)?;
+        if self.host.collection_generation(&marker) != generation {
+            self.host.unknown_operand_call(r)?;
+            return Ok(None);
+        }
+        Ok(Some(found))
+    }
+
     /// `bulkRemove`: drop the doomed elements, keep the rest in array order,
     /// and `heapify` when anything went.
     fn bulk_remove(
@@ -526,6 +571,7 @@ impl<H: Host> Runtime<'_, H> {
     fn construct_priority_queue(
         &mut self,
         owner: &str,
+        descriptor: &str,
         receiver: &Value,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
@@ -546,7 +592,15 @@ impl<H: Host> Runtime<'_, H> {
             {
                 (None, None, Some(other.clone()))
             }
-            [Value::Ref(None)] => return Err(thrown("java/lang/NullPointerException")),
+            [Value::Ref(None)] if descriptor != "(Ljava/util/Comparator;)V" => {
+                let method = match descriptor {
+                    "(Ljava/util/PriorityQueue;)V" => "java.util.PriorityQueue.comparator",
+                    "(Ljava/util/SortedSet;)V" => "java.util.SortedSet.comparator",
+                    "(Ljava/util/Collection;)V" => "java.util.Collection.toArray",
+                    _ => return Err(thrown("java/lang/NullPointerException")),
+                };
+                return Err(null_argument(method));
+            }
             [comparator] if owner == PRIORITY_QUEUE => (None, Some(comparator.clone()), None),
             _ => return Ok(None),
         };

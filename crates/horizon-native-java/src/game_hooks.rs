@@ -1417,6 +1417,14 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.set_queue_capacity(marker, capacity)
     }
 
+    fn queue_removals(&self, marker: &str) -> u32 {
+        self.inner.queue_removals(marker)
+    }
+
+    fn note_queue_removal(&mut self, marker: &str) {
+        self.inner.note_queue_removal(marker)
+    }
+
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
         self.inner.take_red_black_tree(marker)
     }
@@ -1453,8 +1461,8 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.iterator_cursor(marker)
     }
 
-    fn iterator_rest(&self, marker: &str) -> Option<&[Value]> {
-        self.inner.iterator_rest(marker)
+    fn iterator_snapshot(&self, marker: &str) -> Option<&[Value]> {
+        self.inner.iterator_snapshot(marker)
     }
 
     fn view_copy_source(&self, marker: &str) -> Option<String> {

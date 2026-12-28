@@ -3435,6 +3435,13 @@ pub trait Host {
 
     fn set_queue_capacity(&mut self, _marker: &str, _capacity: i32) {}
 
+    /// How many calls have removed elements from a bounded queue.
+    fn queue_removals(&self, _marker: &str) -> u32 {
+        0
+    }
+
+    fn note_queue_removal(&mut self, _marker: &str) {}
+
     /// The red-black tree of a `TreeMap`/`TreeSet` (`tree_map.rs`), taken
     /// out until [`Self::store_red_black_tree`] puts it back.
     fn take_red_black_tree(&mut self, _marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -3472,8 +3479,8 @@ pub trait Host {
         None
     }
 
-    /// The elements an iterator has yet to return.
-    fn iterator_rest(&self, _marker: &str) -> Option<&[Value]> {
+    /// Every element a host iterator was built over, borrowed.
+    fn iterator_snapshot(&self, _marker: &str) -> Option<&[Value]> {
         None
     }
 
@@ -4727,8 +4734,8 @@ pub struct StdHost {
     hash_tables: BTreeMap<String, hash_table::HashTable>,
     /// The comparators priority queues were built with, by marker.
     collection_comparators: BTreeMap<String, Value>,
-    /// The capacities bounded queues were built with, by marker.
-    queue_capacities: BTreeMap<String, i32>,
+    /// A bounded queue's capacity and its count of removals.
+    queue_capacities: BTreeMap<String, (i32, u32)>,
     /// The red-black trees of tree maps and sets, by marker.
     red_black_trees: BTreeMap<String, tree_map::RedBlackTree>,
     /// The probe layouts of `Set.of`/`Map.of` collections, by marker.
@@ -10366,11 +10373,22 @@ impl Host for StdHost {
     }
 
     fn queue_capacity(&self, marker: &str) -> Option<i32> {
-        self.queue_capacities.get(marker).copied()
+        self.queue_capacities.get(marker).map(|queue| queue.0)
     }
 
     fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
-        self.queue_capacities.insert(marker.to_owned(), capacity);
+        self.queue_capacities
+            .insert(marker.to_owned(), (capacity, 0));
+    }
+
+    fn queue_removals(&self, marker: &str) -> u32 {
+        self.queue_capacities.get(marker).map_or(0, |queue| queue.1)
+    }
+
+    fn note_queue_removal(&mut self, marker: &str) {
+        if let Some(queue) = self.queue_capacities.get_mut(marker) {
+            queue.1 = queue.1.wrapping_add(1);
+        }
     }
 
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -10597,9 +10615,10 @@ impl Host for StdHost {
         self.iterators.get(marker).map(|entry| entry.index)
     }
 
-    fn iterator_rest(&self, marker: &str) -> Option<&[Value]> {
-        let entry = self.iterators.get(marker)?;
-        entry.values.get(entry.index..)
+    fn iterator_snapshot(&self, marker: &str) -> Option<&[Value]> {
+        self.iterators
+            .get(marker)
+            .map(|entry| entry.values.as_slice())
     }
 
     fn empty_iterator(&mut self) -> Value {
@@ -31626,7 +31645,17 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(serializer));
                 }
                 let object = self.new_object(&callback.target.owner);
-                // `ArrayBlockingQueue::new`, `PriorityQueue::new`.
+                // `ArrayBlockingQueue::new`, `PriorityQueue::new`, with a direct
+                // `new`'s checks of its argument first.
+                if blocking_queue::is_queue_class(&callback.target.owner) {
+                    self.unordered_argument(&callback.target, &values)?;
+                    if let Some(answer) = self
+                        .mod_count_before(&callback.target, 0xb7, Some(&object), &values)?
+                        .and_then(|token| token.answer)
+                    {
+                        return Ok(Some(answer));
+                    }
+                }
                 if self
                     .invoke_blocking_queue(&callback.target, 0xb7, Some(&object), &values)?
                     .is_some()

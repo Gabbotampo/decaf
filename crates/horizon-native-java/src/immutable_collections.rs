@@ -2633,7 +2633,7 @@ impl<H: Host> Runtime<'_, H> {
 
     /// A `Set.of`/`Map.of` of two or more elements passed to a host model
     /// that may show its order: counted.
-    fn unordered_argument(
+    pub(crate) fn unordered_argument(
         &mut self,
         r: &MethodRef,
         args: &[Value],

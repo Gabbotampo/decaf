@@ -370,6 +370,10 @@ impl<H: Host> Runtime<'_, H> {
                 if guard.deque_cursor.is_some() {
                     return self.deque_remove(r, &marker, guard).map(Some);
                 }
+                // A queue's iterator never fails fast; the host counts its `remove`.
+                if guard.queue.is_some() {
+                    return Ok(None);
+                }
                 let Some(can_remove) = self.host.host_iterator_can_remove(&marker) else {
                     return Ok(None);
                 };
@@ -759,11 +763,16 @@ impl<H: Host> Runtime<'_, H> {
         if r.name == "hasNext" || generation == guard.collection_generation {
             return Ok(None);
         }
-        let intact = self
-            .host
-            .iterator_rest(marker)
-            .and_then(|rest| rest.get(1..))
-            .is_none_or(|rest| self.walk_is_intact(&guard.source, guard.expected, rest));
+        // The element `next()` returns now is held already.
+        let intact = match (
+            self.host.iterator_cursor(marker),
+            self.host.iterator_snapshot(marker),
+        ) {
+            (Some(at), Some(snapshot)) => {
+                self.walk_is_intact(&guard.source, guard.expected, snapshot, at + 1)
+            }
+            _ => true,
+        };
         let queue = if intact { walk } else { QueueWalk::Lost };
         self.host.store_iterator_guard(
             marker,
@@ -1365,6 +1374,9 @@ impl<H: Host> Runtime<'_, H> {
                     name: "next".into(),
                     descriptor: "()Ljava/lang/Object;".into(),
                 };
+                let mut done = 0;
+                // The queue's generation when its walk was last known intact.
+                let mut intact_at = self.host.collection_generation(&guard.source);
                 loop {
                     let more =
                         match self.invoke_iteration_guard(&has_next, 0xb9, Some(iterator), &[])? {
@@ -1379,7 +1391,22 @@ impl<H: Host> Runtime<'_, H> {
                             Some(element) => element,
                             None => self.host.host_iterator_next(&marker)?,
                         };
-                    self.run_functional(ACCEPT, action, &[element])?;
+                    let ran = self.run_functional(ACCEPT, action, &[element]);
+                    if guard.queue.is_some() {
+                        done += 1;
+                        let thrown = ran.is_err();
+                        let source = guard.source.clone();
+                        self.queue_walked(
+                            r,
+                            &source,
+                            guard.expected,
+                            &marker,
+                            done,
+                            thrown,
+                            &mut intact_at,
+                        )?;
+                    }
+                    ran?;
                 }
             }
         }

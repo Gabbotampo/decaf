@@ -9,5 +9,5 @@ java -cp /tmp/blocking_queues demo.Probe $(grep -oP 'public static String \K\w+(
 
 Each row is one method of `demo/Probe.java`. `every()` runs a row on `ArrayBlockingQueue`,
 `LinkedBlockingQueue`, `LinkedBlockingDeque`, `ConcurrentLinkedQueue` and `ConcurrentLinkedDeque`;
-`bounded(n)` on the first three. A `counted` row waits, or calls a method that a subclass overrides
-from inside the JDK's own code: Java's answer is recorded, and the runtime must count the call.
+`bounded(n)` on the first three. A `counted` row waits, calls a method that a subclass overrides
+from inside the JDK's own code, or changes a queue where the answer is not modelled: Java's answer is recorded, and the runtime must count the call.
