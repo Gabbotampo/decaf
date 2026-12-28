@@ -498,10 +498,12 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
         let (list, comparator) = match (r.owner.as_str(), r.name.as_str(), r.descriptor.as_str()) {
-            ("java/util/Collections", "sort", "(Ljava/util/List;)V") => {
-                (args.first().cloned(), Value::Ref(None))
-            }
-            ("java/util/Collections", "sort", "(Ljava/util/List;Ljava/util/Comparator;)V") => (
+            // One argument only where `sequenced.rs` added the reverse order.
+            (
+                "java/util/Collections",
+                "sort",
+                "(Ljava/util/List;)V" | "(Ljava/util/List;Ljava/util/Comparator;)V",
+            ) => (
                 args.first().cloned(),
                 args.get(1).cloned().unwrap_or(Value::Ref(None)),
             ),

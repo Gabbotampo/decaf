@@ -35,6 +35,9 @@
 //! - **`ArrayList`/`Vector.removeIf`** is JDK 25's: it tests every element
 //!   first (survivors up to the first match, then the rest into a bit set),
 //!   throws if `modCount` moved, and only then removes.
+//!   Its predicate reads the array the list had. Only removals are followed
+//!   there: after the list grew past its size, or was trimmed, it may have
+//!   moved to another array, and the later elements are counted.
 //!   **`LinkedList.removeIf`** is `Collection.removeIf`: it removes through
 //!   the iterator as it goes, so a predicate that throws leaves the earlier
 //!   removals done.
@@ -147,10 +150,13 @@ struct BackingArray {
     marker: String,
     /// Where the receiver's range starts in it.
     offset: usize,
-    /// The size the list can have without leaving it.
+    /// The size of the list when `removeIf` began: up to it, the list stays
+    /// in the array.
     room: usize,
-    /// Whether the list has left it for a larger one.
+    /// Whether the list may have left it for another one.
     left: bool,
+    /// The list's peak before `removeIf` began, put back after it.
+    peak_before: usize,
 }
 
 impl<H: Host> Runtime<'_, H> {
@@ -474,6 +480,24 @@ impl<H: Host> Runtime<'_, H> {
                 self.deque_for_each(r, receiver, &action)
             }
             ("forEach", "(Ljava/util/function/Consumer;)V") => {
+                // A list refuses `null` up front; a reversed view only when
+                // its loop has an element to hand to it.
+                if args.first() == Some(&Value::Ref(None))
+                    && expect_ref(receiver).is_some_and(|marker| self.host.is_reversed_view(marker))
+                {
+                    if self.collection_elements(receiver)?.is_empty() {
+                        return Ok(Some(Value::Void));
+                    }
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/NullPointerException".into(),
+                        message: Some(
+                            "Cannot invoke \"java.util.function.Consumer.accept(Object)\" \
+                             because \"action\" is null"
+                                .to_owned(),
+                        ),
+                        frame: None,
+                    });
+                }
                 if self.is_copy_on_write_list(receiver) {
                     let callback = args.first().cloned().unwrap_or(Value::Ref(None));
                     if callback == Value::Ref(None) {
@@ -776,6 +800,13 @@ impl<H: Host> Runtime<'_, H> {
         // started with, and the check before each `next()` only.
         // A `subList` inherits the same default.
         let view = self.host.is_reversed_view(&marker);
+        if *callback == Value::Ref(None) {
+            return Err(NativeError::UncaughtException {
+                class: "java/lang/NullPointerException".into(),
+                message: None,
+                frame: None,
+            });
+        }
         // A `subList` and a `LinkedList` inherit `Iterable.forEach`:
         // `hasNext` is `cursor != size`, checked before `next()` checks.
         let sub_list = self.host.sub_list_link(&marker).is_some();
@@ -852,7 +883,9 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// The array `removeIf` of `source` reads: its list, `source`'s place in
-    /// it, and the size past which that list may move to another array.
+    /// it, and the size past which that list may move to another array. The
+    /// runtime does not keep capacities, so only the size the list has now is
+    /// known to fit.
     fn backing_array(&mut self, source: &Value) -> Result<Option<BackingArray>, NativeError> {
         let mut at = expect_ref(source).cloned().unwrap_or_default();
         let mut offset = 0;
@@ -873,23 +906,29 @@ impl<H: Host> Runtime<'_, H> {
         let size = self.collection_elements(&list)?.len();
         Ok(Some(BackingArray {
             offset,
-            room: size.max(self.host.peak_size(&at)),
+            room: size,
+            peak_before: self.host.replace_peak_size(&at, size),
             marker: at,
             left: false,
         }))
     }
 
     /// Reads the array's `seen` range again after a change of the list. A
-    /// removal leaves null past the end; a list that outgrew the array left
-    /// it as it was.
+    /// removal leaves null past the end. After any larger size, or a call
+    /// that resizes the array itself, the list may or may not still be in
+    /// it, so the elements the predicate gets from here on are counted.
     fn reread_array(
         &mut self,
+        source: &Value,
         array: &mut BackingArray,
         seen: &mut [Value],
     ) -> Result<(), NativeError> {
-        array.left |= self.host.peak_size(&array.marker) > array.room;
         if array.left {
             return Ok(());
+        }
+        if self.host.peak_size(&array.marker) > array.room {
+            array.left = true;
+            return self.count_list_member(source, "removeIf", "(Ljava/util/function/Predicate;)Z");
         }
         let list = crate::jar_object::stored_value(&array.marker);
         let elements = self.collection_elements(&list)?;
@@ -938,20 +977,34 @@ impl<H: Host> Runtime<'_, H> {
             self.backing_array(source)?
         };
         let mut seen = initial.clone();
+        let mut tested = Ok(());
         for (index, doomed) in doomed.iter_mut().enumerate() {
-            if !snapshot && self.mod_stamp(&root) == expected {
-                let live = self.collection_elements(source)?;
-                if live.len() == end {
-                    seen = live;
+            tested = (|| {
+                if !snapshot && self.mod_stamp(&root) == expected {
+                    let live = self.collection_elements(source)?;
+                    if live.len() == end {
+                        seen = live;
+                    }
+                } else if let Some(array) = &mut array {
+                    self.reread_array(source, array, &mut seen)?;
                 }
-            } else if let Some(array) = &mut array {
-                self.reread_array(array, &mut seen)?;
-            }
-            if self.predicate_holds(predicate, &seen[index])? {
-                *doomed = true;
-                first = first.min(index);
+                if self.predicate_holds(predicate, &seen[index])? {
+                    *doomed = true;
+                    first = first.min(index);
+                }
+                Ok::<(), NativeError>(())
+            })();
+            if tested.is_err() {
+                break;
             }
         }
+        // A `removeIf` around this one still needs what it saw.
+        if let Some(array) = &array {
+            let now = self.host.peak_size(&array.marker);
+            self.host
+                .replace_peak_size(&array.marker, now.max(array.peak_before));
+        }
+        tested?;
         // A resize no tracked member made is a change too.
         if self.resized(source, FailFast::ArrayList, &structure)? {
             return Err(concurrent_modification());

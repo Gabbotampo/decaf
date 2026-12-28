@@ -537,6 +537,260 @@ public final class Probe {
         return out.toString();
     }
 
+    private interface Step {
+        Object run() throws Exception;
+    }
+
+    private static String answer(Step step) {
+        try {
+            return String.valueOf(step.run());
+        } catch (Exception e) {
+            return "!" + e.getClass().getSimpleName() + ":" + e.getMessage();
+        }
+    }
+
+    private static ArrayList<String> abcd() {
+        return new ArrayList<>(List.of("a", "b", "c", "d"));
+    }
+
+    private static LinkedList<String> chain() {
+        return new LinkedList<>(List.of("a", "b", "c", "d"));
+    }
+
+    /** A stale subList of a view fails before it looks at any argument. */
+    public static String staleViewSubList() {
+        StringBuilder out = new StringBuilder();
+        for (int kind = 0; kind < 2; kind++) {
+            List<String> list = abcd();
+            List<String> view = list.reversed();
+            List<String> part = kind == 0 ? view.subList(0, 2) : list.subList(0, 3).reversed();
+            list.add("e");
+            out.append(answer(() -> part.get(9))).append(answer(() -> part.set(9, "z")))
+                    .append(answer(() -> part.remove(9)))
+                    .append(answer(() -> { part.add(9, "z"); return ""; }))
+                    .append(answer(() -> part.addAll(0, List.of())))
+                    .append(answer(() -> part.addAll(List.of())))
+                    .append(answer(() -> part.equals(part))).append(';');
+        }
+        return out.toString();
+    }
+
+    /** `clear` of an empty list moves its counter; of an empty LinkedList subList not. */
+    public static String clearOfEmpty() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : List.of(new ArrayList<String>(), new LinkedList<String>())) {
+            List<String> part = list.subList(0, 0);
+            list.reversed().clear();
+            out.append(answer(() -> part.size())).append(';');
+        }
+        for (List<String> list : List.of(abcd(), chain())) {
+            List<String> part = list.subList(0, 0);
+            list.reversed().subList(1, 1).clear();
+            out.append(answer(() -> part.size())).append(';');
+        }
+        return out.toString();
+    }
+
+    public static String setSeenBySubList() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : List.of(abcd(), chain())) {
+            List<String> part = list.subList(0, 4);
+            part.forEach(e -> {
+                out.append(e);
+                list.reversed().set(0, "Z");
+            });
+            var walk = part.listIterator();
+            walk.next();
+            list.reversed().set(2, "Y");
+            out.append(walk.next()).append(part).append(list).append(';');
+        }
+        return out.toString();
+    }
+
+    public static String viewClasses() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : List.of(
+                abcd(), chain(), Collections.synchronizedList(abcd()),
+                Collections.synchronizedList(chain()), new java.util.Vector<>(abcd()).subList(0, 3))) {
+            Object whole = list.reversed();
+            Object part = list.subList(0, 2).reversed();
+            Object inner = list.reversed().subList(0, 2);
+            for (Object each : new Object[] {whole, part, inner}) {
+                out.append(each.getClass().getName())
+                        .append(each instanceof java.util.RandomAccess)
+                        .append(' ');
+            }
+        }
+        out.append((Object) chain().reversed() instanceof java.io.Externalizable);
+        return out.toString();
+    }
+
+    public static String nullCallbacks() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : List.of(
+                abcd(), chain(), new ArrayList<String>(), abcd().subList(1, 3),
+                List.of("a"), Collections.singletonList("a"), List.<String>of())) {
+            out.append(answer(() -> { list.reversed().forEach(null); return ""; })).append(';');
+        }
+        out.append(answer(() -> { abcd().forEach(null); return ""; }));
+        out.append(answer(() -> { chain().forEach(null); return ""; }));
+        return out.toString();
+    }
+
+    public static String singletonSubList() {
+        List<String> part = Collections.singletonList("a").subList(0, 1);
+        return answer(() -> part.removeIf(null))
+                + answer(() -> { part.replaceAll(null); return ""; })
+                + answer(() -> part.remove(1))
+                + answer(() -> part.set(-1, "z"))
+                + answer(() -> { part.add(2, "z"); return ""; })
+                + answer(() -> part.remove(0));
+    }
+
+    public static String linkedEnds() {
+        StringBuilder out = new StringBuilder();
+        for (List<String> list : List.of(chain(), new LinkedList<String>())) {
+            LinkedList<String> view = (LinkedList<String>) list.reversed();
+            out.append(view.peek()).append(view.peekFirst()).append(view.peekLast())
+                    .append(answer(view::element)).append(list).append(view.size()).append(';');
+        }
+        return out.toString();
+    }
+
+    record Key(String text, int tag, StringBuilder log) implements Comparable<Key> {
+        public int compareTo(Key other) {
+            log.append(text).append(other.text).append(tag).append(other.tag).append(' ');
+            return text.compareTo(other.text);
+        }
+
+        @Override
+        public String toString() {
+            return text + tag;
+        }
+    }
+
+    public static String sortByNaturalOrder() {
+        StringBuilder out = new StringBuilder();
+        for (int kind = 0; kind < 2; kind++) {
+            StringBuilder log = new StringBuilder();
+            List<Key> keys = List.of(
+                    new Key("b", 1, log), new Key("a", 2, log), new Key("b", 3, log), new Key("a", 4, log));
+            List<Key> list = kind == 0 ? new ArrayList<>(keys) : new LinkedList<>(keys);
+            Collections.sort(list.reversed());
+            out.append(list).append(log).append(';');
+        }
+        return out.toString();
+    }
+
+    /** A view's hash loop has no check after its last element. */
+    public static String hashWhileGrowing() {
+        StringBuilder out = new StringBuilder();
+        for (List<Object> list : List.of(new ArrayList<Object>(), new LinkedList<Object>())) {
+            list.add(new Object() {
+                @Override
+                public int hashCode() {
+                    list.add("late");
+                    return 1;
+                }
+            });
+            list.add("x");
+            out.append(answer(() -> list.reversed().hashCode())).append(list.size()).append(';');
+        }
+        return out.toString();
+    }
+
+    private static String removing(List<String> list, Runnable change) {
+        StringBuilder seen = new StringBuilder();
+        int[] calls = {0};
+        String result = answer(() -> list.removeIf(e -> {
+            seen.append(e);
+            if (calls[0]++ == 0) {
+                change.run();
+            }
+            return false;
+        }));
+        return result + seen + list;
+    }
+
+    /** The list only shrank, so it is still in its array. */
+    public static String removeIfRemovalsOnly() {
+        List<String> list = abcd();
+        List<String> other = new ArrayList<>(List.of("a", "b", "c", "d"));
+        return removing(list, () -> list.remove(1))
+                + removing(other, () -> {
+                    other.remove(0);
+                    other.add("e");
+                });
+    }
+
+    /** Counted: the predicate may have moved the list to another array. */
+    public static String removeIfSetThenGrow() {
+        List<String> list = abcd();
+        return removing(list, () -> {
+            list.set(1, "Z");
+            list.add("x");
+        });
+    }
+
+    public static String removeIfGrowThenRemove() {
+        List<String> list = new ArrayList<>();
+        list.addAll(List.of("a", "b", "c"));
+        return removing(list, () -> {
+            list.add("x");
+            list.remove(0);
+        });
+    }
+
+    public static String removeIfTrim() {
+        ArrayList<String> list = abcd();
+        return removing(list, () -> {
+            list.remove(0);
+            list.trimToSize();
+        });
+    }
+
+    /** A switch asks a synchronized list, and its view, what it is. */
+    public static String synchronizedSwitch() {
+        StringBuilder out = new StringBuilder();
+        for (Object o : new Object[] {
+            Collections.synchronizedList(linked()),
+            Collections.synchronizedList(linked()).reversed(),
+            Collections.synchronizedList(letters()),
+        }) {
+            out.append(switch (o) {
+                case java.util.Deque<?> d -> "deque;";
+                case List<?> l -> "list;";
+                default -> "other;";
+            });
+            out.append(switch (o) {
+                case LinkedList<?> l -> "linked;";
+                case Iterable<?> i -> "iterable;";
+                default -> "other;";
+            });
+        }
+        return out.toString();
+    }
+
+    /** Nothing to take from an empty view. */
+    public static String emptyViewTakes() {
+        var view = new LinkedList<String>().reversed();
+        String out = "" + view.poll() + view.pollFirst() + view.pollLast();
+        try {
+            view.pop();
+        } catch (java.util.NoSuchElementException e) {
+            out += e.getMessage();
+        }
+        return out + view;
+    }
+
+    /** Nothing to look for, so a stale view is not asked. */
+    public static String staleViewContainsNothing() {
+        List<String> list = abcd();
+        List<String> view = list.subList(0, 3).reversed();
+        list.add("e");
+        return "" + view.containsAll(List.of());
+    }
+
     public static void main(String[] args) throws Exception {
         for (var m : Probe.class.getDeclaredMethods()) {
             if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && m.getParameterCount() == 0) {

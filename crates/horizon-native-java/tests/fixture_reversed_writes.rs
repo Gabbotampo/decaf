@@ -35,7 +35,6 @@ const ROWS: &[&str] = &[
     "linkedEquals",
     "linkedRecords",
     "removeIf",
-    "removeIfGrowsThenShrinks",
     "removeIfNested",
     "removeIfNone",
     "removeIfOrder",
@@ -54,6 +53,28 @@ const ROWS: &[&str] = &[
     "subSet",
     "subSub",
     "viewIndexFailures",
+    "staleViewSubList",
+    "clearOfEmpty",
+    "setSeenBySubList",
+    "viewClasses",
+    "nullCallbacks",
+    "singletonSubList",
+    "linkedEnds",
+    "sortByNaturalOrder",
+    "hashWhileGrowing",
+    "removeIfRemovalsOnly",
+    "synchronizedSwitch",
+    "emptyViewTakes",
+    "staleViewContainsNothing",
+];
+
+/// Rows whose `removeIf` predicate may move the list to another array: the
+/// elements it gets after that are not known, so the row is counted.
+const COUNTED: &[&str] = &[
+    "removeIfSetThenGrow",
+    "removeIfGrowThenRemove",
+    "removeIfTrim",
+    "removeIfGrowsThenShrinks",
 ];
 
 #[test]
@@ -66,7 +87,7 @@ fn writes_through_a_reversed_view_answer_as_java() {
         )],
     );
     let mut failures = Vec::new();
-    for row in ROWS {
+    for row in ROWS.iter().chain(COUNTED) {
         let expected = ORACLE
             .lines()
             .find_map(|line| line.strip_prefix(row)?.strip_prefix('='))
@@ -82,7 +103,9 @@ fn writes_through_a_reversed_view_answer_as_java() {
         );
         let unknown = host.unknown_host_calls();
         match answer {
-            Ok(Value::Ref(Some(text))) if text == expected && unknown.is_empty() => {}
+            _ if COUNTED.contains(row) && !unknown.is_empty() => {}
+            Ok(Value::Ref(Some(text)))
+                if !COUNTED.contains(row) && text == expected && unknown.is_empty() => {}
             other => failures.push(format!("{row}: {other:?} {unknown:?}\n  java: {expected}")),
         }
     }

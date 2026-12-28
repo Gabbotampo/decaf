@@ -1381,6 +1381,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.note_identity_token_table_len(len)
     }
 
+    fn reversed_view_modifiable(&self, marker: &str) -> bool {
+        self.inner.reversed_view_modifiable(marker)
+    }
+
     fn reversed_view_source(&self, marker: &str) -> Option<String> {
         self.inner.reversed_view_source(marker)
     }
@@ -1491,6 +1495,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn peak_size(&self, marker: &str) -> usize {
         self.inner.peak_size(marker)
+    }
+
+    fn replace_peak_size(&mut self, marker: &str, size: usize) -> usize {
+        self.inner.replace_peak_size(marker, size)
     }
 
     fn has_uncertain_collections(&self) -> bool {

@@ -16,22 +16,26 @@
 //!   `UnsupportedOperationException`;
 //! - `addFirst`/`addLast` are `add(0, e)`/`add(e)`, so unmodifiable lists
 //!   throw `UnsupportedOperationException`;
-//! - `reversed()` is a live view (`ReverseOrderListView$Rand`, or
-//!   `LinkedList$ReverseOrderLinkedListView` for a `LinkedList`). It reads its
-//!   list backwards, writes through to it when the list is modifiable
-//!   (`view.add(e)` is `list.addFirst(e)`), throws
+//! - `reversed()` is a live view (`ReverseOrderListView$Rand`, without
+//!   `$Rand` over a list that is no `RandomAccess` `subList`, or
+//!   `LinkedList$ReverseOrderLinkedListView` for a `LinkedList`; JDK 25 makes
+//!   that of a synchronized list another synchronized list). It reads its list
+//!   backwards, writes through to it at the mirrored position when the list is
+//!   modifiable (`view.add(e)` is `list.addFirst(e)`), throws
 //!   `UnsupportedOperationException` for every mutator when it is not, and
-//!   `view.reversed()` is the list itself.
+//!   `view.reversed()` is the list itself. `removeIf`, `replaceAll` and `sort`
+//!   are the list's own.
 //!
-//! A view mutator this module does not map (`add(int, e)`, `set`, `sort`,
-//! `removeIf`, ...) is counted, not guessed. So is `reversed()` of a list kind
-//! whose view class is not listed above (`CopyOnWriteArrayList`'s own view, a
-//! fastutil list).
+//! A view write this module does not map is counted, not guessed. So is
+//! `reversed()` of a list kind whose view class is not listed above
+//! (`CopyOnWriteArrayList`'s own view, a fastutil list).
 
 use super::*;
 
 const LINKED_VIEW: &str = "java/util/LinkedList$ReverseOrderLinkedListView";
 const RANDOM_ACCESS_VIEW: &str = "java/util/ReverseOrderListView$Rand";
+/// A reversed view's `subList`, which JDK 25 does not make `RandomAccess`.
+const SUB_VIEW: &str = "java/util/ReverseOrderListView";
 
 fn no_such_element() -> NativeError {
     NativeError::UncaughtException {
@@ -59,7 +63,7 @@ pub(crate) fn supertypes(class: &str) -> &'static [&'static str] {
             "java/lang/Iterable",
             "java/util/RandomAccess",
         ],
-        VIEW_SUB_LIST => &[
+        SUB_VIEW => &[
             "java/util/List",
             "java/util/SequencedCollection",
             "java/util/Collection",
@@ -78,18 +82,15 @@ pub(crate) fn supertypes(class: &str) -> &'static [&'static str] {
             "java/lang/Iterable",
             "java/lang/Cloneable",
             "java/io/Serializable",
+            "java/io/Externalizable",
         ],
         _ => &[],
     }
 }
 
-/// The class Java makes a `subList` of a reversed view: a view, without
-/// `RandomAccess`, of the list's own `subList`.
-pub(crate) const VIEW_SUB_LIST: &str = "java/util/ReverseOrderListView";
-
 /// Whether `class` is one of the reversed view classes.
 pub(crate) fn is_view_class(class: &str) -> bool {
-    matches!(class, LINKED_VIEW | RANDOM_ACCESS_VIEW | VIEW_SUB_LIST)
+    matches!(class, LINKED_VIEW | RANDOM_ACCESS_VIEW | SUB_VIEW)
 }
 
 impl<H: Host> Runtime<'_, H> {
@@ -103,7 +104,7 @@ impl<H: Host> Runtime<'_, H> {
         &mut self,
         r: &MethodRef,
         receiver: &mut Option<Value>,
-        args: &mut [Value],
+        args: &mut Vec<Value>,
     ) -> Result<(), NativeError> {
         let list_sort = r.name == "sort" && r.descriptor == "(Ljava/util/Comparator;)V";
         let static_call = receiver.is_none() && r.owner == "java/util/Collections";
@@ -189,12 +190,9 @@ impl<H: Host> Runtime<'_, H> {
             })
         {
             let reversed = jdk_stream::reverse_of(&given);
-            if let Some(slot) = args.get_mut(comparator) {
-                *slot = reversed;
-            } else {
-                // No comparator slot to rewrite: the view is sorted as it
-                // reads, which orders the list the same way.
-                return Ok(());
+            match args.get_mut(comparator) {
+                Some(slot) => *slot = reversed,
+                None => args.push(reversed),
             }
         }
         match receiver {
@@ -318,6 +316,54 @@ impl StdHost {
         Some(values)
     }
 
+    /// `reversed.subList(from, to)`: Java's is the reversed view of the
+    /// list's own `subList`, so it searches, refuses writes and rejects
+    /// `null` as that sub-list does.
+    pub(crate) fn reversed_sub_list(
+        &mut self,
+        r: &MethodRef,
+        view: &str,
+        base: &str,
+        from: i32,
+        to: i32,
+    ) -> Result<Value, NativeError> {
+        let size = self.reversed_view_values(view).map_or(0, |v| v.len()) as i32;
+        if from < 0 || to > size || from > to {
+            return Err(NativeError::UncaughtException {
+                class: "java/lang/IndexOutOfBoundsException".into(),
+                message: Some(format!(
+                    "Range [{from}, {to}) out of bounds for length {size}"
+                )),
+                frame: None,
+            });
+        }
+        let base = crate::jar_object::stored_value(base);
+        let Some(marker) = expect_ref(&base).cloned() else {
+            return self.unknown_host_call(r);
+        };
+        let range = [Value::Int(size - to), Value::Int(size - from)];
+        let made = self.sub_list(r, &marker, &range)?;
+        let Some(made) = expect_ref(&made).cloned() else {
+            return self.unknown_host_call(r);
+        };
+        let modifiable = !self.unmodifiable_collections.contains_key(&made);
+        if modifiable {
+            // The sub-list is its list's own, linked as `list.subList` links
+            // one (`mod_count.rs`): a `set` shows through, and a structural
+            // change is seen.
+            let link = crate::mod_count::SubListLink::new(
+                &marker,
+                (size - to) as usize,
+                (to - from) as usize,
+                Host::mod_stamp(self, &marker),
+            );
+            Host::store_sub_list_link(self, &made, Some(link));
+        }
+        let made = self.reversed_view_of(SUB_VIEW, &made, modifiable);
+        self.keep_synchronized_class(view, &made);
+        Ok(made)
+    }
+
     /// A sequenced member on a list, or `None` for anything else.
     pub(crate) fn sequenced_member(
         &mut self,
@@ -436,6 +482,8 @@ impl StdHost {
     /// view class this module does not model.
     fn reversed(&mut self, marker: &str) -> Option<Value> {
         let class = marker.split_once('#').map_or(marker, |(class, _)| class);
+        // A `subList` is stored as an `ArrayList` whatever it is in Java.
+        let reported = self.sub_list_class_names.get(marker).map(String::as_str);
         let view = match class {
             "java/util/LinkedList" => LINKED_VIEW,
             // Every unmodifiable list the host makes (`java_immutable.rs`),
@@ -443,18 +491,44 @@ impl StdHost {
             "java/util/ArrayList"
             | "java/util/ImmutableCollections$ListN"
             | "java/util/ImmutableCollections$List12"
+            | "java/util/ImmutableCollections$SubList"
             | "java/util/Collections$EmptyList"
             | "java/util/Collections$SingletonList"
             | "com/google/common/collect/RegularImmutableList"
             | "com/google/common/collect/SingletonImmutableList" => RANDOM_ACCESS_VIEW,
             _ => return None,
         };
-        Some(self.new_reversed_view(marker, view))
+        let view = match reported {
+            // A `LinkedList`'s is no `RandomAccess`, so nor is its view.
+            Some("java/util/AbstractList$SubList") => SUB_VIEW,
+            // `CopyOnWriteArrayList`'s own view, not modelled.
+            Some(class) if class.starts_with("java/util/concurrent/") => return None,
+            _ => view,
+        };
+        let made = self.new_reversed_view(marker, view);
+        self.keep_synchronized_class(marker, &made);
+        Some(made)
+    }
+
+    /// A view or a `subList` of a `Collections.synchronized*` list is another
+    /// of the same class (`Vector.subList` answers one too).
+    fn keep_synchronized_class(&mut self, of: &str, made: &Value) {
+        if let Some(class) = self.sub_list_class_names.get(of)
+            && class.starts_with("java/util/Collections$Synchronized")
+            && let Some(key) = crate::jar_object::object_key(made)
+        {
+            self.sub_list_class_names
+                .insert(key.to_owned(), class.clone());
+        }
     }
 
     /// A new view, of class `view`, reading `marker` backwards.
     pub(crate) fn new_reversed_view(&mut self, marker: &str, view: &str) -> Value {
         let modifiable = !self.unmodifiable_collections.contains_key(marker);
+        self.reversed_view_of(view, marker, modifiable)
+    }
+
+    fn reversed_view_of(&mut self, view: &str, marker: &str, modifiable: bool) -> Value {
         let view_marker = crate::jar_object::collection_key_for(
             view,
             crate::jar_object::CollectionFamily::Reversed,
@@ -567,6 +641,43 @@ impl StdHost {
         let name = r.name.as_str();
         if name == "reversed" && r.descriptor.starts_with("()L") {
             return Some(Ok(crate::jar_object::stored_value(base)));
+        }
+        // The view of a `LinkedList` is a `Deque`: its reads of an end are
+        // reads of the list's other end.
+        if matches!(name, "peek" | "peekFirst" | "peekLast" | "element")
+            && r.descriptor == "()Ljava/lang/Object;"
+        {
+            let list = crate::jar_object::stored_value(base);
+            return Some(host_collection_values(self, &list).and_then(|values| {
+                let end = if name == "peekLast" {
+                    values.first()
+                } else {
+                    values.last()
+                };
+                match end {
+                    Some(end) => Ok(end.clone()),
+                    None if name == "element" => Err(no_such_element()),
+                    None => Ok(Value::Ref(None)),
+                }
+            }));
+        }
+        // Taking from an empty one changes nothing.
+        if modifiable
+            && matches!(name, "poll" | "pollFirst" | "pollLast" | "pop")
+            && r.descriptor == "()Ljava/lang/Object;"
+        {
+            let list = crate::jar_object::stored_value(base);
+            match host_collection_values(self, &list) {
+                Ok(values) if values.is_empty() => {
+                    return Some(if name == "pop" {
+                        Err(no_such_element())
+                    } else {
+                        Ok(Value::Ref(None))
+                    });
+                }
+                Ok(_) => {}
+                Err(error) => return Some(Err(error)),
+            }
         }
         if !java_immutable::is_mutator(name) && !mod_count::may_modify(name) {
             return None;

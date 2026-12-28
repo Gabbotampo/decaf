@@ -726,37 +726,6 @@ impl crate::StdHost {
         })
     }
 
-    /// `subList` of a reversed view is what Java makes it: a reversed view of
-    /// the mirrored range of the list itself (JDK 25, seen by its `reversed()`
-    /// being that list's own `SubList`).
-    fn reversed_sub_list(
-        &mut self,
-        r: &MethodRef,
-        base: &str,
-        mirrored: &[Value],
-    ) -> Result<Value, NativeError> {
-        use crate::Host as _;
-        let inner = self.sub_list(r, base, mirrored)?;
-        let key = match &inner {
-            Value::Host(handle) => handle.key().to_owned(),
-            Value::Ref(Some(key)) => key.clone(),
-            _ => return self.unknown_host_call(r),
-        };
-        if let [Value::Int(from), Value::Int(to)] = mirrored
-            && crate::mod_count::tracked(crate::jar_object::collection_class(base))
-            && self.holds_collection(&inner)
-        {
-            let link = crate::mod_count::SubListLink::new(
-                base,
-                *from as usize,
-                (*to - *from) as usize,
-                self.mod_stamp(base),
-            );
-            self.store_sub_list_link(&key, Some(link));
-        }
-        Ok(self.new_reversed_view(&key, crate::sequenced::VIEW_SUB_LIST))
-    }
-
     /// `List.subList(from, to)` on a list the host holds.
     ///
     /// The host allocates a range copy and records its concrete JDK 25 view
@@ -782,14 +751,8 @@ impl crate::StdHost {
         let from = super::expect_int(r, Self::argument(r, args, 0)?)?;
         let to = super::expect_int(r, Self::argument(r, args, 1)?)?;
         let target_marker = self.synchronized_target(marker).to_owned();
-        // A valid range of a reversed view; an invalid one fails below.
         if let Some((base, _)) = self.reversed_views.get(&target_marker).cloned() {
-            let list = crate::jar_object::stored_value(&base);
-            let size = super::host_collection_values(self, &list)?.len();
-            if 0 <= from && from <= to && to as usize <= size {
-                let mirrored = [Value::Int(size as i32 - to), Value::Int(size as i32 - from)];
-                return self.reversed_sub_list(r, &base, &mirrored);
-            }
+            return self.reversed_sub_list(r, &target_marker, &base, from, to);
         }
         let repeated = self.repeated_collections.get(&target_marker).cloned();
         let values = self
@@ -868,7 +831,9 @@ impl crate::StdHost {
         let immutable_jdk = self.jdk_list_of.contains(&target_marker);
         let immutable_owned = matches!(
             storage_parent_class.as_str(),
-            "java/util/Collections$EmptyList"
+            "java/util/ImmutableCollections$ListN"
+                | "java/util/ImmutableCollections$SubList"
+                | "java/util/Collections$EmptyList"
                 | "java/util/Collections$SingletonList"
                 | "java/util/Collections$CopiesList"
                 | "java/util/AbstractList$RandomAccessSubList"
@@ -900,7 +865,12 @@ impl crate::StdHost {
             } else {
                 "java/util/Collections$SynchronizedList"
             }
-        } else if immutable_jdk {
+        } else if immutable_jdk
+            || matches!(
+                parent_class.as_str(),
+                "java/util/ImmutableCollections$ListN" | "java/util/ImmutableCollections$SubList"
+            )
+        {
             "java/util/ImmutableCollections$SubList"
         } else if parent_class == "java/util/Collections$CopiesList" {
             // CopiesList overrides subList and returns another CopiesList,

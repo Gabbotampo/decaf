@@ -8,7 +8,9 @@ javac -d out demo/Probe.java
 java -cp out demo.Probe | LC_ALL=C sort > java25.txt
 ```
 
-Every row must answer as Java does with nothing counted. Most rows run their
+Every row must answer as Java does with nothing counted, except those the test
+lists in `COUNTED`: their `removeIf` predicate may move the list to another
+array, and the elements it gets after that are not known. Most rows run their
 body over an `ArrayList`, a `LinkedList`, a `subList` of each and a
 `synchronizedList`, and print the answer, the list and the view.
 
@@ -32,3 +34,9 @@ body over an `ArrayList`, a `LinkedList`, a `subList` of each and a
 - A `removeIf` predicate that makes an `ArrayList` outgrow its array, and one
   that writes to its own `subList` of a `subList`.
 - `controls`: the list's own writes seen through the view.
+- A stale `subList` of a view, `clear` of an empty list, and a `set` through the
+  view seen by the list's own `subList`.
+- The classes of views and their `subList`s, a `null` callback, the bad indices
+  of `singletonList(..).subList`, the end reads of a reversed `LinkedList`, the
+  comparisons of `Collections.sort` of a view, and `hashCode` of a view whose
+  list grows under it.
