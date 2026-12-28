@@ -2734,8 +2734,7 @@ mod tests {
     #[test]
     fn a_node_is_plain_until_its_subtree_holds_something_of_the_jar() {
         let mut state = BrigadierState::default();
-        let mut push =
-            |state: &mut BrigadierState, kind| state.push_node(TreeNode::new(kind)).unwrap();
+        let push = |state: &mut BrigadierState, kind| state.push_node(TreeNode::new(kind)).unwrap();
         let leaf = push(&mut state, NodeKind::Literal("leaf".into()));
         let parent = push(&mut state, NodeKind::Literal("parent".into()));
         let foreign = push(
