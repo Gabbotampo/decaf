@@ -94,6 +94,18 @@ pub(crate) fn is_view_class(class: &str) -> bool {
 }
 
 impl<H: Host> Runtime<'_, H> {
+    /// What the synchronized wrapper `list` holds, with every such wrapper peeled off.
+    fn synchronized_base(&self, list: &Value) -> Option<Value> {
+        let mut base = self.host.synchronized_wrapped(list)?;
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            match self.host.synchronized_wrapped(&base) {
+                Some(inner) => base = inner,
+                None => break,
+            }
+        }
+        Some(base)
+    }
+
     /// `removeIf`, `replaceAll` and `sort` of a reversed view are its list's
     /// own (JDK 25: the callback sees the list's order, `removeIf` and
     /// `modCount` behave as the list's, and `sort` takes the reverse
@@ -117,6 +129,19 @@ impl<H: Host> Runtime<'_, H> {
             static_call && matches!(r.name.as_str(), "reverse" | "swap" | "fill" | "shuffle");
         if !by_callback && !static_write {
             return Ok(());
+        }
+        // A synchronized wrapper makes the same call to the list it wraps. For a `subList`
+        // that call is counted; the wrapper's own `reverse` and natural `sort` are exact.
+        let in_natural_order = args.get(1).is_none_or(|order| *order == Value::Ref(None));
+        if static_call
+            && let Some(wrapped) = args.first().and_then(|list| self.synchronized_base(list))
+            && expect_ref(&wrapped).is_some_and(|marker| {
+                self.host.sub_list_link(marker).is_none()
+                    || !(r.name == "reverse" || collections_sort && in_natural_order)
+            })
+            && let Some(list) = args.first_mut()
+        {
+            *list = wrapped;
         }
         let Some(marker) = receiver
             .as_ref()

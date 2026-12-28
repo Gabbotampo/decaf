@@ -791,6 +791,802 @@ public final class Probe {
         return "" + view.containsAll(List.of());
     }
 
+    static List<String> mixed() {
+        return new ArrayList<>(List.of("c", "a", "b", "d"));
+    }
+
+    public static String syncRevReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSwap() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            Collections.swap(l, 0, 1);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevFill() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            Collections.fill(l, "z");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevListSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            l.sort(null);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevReplaceAll() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            l.replaceAll(x -> x + "1");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRemoveIf() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed());
+        try {
+            l.removeIf(x -> x.equals("b"));
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubSwap() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            Collections.swap(l, 0, 1);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubFill() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            Collections.fill(l, "z");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubListSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            l.sort(null);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubReplaceAll() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            l.replaceAll(x -> x + "1");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevSubRemoveIf() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().subList(0, 3));
+        try {
+            l.removeIf(x -> x.equals("b"));
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevSwap() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            Collections.swap(l, 0, 1);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevFill() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            Collections.fill(l, "z");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevListSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            l.sort(null);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevReplaceAll() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            l.replaceAll(x -> x + "1");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubRevRemoveIf() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(0, 3).reversed());
+        try {
+            l.removeIf(x -> x.equals("b"));
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceSwap() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            Collections.swap(l, 0, 1);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceFill() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            Collections.fill(l, "z");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceListSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            l.sort(null);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceReplaceAll() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            l.replaceAll(x -> x + "1");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncTwiceRemoveIf() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.synchronizedList(al.reversed()));
+        try {
+            l.removeIf(x -> x.equals("b"));
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevSwap() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            Collections.swap(l, 0, 1);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevFill() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            Collections.fill(l, "z");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevListSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            l.sort(null);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevReplaceAll() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            l.replaceAll(x -> x + "1");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncRevRevRemoveIf() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.reversed().reversed());
+        try {
+            l.removeIf(x -> x.equals("b"));
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodSwap() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            Collections.swap(l, 0, 1);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodFill() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            Collections.fill(l, "z");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodListSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            l.sort(null);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodReplaceAll() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            l.replaceAll(x -> x + "1");
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodRemoveIf() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al.reversed()));
+        try {
+            l.removeIf(x -> x.equals("b"));
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncPlainReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al);
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncPlainSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al);
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncPlainSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al);
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncOfReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(List.of("c", "a", "b"));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncOfSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(List.of("c", "a", "b"));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncOfSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(List.of("c", "a", "b"));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodPlainReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodPlainSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncUnmodPlainSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.unmodifiableList(al));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(1, 3));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(1, 3));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncSubSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(al.subList(1, 3));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncLinkedReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(new LinkedList<>(al));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncLinkedSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(new LinkedList<>(al));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncLinkedSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(new LinkedList<>(al));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncArraysAsReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(java.util.Arrays.asList("c", "a", "b"));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncArraysAsSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(java.util.Arrays.asList("c", "a", "b"));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncArraysAsSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(java.util.Arrays.asList("c", "a", "b"));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncOneReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.singletonList("a"));
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncOneSort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.singletonList("a"));
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncOneSortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.singletonList("a"));
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncEmptyReverse() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.emptyList());
+        try {
+            Collections.reverse(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncEmptySort() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.emptyList());
+        try {
+            Collections.sort(l);
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
+    public static String syncEmptySortBy() {
+        List<String> al = mixed();
+        List<String> l = Collections.synchronizedList(Collections.emptyList());
+        try {
+            Collections.sort(l, java.util.Comparator.reverseOrder());
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + al;
+        }
+        return "" + al + l;
+    }
+
     public static void main(String[] args) throws Exception {
         for (var m : Probe.class.getDeclaredMethods()) {
             if (java.lang.reflect.Modifier.isPublic(m.getModifiers()) && m.getParameterCount() == 0) {
