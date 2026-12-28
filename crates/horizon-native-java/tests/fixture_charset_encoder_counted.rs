@@ -884,7 +884,7 @@ fn a_super_call_is_guarded_like_the_jdk_method_it_runs() {
         ("super_constructor_of_a_wrapper", READER),
         (
             "super_read_of_a_taken_stream",
-            "java/io/InputStream#read()I",
+            "java/io/Reader#read()I",
         ),
         (
             "super_append_of_a_buffer",
