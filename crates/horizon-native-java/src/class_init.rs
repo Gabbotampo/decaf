@@ -71,9 +71,10 @@
 //! * No value is read back from an omitted class's static: which field of an omitted
 //!   hierarchy a write names, and what its code did since, cannot be known. The stored
 //!   value only stays reachable for later taint. Likewise a jar superclass's field that
-//!   the accessing class does not inherit (private, or package-private across packages),
-//!   behind an omitted superinterface: the name can then only mean that interface's
-//!   field. An inherited one is the field, since `javac` rejects the ambiguity.
+//!   the accessing class cannot reach (private, package-private across packages, or
+//!   protected outside its package and subclasses), behind an omitted superinterface:
+//!   the name can then only mean that interface's field. One it can reach is the field,
+//!   since `javac` rejects the ambiguity.
 //!
 //! The state lives in the runtime's initialized-class set, which the host
 //! persists between entrypoints and callbacks. An erroneous class is recorded
@@ -227,7 +228,7 @@ fn is_interface(file: &ClassFile) -> bool {
 
 /// Whether an interface declares a default method: one with a body that is
 /// neither static nor its initializer.
-fn declares_default_method(file: &ClassFile) -> bool {
+pub(super) fn declares_default_method(file: &ClassFile) -> bool {
     file.methods
         .iter()
         .any(|method| method.code.is_some() && !method.is_static() && method.name != "<clinit>")
@@ -249,9 +250,11 @@ impl<H: Host> Runtime<'_, H> {
     /// Taint what an omitted class's `<clinit>` can reach, on the first trigger only
     /// (module docs). `member` is the static field accessed (`name:descriptor`), or
     /// empty for `new` and a supertype, which have no access to count, so the
-    /// `<clinit>` is counted here. Answers the record this trigger added.
+    /// `<clinit>` is counted here. A `<name>` is counted here too: what else a class can
+    /// run without an access (`annotation_values.rs`). Answers the record this trigger
+    /// added.
     #[inline(never)]
-    fn trigger_omitted_initializer(
+    pub(super) fn trigger_omitted_initializer(
         &mut self,
         class: &str,
         member: &str,
@@ -267,6 +270,11 @@ impl<H: Host> Runtime<'_, H> {
         // A host may refuse the count: nothing is recorded as run then.
         if member.is_empty() {
             self.host.unknown_operand_call(&clinit)?;
+        } else if member.starts_with('<') {
+            self.host.unknown_operand_call(&MethodRef {
+                name: member.to_owned(),
+                ..clinit.clone()
+            })?;
         }
         std::sync::Arc::make_mut(&mut self.initialized_classes).insert(record.clone());
         self.post_dispatch_counted_taint(&clinit, false, true, None, &[], &Value::Void);
@@ -285,8 +293,13 @@ impl<H: Host> Runtime<'_, H> {
         merged: bool,
     ) -> Result<StaticTrigger, NativeError> {
         let mut trigger = StaticTrigger::default();
-        let declarers = if self.has_class(class) {
-            self.ensure_initialized(class)?;
+        let declarers = if let Some(file) = self.class(class) {
+            // Only the class that declares the field is initialized (JVMS §5.5): an
+            // inherited one leaves `class` alone.
+            let declared = declares_field(file, field);
+            if merged || declared {
+                self.ensure_initialized(class)?;
+            }
             if merged {
                 return Ok(trigger);
             }
@@ -322,14 +335,14 @@ impl<H: Host> Runtime<'_, H> {
         access
     }
 
-    /// The class a `getstatic` or `putstatic` of `symbolic` names. A jar superclass's
-    /// field the named class does not inherit, searched after an omitted superinterface,
-    /// stays the symbolic class's: the interface may declare the one Java finds (module
-    /// docs).
-    pub(super) fn static_field_owner(&self, symbolic: &MethodRef) -> String {
+    /// The class a `getstatic` or `putstatic` of `symbolic` in `caller` names. A jar
+    /// superclass's field `caller` cannot reach through the named class, searched after
+    /// an omitted superinterface, stays the symbolic class's: the interface may declare
+    /// the one Java finds (module docs).
+    pub(super) fn static_field_owner(&self, symbolic: &MethodRef, caller: &str) -> String {
         let owner = self.field_owner(symbolic);
         if owner != symbolic.owner
-            && !self.inherits_field(&symbolic.owner, &owner, symbolic)
+            && !self.reaches_field(&symbolic.owner, &owner, symbolic, caller)
             && self
                 .outside_field_supertypes(&symbolic.owner, symbolic)
                 .iter()
@@ -340,9 +353,12 @@ impl<H: Host> Runtime<'_, H> {
         owner
     }
 
-    /// Whether `class` inherits `field` of its ancestor `declarer`: public or protected,
-    /// or package-private with the whole chain in the declarer's package.
-    fn inherits_field(&self, class: &str, declarer: &str, field: &MethodRef) -> bool {
+    /// Whether code in `caller` can name `field` of `declarer` through its descendant
+    /// `class`. `javac` rejects such a name as ambiguous when a superinterface declares
+    /// the field too, so then none does. The field is public; protected, with `caller`
+    /// in the declarer's package or a subclass of it; or package-private, with `caller`
+    /// and the whole chain in that package.
+    fn reaches_field(&self, class: &str, declarer: &str, field: &MethodRef, caller: &str) -> bool {
         let Some(declared) = self.class(declarer).and_then(|file| {
             file.fields.iter().find(|declared| {
                 declared.name == field.name && declared.descriptor == field.descriptor
@@ -350,13 +366,20 @@ impl<H: Host> Runtime<'_, H> {
         }) else {
             return true;
         };
-        if declared.access & 0x0005 != 0 {
+        if declared.access & 0x0001 != 0 {
             return true;
         }
         if declared.access & 0x0002 != 0 {
             return false;
         }
         let package = |name: &str| name.rsplit_once('/').map(|(package, _)| package.to_owned());
+        let same_package = package(caller) == package(declarer);
+        if declared.access & 0x0004 != 0 {
+            return same_package || self.extends_class(caller, declarer);
+        }
+        if !same_package {
+            return false;
+        }
         let mut current = class.to_owned();
         for _ in 0..MAX_SUPERCLASS_WALK {
             if current == declarer {
@@ -371,6 +394,27 @@ impl<H: Host> Runtime<'_, H> {
             current = file.super_name.clone();
         }
         true
+    }
+
+    /// Whether jar class `class` is `ancestor` or a descendant of it.
+    fn extends_class(&self, class: &str, ancestor: &str) -> bool {
+        let mut current = class.to_owned();
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            if current == ancestor {
+                return true;
+            }
+            let Some(file) = self.class(&current) else {
+                break;
+            };
+            current = file.super_name.clone();
+        }
+        false
+    }
+
+    /// Whether the omitted class `class` was triggered for `member` already.
+    pub(super) fn omitted_ran(&self, class: &str, member: &str) -> bool {
+        self.initialized_classes
+            .contains(&format!("{OMITTED_PREFIX}{class}\u{0}{member}"))
     }
 
     /// The supertypes outside every jar that JVMS §5.4.3.2 searches for `field` from
@@ -588,7 +632,17 @@ impl<H: Host> Runtime<'_, H> {
         message: Option<String>,
         frame: Option<&str>,
     ) -> Result<NativeError, NativeError> {
-        let cause = self.caught_throwable(class, message.clone(), frame);
+        // A JDK error the runtime raised without a message may have one in Java. The
+        // wrapper of a failed initializer has none, and neither has what the jar threw
+        // without one.
+        let mut known = message.is_some() || class == "java/lang/ExceptionInInitializerError";
+        let cause = match self.caught_object(class, &message, frame) {
+            Some(thrown) => {
+                known = true;
+                thrown
+            }
+            None => self.caught_throwable(class, message.clone(), frame),
+        };
         let jar =
             crate::jar_object::object_class(&cause).is_some_and(|class| self.jar_throwable(class));
         let text = if jar {
@@ -606,7 +660,9 @@ impl<H: Host> Runtime<'_, H> {
         };
         let error = self.new_object("java/lang/InternalError");
         if let Some(marker) = expect_ref(&error) {
-            self.host.record_throwable(marker, text.clone());
+            if jar || known {
+                self.host.record_throwable(marker, text.clone());
+            }
             self.host.record_throwable_cause(marker, cause);
         }
         let origin = frame.map(|frame| jar_throwables::printed_frame(frame).to_owned());

@@ -919,6 +919,13 @@ impl<H: Host> Runtime<'_, H> {
         let Some(implementation) = self.handle_arg(args, 4)? else {
             return Ok(None);
         };
+        // The class made for the lambda is initialized, and so its interface.
+        if let Some(interface) = return_desc(&factory)
+            .strip_prefix('L')
+            .and_then(|name| name.strip_suffix(';'))
+        {
+            self.initialize_lambda_interfaces(interface)?;
+        }
         let target = Handle::LambdaFactory {
             descriptor: factory,
             implementation: Box::new(implementation),

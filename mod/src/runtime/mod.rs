@@ -30956,7 +30956,7 @@ impl<H: Host> Runtime<'_, H> {
                 // caller put into it.
                 let value = match value {
                     Some(value) => value,
-                    None if !self.has_class(&target.owner) => {
+                    None if trigger.omitted || !self.has_class(&target.owner) => {
                         let value = if !plan.static_target
                             && let Some(receiver) = receiver
                         {
@@ -30989,7 +30989,7 @@ impl<H: Host> Runtime<'_, H> {
                 }))
             }
             MixinAccessorKind::Setter => {
-                if !self.has_class(&target.owner) {
+                if trigger.omitted || !self.has_class(&target.owner) {
                     let counted = self.host.unknown_operand_call(&target);
                     self.settle_static_access(&trigger, counted)?;
                 }
@@ -31018,7 +31018,7 @@ impl<H: Host> Runtime<'_, H> {
                     // direct call does: the jar member around it must not hide that.
                     let before = self.host.counted_unknown_calls();
                     let result = self.host.invoke(&target, args);
-                    self.taint_thrown_call(&target, false, true, None, args, before);
+                    self.taint_invoker_call(&target, None, args, before, &result);
                     return result.map(Some);
                 }
                 let Some(receiver) = receiver else {
@@ -31038,7 +31038,7 @@ impl<H: Host> Runtime<'_, H> {
                 self.note_string_intern(&target, Some(receiver));
                 let before = self.host.counted_unknown_calls();
                 let result = self.invoke_host_instance(&target, receiver, args);
-                self.taint_thrown_call(&target, false, true, Some(receiver), args, before);
+                self.taint_invoker_call(&target, Some(receiver), args, before, &result);
                 result.map(Some)
             }
         }
@@ -31057,7 +31057,7 @@ impl<H: Host> Runtime<'_, H> {
         desc: &str,
         at: usize,
     ) -> Result<(Value, bool), NativeError> {
-        let resolved_owner = self.static_field_owner(symbolic);
+        let resolved_owner = self.static_field_owner(symbolic, class);
         let field: std::borrow::Cow<'_, MethodRef> = if resolved_owner == symbolic.owner {
             std::borrow::Cow::Borrowed(symbolic)
         } else {
@@ -31165,7 +31165,7 @@ impl<H: Host> Runtime<'_, H> {
         at: usize,
     ) -> Result<(), NativeError> {
         let field = MethodRef {
-            owner: self.static_field_owner(symbolic),
+            owner: self.static_field_owner(symbolic, class),
             ..symbolic.clone()
         };
         // `through_shadow`: the write names a target's own field (which a host-modelled
@@ -42530,6 +42530,28 @@ impl<H: Host> Runtime<'_, H> {
             stack.push(value);
         }
         Ok((InvokeFrameStep::Next, pc, frame_modified_identity))
+    }
+
+    /// The taint of a call a Mixin `@Invoker` makes outside every jar: what it answered
+    /// may hold what it was given, as after a direct call.
+    #[inline(never)]
+    fn taint_invoker_call(
+        &mut self,
+        target: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+        unknown_before: usize,
+        result: &Result<Value, NativeError>,
+    ) {
+        match result {
+            Ok(answer) => {
+                if self.host.counted_unknown_calls() > unknown_before {
+                    self.post_dispatch_counted_taint(target, false, true, receiver, args, answer);
+                }
+                self.invalidate_static_graph_after_known_call(unknown_before, args);
+            }
+            Err(_) => self.taint_thrown_call(target, false, true, receiver, args, unknown_before),
+        }
     }
 
     /// A dispatched call that threw after the host counted: the same taint an answer gets

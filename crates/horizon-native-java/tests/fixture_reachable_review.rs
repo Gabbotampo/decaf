@@ -579,29 +579,17 @@ const SUPERTYPE_ROWS: &[Row] = &[
     (
         "hiddenField",
         None,
-        &[
-            ("demo/Probe$Hiding#FLjava/lang/Object;", 1),
-            SIZE_CALL,
-            ("lib/Init$Hides#<clinit>()V", 1),
-        ],
+        &[("demo/Probe$Hiding#FLjava/lang/Object;", 1), SIZE_CALL],
     ),
     (
         "hiddenThroughSuper",
         None,
-        &[
-            ("demo/Probe$Leaf#FLjava/lang/Object;", 1),
-            SIZE_CALL,
-            ("lib/Init$Hides#<clinit>()V", 1),
-        ],
+        &[("demo/Probe$Leaf#FLjava/lang/Object;", 1), SIZE_CALL],
     ),
     (
         "hiddenThroughInterface",
         None,
-        &[
-            ("demo/Probe$Deep#FLjava/lang/Object;", 1),
-            SIZE_CALL,
-            ("lib/Init$Hides#<clinit>()V", 1),
-        ],
+        &[("demo/Probe$Deep#FLjava/lang/Object;", 1), SIZE_CALL],
     ),
     (
         "hiddenForeignPackage",
@@ -609,18 +597,13 @@ const SUPERTYPE_ROWS: &[Row] = &[
         &[
             ("demo/Probe$ForeignHiding#FLjava/lang/Object;", 1),
             SIZE_CALL,
-            ("lib/Init$Hides#<clinit>()V", 1),
         ],
     ),
     ("inheritedFields", None, &[]),
     (
         "putAlias",
         Some("0"),
-        &[
-            ("demo/Probe$AliasSub#XI", 1),
-            ("lib/Init$AliasBase#<clinit>()V", 1),
-            ("lib/Init$AliasBase#XI", 2),
-        ],
+        &[("demo/Probe$AliasSub#XI", 1), ("lib/Init$AliasBase#XI", 2)],
     ),
     (
         "putAliasOmitted",

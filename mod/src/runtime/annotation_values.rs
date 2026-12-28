@@ -25,6 +25,10 @@
 //! `-Xshare:off` it changes between runs). The runtime runs them in declaration
 //! order, and counts the read when two of them would initialize different enums
 //! whose initialization can be seen ([`Runtime::enum_initialization_is_observable`]).
+//!
+//! The defaults of an annotation interface nobody holds, and the annotations of a
+//! superclass nobody holds, may name enums too: the first read counts them, under the
+//! names `<defaults>` and `<annotations>`, and taints what they can reach.
 
 use super::*;
 
@@ -133,6 +137,72 @@ fn concatenates_only_values(descriptor: &str) -> bool {
         && return_desc(descriptor) == "Ljava/lang/String;"
 }
 
+/// What a member's code can put on the stack, for
+/// [`Runtime::builds_only_its_own`]: whether an access can throw depends on it.
+struct MemberShape {
+    /// It branches, so the instruction before another need not have run before it.
+    branches: bool,
+    /// It loads an object of the enum other than `this` and new ones: perhaps `null`.
+    held_objects: bool,
+    /// It loads an array other than the one an initializer just made.
+    held_arrays: bool,
+}
+
+/// The field or method the instruction at `pc` names.
+fn used_member(file: &ClassFile, code: &[u8], pc: usize) -> Option<MethodRef> {
+    let index = u16::from_be_bytes([*code.get(pc + 1)?, *code.get(pc + 2)?]);
+    file.field_ref(index)
+        .or_else(|_| file.method_ref(index))
+        .ok()
+}
+
+impl MemberShape {
+    fn of(
+        file: &ClassFile,
+        code: &[u8],
+        descriptor: &str,
+        own: &dyn Fn(&str) -> bool,
+    ) -> Option<Self> {
+        let is_own = |descriptor: &str| {
+            descriptor
+                .strip_prefix('L')
+                .and_then(|name| name.strip_suffix(';'))
+                .is_some_and(own)
+        };
+        let parameters = descriptor_arguments(descriptor);
+        let mut shape = Self {
+            branches: false,
+            held_objects: parameters.iter().any(|parameter| is_own(parameter)),
+            held_arrays: parameters
+                .iter()
+                .any(|parameter| parameter.starts_with('[')),
+        };
+        let mut pc = 0;
+        while pc < code.len() {
+            let next = pc + crate::runtime::reference_identity::instruction_length(code, pc)?;
+            match code[pc] {
+                0x99..=0xa8 | 0xaa | 0xab | 0xc6..=0xc9 => shape.branches = true,
+                // A local may hold anything (`wide` could store one too).
+                0x3a | 0x4b..=0x4e | 0xc4 => {
+                    shape.held_objects = true;
+                    shape.held_arrays = true;
+                }
+                0xb2 | 0xb4 | 0xb6..=0xb9 => {
+                    let used = used_member(file, code, pc)?;
+                    let pushed = result_descriptor(&used.descriptor);
+                    // `$VALUES = $values()` keeps what it got.
+                    let stored = code.get(next) == Some(&0xb3);
+                    shape.held_objects |= is_own(pushed) && !stored;
+                    shape.held_arrays |= pushed.starts_with('[') && !stored;
+                }
+                _ => {}
+            }
+            pc = next;
+        }
+        Some(shape)
+    }
+}
+
 impl<H: Host> Runtime<'_, H> {
     /// Initialize the enums Java's annotation parser initializes on a reflective
     /// read of `receiver` (module docs): its own annotations and, for a class,
@@ -152,6 +222,9 @@ impl<H: Host> Runtime<'_, H> {
                 crate::runtime::host_class::class_name(receiver).map(|name| name.replace('.', "/"));
             for _ in 0..MAX_SUPERCLASS_WALK {
                 let Some(file) = class.as_deref().and_then(|name| self.class(name)) else {
+                    if let Some(name) = class {
+                        self.trigger_omitted_initializer(&name, "<annotations>")?;
+                    }
                     break;
                 };
                 annotations.extend(
@@ -195,7 +268,10 @@ impl<H: Host> Runtime<'_, H> {
                     })
                     .collect::<BTreeMap<_, _>>(),
             ),
-            None => Default::default(),
+            None => {
+                self.trigger_omitted_initializer(interface, "<defaults>")?;
+                Default::default()
+            }
         };
         if self.default_order_is_observable(&defaults) {
             self.host.unknown_operand_call(&MethodRef {
@@ -283,6 +359,11 @@ impl<H: Host> Runtime<'_, H> {
             AnnotationValue::Annotation(nested) => {
                 let interface = annotation_interface(nested);
                 let Some(file) = self.class(interface) else {
+                    if self.is_omitted_class(interface)
+                        && !self.omitted_ran(interface, "<defaults>")
+                    {
+                        found.insert(interface.to_owned());
+                    }
                     return;
                 };
                 if nested_interfaces.insert(interface.to_owned()) {
@@ -312,12 +393,13 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// Whether initializing the jar enum `class` can be seen by anything but reading
-    /// its own constants: a mixin is applied to it, a superinterface has an
-    /// initializer, or its `<clinit>` does more than build those constants.
+    /// Whether initializing the enum `class` can be seen by anything but reading its
+    /// own constants: nobody holds it, a mixin is applied to it, a superinterface has an
+    /// initializer Java runs (or is not held), or its `<clinit>` does more than build
+    /// those constants.
     fn enum_initialization_is_observable(&self, class: &str) -> bool {
         let Some(file) = self.class(class) else {
-            return false;
+            return self.is_omitted_class(class) && !self.omitted_ran(class, "");
         };
         if !self.mixins_applied_to_jar_target(class).is_empty() {
             return true;
@@ -329,10 +411,14 @@ impl<H: Host> Runtime<'_, H> {
                 continue;
             }
             if let Some(file) = self.class(&interface) {
-                if file.method("<clinit>", "()V").is_some() {
+                if file.method("<clinit>", "()V").is_some()
+                    && class_init::declares_default_method(file)
+                {
                     return true;
                 }
                 pending.extend(file.interface_names());
+            } else if self.is_omitted_class(&interface) && !self.omitted_ran(&interface, "") {
+                return true;
             }
         }
         !self.builds_only_its_own(class, class, "<clinit>", "()V", &mut Default::default())
@@ -348,11 +434,27 @@ impl<H: Host> Runtime<'_, H> {
         class: &str,
         name: &str,
         descriptor: &str,
-        visited: &mut std::collections::BTreeSet<(String, String, String)>,
+        visited: &mut BTreeMap<(String, String, String), bool>,
     ) -> bool {
-        if !visited.insert((class.to_owned(), name.to_owned(), descriptor.to_owned())) {
-            return true;
+        let key = (class.to_owned(), name.to_owned(), descriptor.to_owned());
+        // A member still being read calls itself, and may never return.
+        if let Some(done) = visited.get(&key) {
+            return *done;
         }
+        visited.insert(key.clone(), false);
+        let answer = self.member_builds_only_its_own(enum_class, class, name, descriptor, visited);
+        visited.insert(key, answer);
+        answer
+    }
+
+    fn member_builds_only_its_own(
+        &self,
+        enum_class: &str,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        visited: &mut BTreeMap<(String, String, String), bool>,
+    ) -> bool {
         let Some(file) = self.class(class) else {
             return false;
         };
@@ -370,8 +472,23 @@ impl<H: Host> Runtime<'_, H> {
                     .class(owner)
                     .is_some_and(|file| file.super_name == enum_class)
         };
+        let instance = !method.is_static();
+        let Some(shape) = MemberShape::of(file, code, descriptor, &own) else {
+            return false;
+        };
+        // The instruction before, and the one before that.
+        let mut before = [None::<usize>; 2];
         let mut pc = 0;
         while pc < code.len() {
+            let called = |at: Option<usize>| {
+                used_member(
+                    file,
+                    code,
+                    at.filter(|at| matches!(code[*at], 0xb2 | 0xb6))?,
+                )
+            };
+            let on_this =
+                || instance && !shape.branches && before[0].is_some_and(|at| code[at] == 0x2a);
             let operand = |width: usize| -> Option<u16> {
                 code.get(pc + 1..pc + 1 + width)?
                     .iter()
@@ -380,17 +497,28 @@ impl<H: Host> Runtime<'_, H> {
                     })
             };
             let allowed = match code[pc] {
-                // Constants, locals, array stores, the stack, arithmetic that cannot
-                // throw, conversions, comparisons, branches, returns and new arrays.
+                // Constants, locals, the stack, arithmetic that cannot throw,
+                // conversions, comparisons, branches and returns.
                 0x00..=0x11
                 | 0x15..=0x2d
-                | 0x36..=0x6b
+                | 0x36..=0x4e
+                | 0x57..=0x6b
                 | 0x6e..=0x6f
                 | 0x74..=0x98
                 | 0x99..=0xa7
                 | 0xaa..=0xb1
-                | 0xbc..=0xbe
                 | 0xc4..=0xc8 => true,
+                // Storing the elements of an array initializer.
+                0x4f..=0x56 => !shape.branches && !shape.held_arrays,
+                // A new array of a constant length.
+                0xbc | 0xbd => {
+                    !shape.branches
+                        && before[0].is_some_and(|at| match code[at] {
+                            0x03..=0x08 => true,
+                            0x10 | 0x11 => code[at + 1] < 0x80,
+                            _ => false,
+                        })
+                }
                 // `ldc`, `ldc_w`, `ldc2_w` of a plain constant or a class literal.
                 opcode @ 0x12..=0x14 => operand(if opcode == 0x12 { 1 } else { 2 })
                     .and_then(|index| file.pool.get(usize::from(index)))
@@ -410,17 +538,34 @@ impl<H: Host> Runtime<'_, H> {
                 0xb2 => operand(2)
                     .and_then(|index| file.field_ref(index).ok())
                     .is_some_and(|field| own(&field.owner) || field.owner.starts_with("java/")),
-                // `putstatic`, `getfield`, `putfield`.
-                0xb3..=0xb5 => operand(2)
-                    .and_then(|index| file.field_ref(index).ok())
-                    .is_some_and(|field| own(&field.owner)),
-                // `name()`, `ordinal()` and the case changes of a `String`.
+                // `putstatic`, and `getfield` and `putfield` of the object being made.
+                opcode @ 0xb3..=0xb5 => {
+                    operand(2)
+                        .and_then(|index| file.field_ref(index).ok())
+                        .is_some_and(|field| own(&field.owner))
+                        && match opcode {
+                            0xb3 => true,
+                            0xb4 => on_this(),
+                            _ => instance && !shape.held_objects,
+                        }
+                }
+                // Its `name()` and `ordinal()`, and the case changes of its name or of a
+                // literal.
                 0xb6 => operand(2)
                     .and_then(|index| file.method_ref(index).ok())
                     .is_some_and(|call| {
-                        (own(&call.owner) && matches!(call.name.as_str(), "name" | "ordinal"))
-                            || (call.owner == "java/lang/String"
-                                && matches!(call.name.as_str(), "toLowerCase" | "toUpperCase"))
+                        if own(&call.owner) {
+                            return matches!(call.name.as_str(), "name" | "ordinal") && on_this();
+                        }
+                        let locale = called(before[0])
+                            .is_some_and(|field| field.owner == "java/util/Locale");
+                        let text = before[usize::from(locale)];
+                        call.owner == "java/lang/String"
+                            && matches!(call.name.as_str(), "toLowerCase" | "toUpperCase")
+                            && !shape.branches
+                            && (text.is_some_and(|at| matches!(code[at], 0x12 | 0x13))
+                                || called(text)
+                                    .is_some_and(|got| own(&got.owner) && got.name == "name"))
                     }),
                 // A constructor: `Enum`'s, or an own one that passes this test.
                 0xb7 => operand(2)
@@ -470,8 +615,18 @@ impl<H: Host> Runtime<'_, H> {
                     }),
                 // String concatenation of primitives and strings.
                 0xba => operand(2)
-                    .and_then(|index| file.invoke_dynamic_descriptor(index).ok())
-                    .is_some_and(|descriptor| concatenates_only_values(&descriptor)),
+                    .and_then(|index| {
+                        let descriptor = file.invoke_dynamic_descriptor(index).ok()?;
+                        Some((descriptor, file.string_concat_recipe(index)?))
+                    })
+                    .is_some_and(|(descriptor, (recipe, constants))| {
+                        let marks = |mark| recipe.chars().filter(|c| *c == mark).count();
+                        // `makeConcat` has no recipe.
+                        concatenates_only_values(&descriptor)
+                            && (recipe.is_empty()
+                                || marks('\u{1}') == descriptor_arguments(&descriptor).len()
+                                    && marks('\u{2}') == constants.len())
+                    }),
                 // `new` of an own class, whose initializer passes this test.
                 0xbb => operand(2)
                     .and_then(|index| class_name(&file.pool, index).ok())
@@ -490,6 +645,7 @@ impl<H: Host> Runtime<'_, H> {
             if !allowed {
                 return false;
             }
+            before = [Some(pc), before[0]];
             pc += length;
         }
         true
