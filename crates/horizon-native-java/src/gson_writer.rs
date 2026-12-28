@@ -38,6 +38,9 @@ pub(crate) struct State {
     strictness_value: Value,
     html_safe: bool,
     serialize_nulls: bool,
+    /// `close` closed `out` and then threw on the unfinished document: what the writer still
+    /// does without writing is as before, and what writing would do is not known.
+    pub(crate) out_closed: bool,
 }
 impl State {
     pub(crate) fn new(target: String) -> Self {
@@ -56,6 +59,7 @@ impl State {
             strictness_value: strictness_value("LEGACY_STRICT"),
             html_safe: false,
             serialize_nulls: true,
+            out_closed: false,
         }
     }
     pub(crate) fn tree_style(&self) -> TreeStyle {
@@ -338,8 +342,12 @@ impl State {
     pub(crate) fn bool_value(&mut self, b: bool) -> Result<String, NativeError> {
         self.raw(if b { "true" } else { "false" })
     }
+    /// Whether `nullValue` only drops the pending name, writing nothing.
+    pub(crate) fn drops_null(&self) -> bool {
+        self.deferred_name.is_some() && !self.serialize_nulls
+    }
     pub(crate) fn null_value(&mut self) -> Result<String, NativeError> {
-        if self.deferred_name.is_some() && !self.serialize_nulls {
+        if self.drops_null() {
             self.deferred_name = None;
             return Ok(String::new());
         }
@@ -397,24 +405,23 @@ impl State {
         self.raw(&text)
     }
     /// `JsonWriter.close`: `out` is closed, then an unfinished document throws and leaves the
-    /// writer as it was. Writing on is only possible when closing `out` does nothing
-    /// (`out_stays_open`: a `StringWriter`); otherwise the writer is left closed.
+    /// writer as it was. Writing on is only known when closing `out` does nothing
+    /// (`out_stays_open`: a `StringWriter`); otherwise `out_closed` is set.
     pub(crate) fn close_document(&mut self, out_stays_open: bool) -> Result<(), NativeError> {
         let incomplete = self.stack.len() > 1
             || self
                 .stack
                 .last()
                 .is_some_and(|s| *s != Scope::NonemptyDocument);
-        if !(incomplete && out_stays_open) {
-            self.stack.clear();
-        }
         if incomplete {
+            self.out_closed |= !out_stays_open;
             Err(NativeError::UncaughtException {
                 class: "java/io/IOException".into(),
                 message: Some("Incomplete document".into()),
                 frame: None,
             })
         } else {
+            self.stack.clear();
             Ok(())
         }
     }

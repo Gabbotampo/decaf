@@ -134,3 +134,13 @@ is written as a map, in its own order; one that overrides the `entrySet` or `ite
 `@SerializedName`, and a record or `UUID` by its text. `uuid*`, `builderTree`, `charsetTree`, `lazyFieldTree`: a JDK or
 Gson object the model cannot write is counted in `toJsonTree` as in `toJson`. `stringFieldTree`: strings spelled like
 such an object are strings.
+`number*`: under `? extends Number` Gson keeps the `Number` adapter, which writes a `long` unquoted under
+`LongSerializationPolicy.STRING` and a `NaN` without throwing. `modifiers*`: a subclass field under
+`excludeFieldsWithModifiers(0)` is not written under a wildcard. `grid*`: a nested generic array keeps its
+component's type arguments in `toJsonTree`. `container*`: a `Supplier` field is written as an object, a
+`SortedSet` or `NavigableMap` field as a collection or map. `taggedBody*`: an enum's `@JsonAdapter` writes a
+constant with a body under a wildcard. `reader*`: a field whose `@JsonAdapter` only deserializes is written by
+its declared type's adapter. `closed*`: what a writer whose `close` threw over a `BufferedWriter` still does.
+`sequential*`: a `LinkedList`'s `iterator` is its `listIterator`. `ownAdapter*`, `privateState*`: a class
+extending a JDK class with private fields. `array*`: an array element whose class is not the component's
+is written by the adapter of its own class, without the component's type arguments.

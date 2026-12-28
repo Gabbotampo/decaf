@@ -68,6 +68,11 @@ const PROBE: &str = include_str!("fixtures/gson_tojson_element/demo/Probe.java")
 ///   `mapKey*` rows are answered.
 /// - `uuid*`, `builderTree`, `charsetTree`, `lazyFieldTree`: a `UUID`, `StringBuilder`, `Charset`
 ///   or `LazilyParsedNumber` value; a tree used to hold its marker text.
+/// - `number*`, `modifiers*`, `grid*`, `container*`, `taggedBody*`, `reader*`, `closed*`,
+///   `sequential*`, `ownAdapter*`, `privateState*` rows listed below: what a wildcard's `Number`
+///   adapter, the modifier mask, a nested generic array, a `Supplier`, an enum's or a field's
+///   `@JsonAdapter`, a writer over a closed `Writer`, a `listIterator` override or a JDK
+///   superclass decides. The other rows of those names are answered.
 const COUNTED: &[&str] = &[
     "mapSubHiding",
     "listSubIterator",
@@ -198,6 +203,33 @@ const COUNTED: &[&str] = &[
     "paramIterable",
     "paramDate",
     "genHeldInterface",
+    "numberWildLongText",
+    "numberWildLongTree",
+    "numberWildNaN",
+    "numberWildInfinity",
+    "modifiersZeroTransient",
+    "modifiersZeroStaticTree",
+    "gridGenericTree",
+    "gridListTree",
+    "containerSupplier",
+    "containerSupplierView",
+    "taggedBodyWild",
+    "taggedBodyWildTree",
+    "readerSubclass",
+    "readerSubclassTree",
+    "readerInterface",
+    "readerNumberLongText",
+    "readerNumberNaN",
+    "closedEnd",
+    "closedFlush",
+    "closedValue",
+    "closedNulls",
+    "sequentialListIterator",
+    "sequentialNoArgIterator",
+    "ownAdapterAtomicArray",
+    "privateStateInteger",
+    "privateStateBigInteger",
+    "arrayListWildLongTree",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
@@ -495,6 +527,7 @@ import java.lang.reflect.Type;
 public final class GsonBuilder {
     public GsonBuilder() {}
     public GsonBuilder setPrettyPrinting() { return this; }
+    public GsonBuilder excludeFieldsWithModifiers(int... modifiers) { return this; }
     public GsonBuilder serializeNulls() { return this; }
     public GsonBuilder disableHtmlEscaping() { return this; }
     public GsonBuilder setLenient() { return this; }
@@ -607,6 +640,8 @@ fn counted_call_prefix(label: &str) -> &'static str {
         "com/google/gson/Gson#toJsonTree("
     } else if label.starts_with("tree") || label == "genSuperNumber" || label == "genSuperArray" {
         "com/google/gson/Gson#toJson"
+    } else if matches!(label, "closedEnd" | "closedFlush" | "closedValue") {
+        "com/google/gson/stream/JsonWriter#"
     } else if label.starts_with("typed") || label.starts_with("attackTyped") {
         "com/google/gson/Gson#toJson(Ljava/lang/Object;Ljava/lang/reflect/Type;"
     } else {

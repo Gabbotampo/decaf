@@ -37308,6 +37308,24 @@ impl<H: Host> Runtime<'_, H> {
         if !self.gson_writers.contains_key(&marker) {
             return self.gson_writer_fallback(r, Some(receiver), args);
         }
+        // Over a closed `Writer` a call that would write or flush throws or not by the
+        // `Writer`'s class: counted.
+        if self.gson_writers[&marker].out_closed
+            && matches!(
+                r.name.as_str(),
+                "beginObject"
+                    | "beginArray"
+                    | "endObject"
+                    | "endArray"
+                    | "value"
+                    | "nullValue"
+                    | "jsonValue"
+                    | "flush"
+            )
+            && !(r.name == "nullValue" && self.gson_writers[&marker].drops_null())
+        {
+            return self.gson_writer_fallback(r, Some(receiver), args);
+        }
         let writer_value = || crate::jar_object::stored_value(&marker);
         match (r.name.as_str(), r.descriptor.as_str()) {
             ("beginObject", "()Lcom/google/gson/stream/JsonWriter;")
@@ -37972,6 +37990,13 @@ impl<H: Host> Runtime<'_, H> {
                             written?
                         };
                         if !fragment.is_empty() {
+                            // Writing to a closed `Writer`: counted.
+                            if state.out_closed {
+                                return self
+                                    .host
+                                    .invoke_instance(r, receiver.unwrap_or(&Value::Ref(None)), args)
+                                    .map(Some);
+                            }
                             self.gson_write_target(&target, &fragment)?;
                         }
                         Ok(Some(Value::Void))

@@ -4123,7 +4123,731 @@ public final class Probe {
     row(b, "charsetTree", Probe::charsetTree);
     row(b, "lazyFieldTree", Probe::lazyFieldTree);
     row(b, "stringFieldTree", Probe::stringFieldTree);
+    row(b, "numberWildLongText", Probe::numberWildLongText);
+    row(b, "numberWildLongTree", Probe::numberWildLongTree);
+    row(b, "numberWildNaN", Probe::numberWildNaN);
+    row(b, "numberWildInfinity", Probe::numberWildInfinity);
+    row(b, "numberWildLong", Probe::numberWildLong);
+    row(b, "numberWildDouble", Probe::numberWildDouble);
+    row(b, "numberWildSpecial", Probe::numberWildSpecial);
+    row(b, "numberListLongText", Probe::numberListLongText);
+    row(b, "numberFieldLongText", Probe::numberFieldLongText);
+    row(b, "modifiersZeroTransient", Probe::modifiersZeroTransient);
+    row(b, "modifiersZeroStaticTree", Probe::modifiersZeroStaticTree);
+    row(b, "modifiersZeroSame", Probe::modifiersZeroSame);
+    row(b, "modifiersDefaultTransient", Probe::modifiersDefaultTransient);
+    row(b, "gridGenericTree", Probe::gridGenericTree);
+    row(b, "gridGenericIntTree", Probe::gridGenericIntTree);
+    row(b, "gridListTree", Probe::gridListTree);
+    row(b, "gridListIntTree", Probe::gridListIntTree);
+    row(b, "containerSupplier", Probe::containerSupplier);
+    row(b, "containerSupplierRaw", Probe::containerSupplierRaw);
+    row(b, "containerSupplierView", Probe::containerSupplierView);
+    row(b, "containerSortedSet", Probe::containerSortedSet);
+    row(b, "containerNavigableMap", Probe::containerNavigableMap);
+    row(b, "taggedBodyWild", Probe::taggedBodyWild);
+    row(b, "taggedBodyWildTree", Probe::taggedBodyWildTree);
+    row(b, "taggedBodyList", Probe::taggedBodyList);
+    row(b, "readerSubclass", Probe::readerSubclass);
+    row(b, "readerSubclassTree", Probe::readerSubclassTree);
+    row(b, "readerSame", Probe::readerSame);
+    row(b, "readerInterface", Probe::readerInterface);
+    row(b, "readerNumberLongText", Probe::readerNumberLongText);
+    row(b, "readerNumberNaN", Probe::readerNumberNaN);
+    row(b, "readerNumber", Probe::readerNumber);
+    row(b, "readerValues", Probe::readerValues);
+    row(b, "readerListElements", Probe::readerListElements);
+    row(b, "closedEnd", Probe::closedEnd);
+    row(b, "closedFlush", Probe::closedFlush);
+    row(b, "closedValue", Probe::closedValue);
+    row(b, "closedNulls", Probe::closedNulls);
+    row(b, "closedAgain", Probe::closedAgain);
+    row(b, "closedDrop", Probe::closedDrop);
+    row(b, "sequentialListIterator", Probe::sequentialListIterator);
+    row(b, "sequentialNoArgIterator", Probe::sequentialNoArgIterator);
+    row(b, "arrayListIterator", Probe::arrayListIterator);
+    row(b, "ownAdapterAtomicArray", Probe::ownAdapterAtomicArray);
+    row(b, "privateStateInteger", Probe::privateStateInteger);
+    row(b, "privateStateBigInteger", Probe::privateStateBigInteger);
+    row(b, "privateStateDate", Probe::privateStateDate);
+    row(b, "arrayWildLongTree", Probe::arrayWildLongTree);
+    row(b, "arrayListWildLongTree", Probe::arrayListWildLongTree);
+    row(b, "modifiersPrivateAtomic", Probe::modifiersPrivateAtomic);
+    row(b, "closedNullDropped", Probe::closedNullDropped);
     return b.toString();
+  }
+
+  @SuppressWarnings("unchecked")
+  static final class WildLists {
+    java.util.List<? extends Number>[] a = new java.util.List[] {listOf(1L)};
+  }
+
+  @SuppressWarnings("unchecked")
+  static final class WildArrayLists {
+    java.util.ArrayList<? extends Number>[] a =
+        new java.util.ArrayList[] {new java.util.ArrayList<>(listOf(1L))};
+  }
+
+  static final class WildNumbers {
+    java.util.List<? extends Number> f;
+
+    WildNumbers(java.util.List<? extends Number> f) {
+      this.f = f;
+    }
+  }
+
+  static final class ListNumbers {
+    java.util.List<Number> f;
+
+    ListNumbers(java.util.List<Number> f) {
+      this.f = f;
+    }
+  }
+
+  static final class OneNumber {
+    Number f;
+
+    OneNumber(Number f) {
+      this.f = f;
+    }
+  }
+
+  static class Modded {
+    private int a = 1;
+  }
+
+  static final class ModdedTransient extends Modded {
+    transient int b = 2;
+  }
+
+  static final class ModdedStatic extends Modded {
+    static int c = 3;
+  }
+
+  static final class ModdedSame extends Modded {}
+
+  static final class WildModded {
+    java.util.List<? extends Modded> f;
+
+    WildModded(java.util.List<? extends Modded> f) {
+      this.f = f;
+    }
+  }
+
+  static final class Numeral extends Number {
+    int n = 7;
+
+    public int intValue() {
+      return 7;
+    }
+
+    public long longValue() {
+      return 7;
+    }
+
+    public float floatValue() {
+      return 7;
+    }
+
+    public double doubleValue() {
+      return 7;
+    }
+
+    public String toString() {
+      return "7";
+    }
+  }
+
+  static class Held<T> {
+    T v;
+
+    Held(T v) {
+      this.v = v;
+    }
+  }
+
+  static final class HeldGrid {
+    Held<Number>[][] f;
+
+    HeldGrid(Held<Number>[][] f) {
+      this.f = f;
+    }
+  }
+
+  static final class ListGrid {
+    ArrayList<Number>[][] f;
+
+    ListGrid(ArrayList<Number>[][] f) {
+      this.f = f;
+    }
+  }
+
+  static class SupplierList extends ArrayList<String> implements java.util.function.Supplier<String> {
+    SupplierList() {
+      add("a");
+    }
+
+    public String get() {
+      return "g";
+    }
+  }
+
+  interface SupplierView<T> extends java.util.function.Supplier<String>, java.util.List<T> {}
+
+  static class SupplierViewList<T> extends ArrayList<T> implements SupplierView<T> {
+    public String get() {
+      return "g";
+    }
+  }
+
+  static final class OfSupplier {
+    java.util.function.Supplier<String> f;
+
+    OfSupplier(java.util.function.Supplier<String> f) {
+      this.f = f;
+    }
+  }
+
+  static final class OfRawSupplier {
+    java.util.function.Supplier f;
+
+    OfRawSupplier(java.util.function.Supplier f) {
+      this.f = f;
+    }
+  }
+
+  static final class OfView {
+    SupplierView<Number> f;
+
+    OfView(SupplierView<Number> f) {
+      this.f = f;
+    }
+  }
+
+  static final class OfSortedSet {
+    java.util.SortedSet<String> f;
+
+    OfSortedSet(java.util.SortedSet<String> f) {
+      this.f = f;
+    }
+  }
+
+  static final class OfNavigableMap {
+    java.util.NavigableMap<String, String> f;
+
+    OfNavigableMap(java.util.NavigableMap<String, String> f) {
+      this.f = f;
+    }
+  }
+
+  static final class TagText implements JsonSerializer<Object> {
+    public JsonElement serialize(Object v, Type type, JsonSerializationContext context) {
+      return new JsonPrimitive("tag");
+    }
+  }
+
+  @JsonAdapter(TagText.class)
+  enum AdaptedBody {
+    A,
+    B {
+      int x = 1;
+    }
+  }
+
+  static final class WildTagged {
+    java.util.List<? extends AdaptedBody> f;
+
+    WildTagged(java.util.List<? extends AdaptedBody> f) {
+      this.f = f;
+    }
+  }
+
+  static final class ListTagged {
+    java.util.List<AdaptedBody> f;
+
+    ListTagged(java.util.List<AdaptedBody> f) {
+      this.f = f;
+    }
+  }
+
+  interface Nothing {}
+
+  static final class Something implements Nothing {
+    int z = 5;
+  }
+
+  enum Choice {
+    A,
+    B {
+      int x = 1;
+    }
+  }
+
+  static final class ReadsBase {
+    @JsonAdapter(ReadOnly.class)
+    GBase f;
+
+    ReadsBase(GBase f) {
+      this.f = f;
+    }
+  }
+
+  static final class ReadsIface {
+    @JsonAdapter(ReadOnly.class)
+    Nothing f;
+
+    ReadsIface(Nothing f) {
+      this.f = f;
+    }
+  }
+
+  static final class ReadsNumber {
+    @JsonAdapter(ReadOnly.class)
+    Number n;
+
+    ReadsNumber(Number n) {
+      this.n = n;
+    }
+  }
+
+  static final class ReadsPlain {
+    @JsonAdapter(ReadOnly.class)
+    int i;
+
+    @JsonAdapter(ReadOnly.class)
+    boolean z;
+
+    @JsonAdapter(ReadOnly.class)
+    float f;
+
+    @JsonAdapter(ReadOnly.class)
+    Integer boxed;
+
+    @JsonAdapter(ReadOnly.class)
+    Float half;
+
+    @JsonAdapter(ReadOnly.class)
+    Long big;
+
+    @JsonAdapter(ReadOnly.class)
+    String s;
+
+    @JsonAdapter(ReadOnly.class)
+    Choice e;
+
+    ReadsPlain(int i, boolean z, float f, Integer boxed, Float half, Long big, String s, Choice e) {
+      this.i = i;
+      this.z = z;
+      this.f = f;
+      this.boxed = boxed;
+      this.half = half;
+      this.big = big;
+      this.s = s;
+      this.e = e;
+    }
+  }
+
+  static final class ReadsList {
+    @JsonAdapter(ReadOnly.class)
+    java.util.List<GBase> l;
+
+    ReadsList(java.util.List<GBase> l) {
+      this.l = l;
+    }
+  }
+
+  static class OwnListIterator extends java.util.LinkedList<String> {
+    OwnListIterator() {
+      add("a");
+    }
+
+    public java.util.ListIterator<String> listIterator(int index) {
+      return new ArrayList<String>().listIterator();
+    }
+  }
+
+  static class OwnNoArgIterator extends java.util.LinkedList<String> {
+    OwnNoArgIterator() {
+      add("a");
+    }
+
+    public java.util.ListIterator<String> listIterator() {
+      return new ArrayList<String>().listIterator();
+    }
+  }
+
+  static class ArrayOwnListIterator extends ArrayList<String> {
+    ArrayOwnListIterator() {
+      add("a");
+    }
+
+    public java.util.ListIterator<String> listIterator(int index) {
+      return new ArrayList<String>().listIterator();
+    }
+  }
+
+  static class OwnAtomicArray extends java.util.concurrent.atomic.AtomicLongArray {
+    int q = 3;
+
+    OwnAtomicArray() {
+      super(1);
+    }
+  }
+
+  static class OwnAtomicInt extends java.util.concurrent.atomic.AtomicInteger {
+    int q = 3;
+
+    OwnAtomicInt() {
+      super(1);
+    }
+  }
+
+  static class OwnBigInteger extends java.math.BigInteger {
+    int q = 3;
+
+    OwnBigInteger() {
+      super("1");
+    }
+  }
+
+  static class OwnDate extends java.util.Date {
+    int q = 3;
+
+    OwnDate() {
+      super(0L);
+    }
+  }
+
+  static final class OfAtomicArray {
+    java.util.concurrent.atomic.AtomicLongArray f;
+
+    OfAtomicArray(java.util.concurrent.atomic.AtomicLongArray f) {
+      this.f = f;
+    }
+  }
+
+  @SafeVarargs
+  static <T> ArrayList<T> listOf(T... values) {
+    ArrayList<T> list = new ArrayList<>();
+    for (T value : values) {
+      list.add(value);
+    }
+    return list;
+  }
+
+  public static String numberWildLongText() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJson(new WildNumbers(listOf(1L)));
+  }
+
+  public static String numberWildLongTree() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJsonTree(new WildNumbers(listOf(1L))).toString();
+  }
+
+  public static String numberWildNaN() throws Exception {
+    return new Gson().toJson(new WildNumbers(listOf(Double.NaN)));
+  }
+
+  public static String numberWildInfinity() throws Exception {
+    return new Gson().toJson(new WildNumbers(listOf(Float.POSITIVE_INFINITY)));
+  }
+
+  public static String numberWildLong() throws Exception {
+    return new Gson().toJson(new WildNumbers(listOf(1L)));
+  }
+
+  public static String numberWildDouble() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJson(new WildNumbers(listOf(1.5)));
+  }
+
+  public static String numberWildSpecial() throws Exception {
+    return new GsonBuilder().serializeSpecialFloatingPointValues().create().toJson(new WildNumbers(listOf(Double.NaN)));
+  }
+
+  public static String numberListLongText() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJson(new ListNumbers(listOf(1L)));
+  }
+
+  public static String numberFieldLongText() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJson(new OneNumber(1L));
+  }
+
+  public static String modifiersZeroTransient() throws Exception {
+    return new GsonBuilder().excludeFieldsWithModifiers(0).create().toJson(new WildModded(listOf(new ModdedTransient())));
+  }
+
+  public static String modifiersZeroStaticTree() throws Exception {
+    return new GsonBuilder().excludeFieldsWithModifiers(0).create().toJsonTree(new WildModded(listOf(new ModdedStatic()))).toString();
+  }
+
+  public static String modifiersZeroSame() throws Exception {
+    return new GsonBuilder().excludeFieldsWithModifiers(0).create().toJson(new WildModded(listOf(new ModdedSame())));
+  }
+
+  public static String modifiersDefaultTransient() throws Exception {
+    return new Gson().toJson(new WildModded(listOf(new ModdedTransient())));
+  }
+
+  public static String gridGenericTree() throws Exception {
+    return new Gson().toJsonTree(new HeldGrid(new Held[][] {{new Held<Number>(new Numeral())}})).toString();
+  }
+
+  public static String gridGenericIntTree() throws Exception {
+    return new Gson().toJsonTree(new HeldGrid(new Held[][] {{new Held<Number>(3)}})).toString();
+  }
+
+  public static String gridListTree() throws Exception {
+    return new Gson().toJsonTree(new ListGrid(new ArrayList[][] {{listOf(new Numeral())}})).toString();
+  }
+
+  public static String gridListIntTree() throws Exception {
+    return new Gson().toJsonTree(new ListGrid(new ArrayList[][] {{listOf(3)}})).toString();
+  }
+
+  public static String containerSupplier() throws Exception {
+    return new Gson().toJson(new OfSupplier(new SupplierList()));
+  }
+
+  public static String containerSupplierRaw() throws Exception {
+    return new Gson().toJson(new OfRawSupplier(new SupplierList()));
+  }
+
+  public static String containerSupplierView() throws Exception {
+    SupplierViewList<Number> view = new SupplierViewList<>();
+    view.add(new Numeral());
+    return new Gson().toJson(new OfView(view));
+  }
+
+  public static String containerSortedSet() throws Exception {
+    return new Gson().toJson(new OfSortedSet(new java.util.TreeSet<>(listOf("a"))));
+  }
+
+  public static String containerNavigableMap() throws Exception {
+    java.util.TreeMap<String, String> map = new java.util.TreeMap<>();
+    map.put("k", "v");
+    return new Gson().toJson(new OfNavigableMap(map));
+  }
+
+  public static String taggedBodyWild() throws Exception {
+    return new Gson().toJson(new WildTagged(listOf(AdaptedBody.B)));
+  }
+
+  public static String taggedBodyWildTree() throws Exception {
+    return new Gson().toJsonTree(new WildTagged(listOf(AdaptedBody.B))).toString();
+  }
+
+  public static String taggedBodyList() throws Exception {
+    return new Gson().toJson(new ListTagged(listOf(AdaptedBody.B)));
+  }
+
+  public static String readerSubclass() throws Exception {
+    return new Gson().toJson(new ReadsBase(new GSub()));
+  }
+
+  public static String readerSubclassTree() throws Exception {
+    return new Gson().toJsonTree(new ReadsBase(new GSub())).toString();
+  }
+
+  public static String readerSame() throws Exception {
+    return new Gson().toJson(new ReadsBase(new GBase()));
+  }
+
+  public static String readerInterface() throws Exception {
+    return new Gson().toJson(new ReadsIface(new Something()));
+  }
+
+  public static String readerNumberLongText() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJson(new ReadsNumber(1L));
+  }
+
+  public static String readerNumberNaN() throws Exception {
+    return new Gson().toJson(new ReadsNumber(Double.NaN));
+  }
+
+  public static String readerNumber() throws Exception {
+    return new Gson().toJson(new ReadsNumber(1.5));
+  }
+
+  public static String readerValues() throws Exception {
+    return new Gson().toJson(new ReadsPlain(3, true, 1.5f, 4, 2.5f, 5L, "a", Choice.B));
+  }
+
+  public static String readerListElements() throws Exception {
+    return new Gson().toJson(new ReadsList(listOf(new GSub())));
+  }
+
+  public static String closedEnd() throws Exception {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(new BufferedWriter(w));
+    jw.beginObject();
+    jw.name("a");
+    String log = "";
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      log = incomplete.getMessage() + ";";
+    }
+    try {
+      jw.endObject();
+      log += "ok";
+    } catch (Exception e) {
+      log += e.getClass().getName() + ": " + e.getMessage();
+    }
+    return log;
+  }
+
+  public static String closedFlush() throws Exception {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(new BufferedWriter(w));
+    jw.beginObject();
+    jw.name("a");
+    String log = "";
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      log = incomplete.getMessage() + ";";
+    }
+    try {
+      jw.flush();
+      log += "ok";
+    } catch (Exception e) {
+      log += e.getClass().getName() + ": " + e.getMessage();
+    }
+    return log;
+  }
+
+  public static String closedValue() throws Exception {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(new BufferedWriter(w));
+    jw.beginObject();
+    jw.name("a");
+    String log = "";
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      log = incomplete.getMessage() + ";";
+    }
+    try {
+      jw.value("z");
+      log += "ok";
+    } catch (Exception e) {
+      log += e.getClass().getName() + ": " + e.getMessage();
+    }
+    return log;
+  }
+
+  public static String closedNulls() throws Exception {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(new BufferedWriter(w));
+    jw.beginObject();
+    jw.name("a");
+    String log = "";
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      log = incomplete.getMessage() + ";";
+    }
+    try {
+      new GsonBuilder().serializeNulls().create().toJson(JsonNull.INSTANCE, jw);
+      log += "ok";
+    } catch (Exception e) {
+      log += e.getClass().getName() + ": " + e.getMessage();
+    }
+    return log;
+  }
+
+  public static String closedAgain() throws Exception {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(new BufferedWriter(w));
+    jw.beginObject();
+    jw.name("a");
+    String log = "";
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      log = incomplete.getMessage() + ";";
+    }
+    try {
+      jw.close();
+      log += "ok";
+    } catch (Exception e) {
+      log += e.getClass().getName() + ": " + e.getMessage();
+    }
+    return log;
+  }
+
+  public static String closedDrop() throws Exception {
+    StringWriter w = new StringWriter();
+    JsonWriter jw = new JsonWriter(new BufferedWriter(w));
+    jw.beginObject();
+    jw.name("a");
+    String log = "";
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      log = incomplete.getMessage() + ";";
+    }
+    try {
+      new Gson().toJson(JsonNull.INSTANCE, jw);
+      log += "ok";
+    } catch (Exception e) {
+      log += e.getClass().getName() + ": " + e.getMessage();
+    }
+    return log;
+  }
+
+  public static String sequentialListIterator() throws Exception {
+    return new Gson().toJson(new OwnListIterator());
+  }
+
+  public static String sequentialNoArgIterator() throws Exception {
+    return new Gson().toJson(new OwnNoArgIterator());
+  }
+
+  public static String arrayListIterator() throws Exception {
+    return new Gson().toJson(new ArrayOwnListIterator());
+  }
+
+  public static String ownAdapterAtomicArray() throws Exception {
+    return new Gson().toJson(new OfAtomicArray(new OwnAtomicArray()));
+  }
+
+  public static String privateStateInteger() throws Exception {
+    return new Gson().toJson(new OwnAtomicInt());
+  }
+
+  public static String privateStateBigInteger() throws Exception {
+    return new Gson().toJson(new OwnBigInteger());
+  }
+
+  public static String privateStateDate() throws Exception {
+    return new Gson().toJson(new OwnDate());
+  }
+
+  public static String arrayWildLongTree() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJsonTree(new WildLists()).toString();
+  }
+
+  public static String arrayListWildLongTree() throws Exception {
+    return new GsonBuilder().setLongSerializationPolicy(LongSerializationPolicy.STRING).create().toJsonTree(new WildArrayLists()).toString();
+  }
+
+  public static String modifiersPrivateAtomic() throws Exception {
+    return new GsonBuilder().excludeFieldsWithModifiers(java.lang.reflect.Modifier.PRIVATE).create().toJson(new OwnAtomicInt());
+  }
+
+  public static String closedNullDropped() throws Exception {
+    JsonWriter jw = new JsonWriter(new BufferedWriter(new StringWriter()));
+    jw.beginObject();
+    jw.name("a");
+    String log = "";
+    try {
+      jw.close();
+    } catch (IOException incomplete) {
+      log = incomplete.getMessage() + ";";
+    }
+    jw.setSerializeNulls(false);
+    jw.nullValue();
+    return log + "ok";
   }
 
   public static void main(String[] args) {

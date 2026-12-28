@@ -63,6 +63,8 @@ const NAMING_OWNER: &str = "com/google/gson/FieldNamingPolicy";
 const LONG_POLICY_OWNER: &str = "com/google/gson/LongSerializationPolicy";
 /// Gson's `Excluder()` default: `Modifier.STATIC | Modifier.TRANSIENT`.
 const DEFAULT_FIELD_MODIFIERS: u16 = 0x0088;
+/// `ACC_PRIVATE`.
+const PRIVATE: u16 = 0x0002;
 /// `ACC_SYNTHETIC`, which `Excluder.excludeField` always excludes.
 const SYNTHETIC: u16 = 0x1000;
 /// The prefix `generateNonExecutableJson()` writes.
@@ -974,7 +976,7 @@ impl<H: Host> Runtime<'_, H> {
         // What Gson picks for a program object's own class, ahead of its fields. A raw
         // collection root is written by the declared type's adapter instead.
         if !(depth == 0 && style.raw_root) {
-            match self.gson_class_adapter(value) {
+            match self.gson_class_adapter(value, style) {
                 ClassAdapter::Reflective => {}
                 ClassAdapter::Null => return Ok(Some("null".into())),
                 ClassAdapter::Unmodelled => return Ok(None),
@@ -1175,9 +1177,15 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(signature) = file.class_signature() {
             let scope = crate::reflect_generic::class_scope(class, Some(file));
             for interface in crate::reflect_generic::parse_class_signature(&signature, scope)?.1 {
-                if let GenericType::Parameterized { raw, args, .. } = interface
-                    && raw.starts_with("java/util/")
-                {
+                let GenericType::Parameterized { raw, args, .. } = interface else {
+                    continue;
+                };
+                if !raw.starts_with("java/util/") {
+                    continue;
+                }
+                // Only a `Collection` or a `Map` says what is written: another interface of
+                // `java.util` does not.
+                if self.gson_is_container(&raw)? {
                     return Some(
                         args.iter()
                             .map(|argument| bind_variables(argument, class, bound))
@@ -1192,6 +1200,37 @@ impl<H: Host> Runtime<'_, H> {
                     || self.held_classes_implement(interface, "java/util/Map") != Some(false))
         });
         (!program_collection).then(Vec::new)
+    }
+
+    /// Whether the type `raw` is a `Collection` or a `Map`; `None` when that is not known.
+    /// Where the supertypes of a `java.util`, Guava or fastutil type are not held, its name
+    /// says so: others of theirs (`Supplier`, `Function`, `Stack`, `Multimap`) are not.
+    fn gson_is_container(&self, raw: &str) -> Option<bool> {
+        let is = |wanted| self.held_classes_implement(raw, wanted);
+        let named = [
+            "java/util/",
+            "com/google/common/collect/",
+            "it/unimi/dsi/fastutil/",
+        ]
+        .iter()
+        .any(|package| raw.starts_with(package))
+            && [
+                "List",
+                "Set",
+                "Map",
+                "Collection",
+                "Multiset",
+                "Queue",
+                "Deque",
+            ]
+            .iter()
+            .any(|suffix| raw.ends_with(suffix));
+        match (is("java/util/Collection"), is("java/util/Map")) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            _ if named => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        }
     }
 
     /// The element (for a map, value) type argument the program class `class<args>` gives the
@@ -1218,7 +1257,17 @@ impl<H: Host> Runtime<'_, H> {
                 element: true,
                 ..Held::of(ty)
             },
-            None => Held::of(args.last().cloned().unwrap_or_else(object_type)),
+            None => {
+                // An array wraps its component's adapter with the component's raw class, so a
+                // value of another class takes the adapter of its own, which has no type
+                // arguments.
+                let own_class = held.component
+                    && expect_ref(value)
+                        .and_then(|marker| marker.split_once('#'))
+                        .is_some_and(|(class, _)| class != raw);
+                let element = args.last().filter(|_| !own_class).cloned();
+                Held::of(element.unwrap_or_else(object_type))
+            }
         })
     }
 
@@ -1242,8 +1291,9 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// The adapter Gson takes for a program object by its own class.
-    fn gson_class_adapter(&self, value: &Value) -> ClassAdapter {
+    /// The adapter Gson takes for a program object by its own class. `style` says which
+    /// fields it leaves out.
+    fn gson_class_adapter(&self, value: &Value, style: &GsonStyle) -> ClassAdapter {
         let class = crate::jar_object::object_class(value).or_else(|| {
             expect_ref(value)?
                 .strip_prefix("enum/")?
@@ -1259,7 +1309,17 @@ impl<H: Host> Runtime<'_, H> {
         }
         match self.gson_excluded(class, file) {
             Some(true) => ClassAdapter::Null,
-            Some(false) if self.gson_class_json_adapter(file).is_none() => ClassAdapter::Reflective,
+            Some(false)
+                if self.gson_class_json_adapter(file).is_none()
+                    && !PRIVATE_STATE_CLASSES
+                        .iter()
+                        .any(|&(superclass, all_private)| {
+                            superclass == self.gson_jdk_superclass(file)
+                                && (!all_private || style.includes_field(PRIVATE))
+                        }) =>
+            {
+                ClassAdapter::Reflective
+            }
             _ => ClassAdapter::Unmodelled,
         }
     }
@@ -1319,7 +1379,13 @@ impl<H: Host> Runtime<'_, H> {
     /// the value's class only under a class or a type variable, and then keeps the held one
     /// over a reflective runtime one when it is `Excluder`'s, a `@JsonAdapter`'s or a JDK
     /// class's own; under a parameterised type or a wildcard it keeps the held one.
-    fn gson_held_writes_as_runtime(&self, held: &Held, value: &Value, tree_mode: bool) -> bool {
+    fn gson_held_writes_as_runtime(
+        &self,
+        held: &Held,
+        value: &Value,
+        style: &GsonStyle,
+        tree_mode: bool,
+    ) -> bool {
         let Some((raw, _)) = held.raw() else {
             return true;
         };
@@ -1352,19 +1418,32 @@ impl<H: Host> Runtime<'_, H> {
         if !held.takes_runtime_class() {
             if collection {
                 // A collection adapter writes what it iterates; its elements are asked in turn.
-                return raw.starts_with("java/util/")
-                    || raw.starts_with("com/google/common/collect/")
-                    || raw.starts_with("it/unimi/dsi/fastutil/")
-                    || self.held_classes_implement(raw, "java/util/Collection") == Some(true)
-                    || self.held_classes_implement(raw, "java/util/Map") == Some(true);
+                return self.gson_is_container(raw) == Some(true);
             }
-            if class == Some(raw)
-                || self.gson_value_is_of(value, raw)
-                || class
-                    .and_then(|class| self.gson_enum_declaring_class(class))
-                    .as_deref()
-                    == Some(raw)
+            // `Number`'s adapter writes the number's own text: a `long` unquoted and a
+            // non-finite `double` or `float` as it is.
+            if raw == "java/lang/Number"
+                && match value {
+                    Value::Long(_) => style.long_strings(),
+                    Value::Float(number) => !number.is_finite() && !style.special_floats(),
+                    Value::Boxed(Boxed::Float(bits)) => {
+                        !f32::from_bits(*bits).is_finite() && !style.special_floats()
+                    }
+                    _ => false,
+                }
             {
+                return false;
+            }
+            // A constant with a body is written by its enum's adapter, which may be the
+            // enum's `@JsonAdapter`.
+            let constant_of_raw = class
+                .and_then(|class| self.gson_enum_declaring_class(class))
+                .as_deref()
+                == Some(raw)
+                && self
+                    .class(raw)
+                    .is_some_and(|file| self.gson_class_json_adapter(file).is_none());
+            if class == Some(raw) || self.gson_value_is_of(value, raw) || constant_of_raw {
                 return true;
             }
             // Another program class: the held type's reflective adapter writes only the held
@@ -1380,8 +1459,12 @@ impl<H: Host> Runtime<'_, H> {
                 None => self.gson_jdk_superclass(file) == "java/lang/Object",
             };
             return held_is_reflective
-                && matches!(self.gson_class_adapter(value), ClassAdapter::Reflective)
-                && self.gson_serialized_fields(class) == self.gson_serialized_fields(raw);
+                && matches!(
+                    self.gson_class_adapter(value, style),
+                    ClassAdapter::Reflective
+                )
+                && self.gson_serialized_fields(class, style)
+                    == self.gson_serialized_fields(raw, style);
         }
         // An adapter that is not reflective (a collection's, an enum's, `Excluder`'s) wins
         // over the held type's, and a `@JsonAdapter` of the value's class is counted anyway.
@@ -1391,7 +1474,10 @@ impl<H: Host> Runtime<'_, H> {
         if collection
             || class == raw
             || self.gson_enum_declaring_class(class).is_some()
-            || !matches!(self.gson_class_adapter(value), ClassAdapter::Reflective)
+            || !matches!(
+                self.gson_class_adapter(value, style),
+                ClassAdapter::Reflective
+            )
         {
             return true;
         }
@@ -1433,11 +1519,10 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// The fields of `class` the reflective adapter can write, by name.
-    fn gson_serialized_fields(&self, class: &str) -> Vec<(String, String)> {
+    fn gson_serialized_fields(&self, class: &str, style: &GsonStyle) -> Vec<(String, String)> {
         self.gson_fields(class)
             .into_iter()
-            // `static` and `transient` fields are excluded.
-            .filter(|(_, _, _, access)| access & (0x0008 | 0x0080) == 0)
+            .filter(|(_, _, _, access)| style.includes_field(*access))
             .map(|(declaring, name, _, _)| (declaring, name))
             .collect()
     }
@@ -1462,7 +1547,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             out.push_str(&style.line(depth + 1));
-            if !self.gson_held_writes_as_runtime(element, value, tree_mode) {
+            if !self.gson_held_writes_as_runtime(element, value, style, tree_mode) {
                 return Ok(None);
             }
             let Some(text) = self.gson_to_json_mode(value, style, depth + 1, tree_mode, element)?
@@ -1499,13 +1584,13 @@ impl<H: Host> Runtime<'_, H> {
             // Gson's map adapter writes the name, then `JsonWriter.nullValue()` (and the tree
             // writer's `put`) drops that deferred name unless `serializeNulls`: the entry is gone.
             // The value type's adapter is asked first, for a `null` too.
-            if !self.gson_held_writes_as_runtime(element, &value, tree_mode) {
+            if !self.gson_held_writes_as_runtime(element, &value, style, tree_mode) {
                 return Ok(None);
             }
             let Some(key_text) = self.gson_map_key_text(&key)? else {
                 return Ok(None);
             };
-            if !style.serialize_nulls() && self.gson_writes_null(&value) {
+            if !style.serialize_nulls() && self.gson_writes_null(&value, style) {
                 continue;
             }
             if !first {
@@ -1597,7 +1682,15 @@ impl<H: Host> Runtime<'_, H> {
                     .unwrap_or_default();
                 declared = bind_variables(&declared, &declaring, &bound);
             }
-            let declared = Held::of(declared);
+            // A field with a `@JsonAdapter` that only reads is written by the declared
+            // type's adapter alone, never by that of the value's class.
+            let declared = Held {
+                as_declared: descriptor.starts_with(['L', '['])
+                    && annotations
+                        .iter()
+                        .any(|annotation| annotation.descriptor == JSON_ADAPTER),
+                ..Held::of(declared)
+            };
             match self.gson_write_adapter(&annotations) {
                 Some(annotation)
                     if !matches!(value, Value::Ref(None)) || !null_safe(annotation) =>
@@ -1606,12 +1699,12 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 Some(_) => {}
                 None => {
-                    if !self.gson_held_writes_as_runtime(&declared, &value, tree_mode) {
+                    if !self.gson_held_writes_as_runtime(&declared, &value, style, tree_mode) {
                         return Ok(None);
                     }
                 }
             }
-            if !style.serialize_nulls() && self.gson_writes_null(&value) {
+            if !style.serialize_nulls() && self.gson_writes_null(&value, style) {
                 continue;
             }
             let name = if tree_mode {
@@ -1651,9 +1744,9 @@ impl<H: Host> Runtime<'_, H> {
 
     /// Whether Gson writes `value` with `nullValue`, which drops a member's name unless
     /// nulls are serialized.
-    fn gson_writes_null(&self, value: &Value) -> bool {
+    fn gson_writes_null(&self, value: &Value, style: &GsonStyle) -> bool {
         matches!(value, Value::Ref(None))
-            || matches!(self.gson_class_adapter(value), ClassAdapter::Null)
+            || matches!(self.gson_class_adapter(value, style), ClassAdapter::Null)
     }
 
     fn gson_enum_name(&self, class: &str, name: &str) -> Option<String> {
@@ -1742,9 +1835,15 @@ impl<H: Host> Runtime<'_, H> {
             return None;
         };
         let mut current = class;
+        let mut own_list_iterator = false;
         for _ in 0..MAX_SUPERCLASS_WALK {
             let Some(file) = self.class(current) else {
-                return Some(kind);
+                // A sequential list's `iterator` is its `listIterator`.
+                let sequential = matches!(
+                    current,
+                    "java/util/LinkedList" | "java/util/AbstractSequentialList"
+                );
+                return (!(sequential && own_list_iterator)).then_some(kind);
             };
             if file
                 .methods
@@ -1753,6 +1852,14 @@ impl<H: Host> Runtime<'_, H> {
             {
                 return None;
             }
+            own_list_iterator |= kind == "list"
+                && file.methods.iter().any(|method| {
+                    method.name == "listIterator"
+                        && matches!(
+                            method.descriptor.as_str(),
+                            "()Ljava/util/ListIterator;" | "(I)Ljava/util/ListIterator;"
+                        )
+                });
             current = &file.super_name;
         }
         None
@@ -1902,7 +2009,43 @@ const OWN_ADAPTER_CLASSES: &[&str] = &[
     "java/util/concurrent/atomic/AtomicInteger",
     "java/util/concurrent/atomic/AtomicIntegerArray",
     "java/util/concurrent/atomic/AtomicLong",
+    "java/util/concurrent/atomic/AtomicLongArray",
 ];
+
+/// JDK classes whose own fields Gson's reflective adapter would have to read, which Java
+/// refuses: a program class extending one is not written by its own fields. `true` marks a
+/// class whose instance fields are all private, so that excluding private fields leaves none
+/// of them to read.
+const PRIVATE_STATE_CLASSES: &[(&str, bool)] = &[
+    ("java/math/BigDecimal", false),
+    ("java/math/BigInteger", false),
+    ("java/sql/Timestamp", false),
+    ("java/util/BitSet", false),
+    ("java/util/Calendar", false),
+    ("java/util/GregorianCalendar", false),
+    ("java/util/concurrent/atomic/AtomicBoolean", true),
+    ("java/util/concurrent/atomic/AtomicInteger", true),
+    ("java/util/concurrent/atomic/AtomicIntegerArray", true),
+    ("java/util/concurrent/atomic/AtomicLong", true),
+    ("java/util/concurrent/atomic/AtomicLongArray", true),
+];
+
+/// The class name an array's component of declared type `declared` has at run time.
+fn erasure(declared: &GenericType) -> String {
+    match declared {
+        GenericType::Class(name) => name.clone(),
+        GenericType::Parameterized { raw, .. } => raw.clone(),
+        GenericType::Array(component) => {
+            let component = erasure(component);
+            if component.starts_with('[') {
+                format!("[{component}")
+            } else {
+                format!("[L{component};")
+            }
+        }
+        GenericType::Variable { .. } | GenericType::Wildcard { .. } => String::new(),
+    }
+}
 
 /// A superclass whose fields do not stop the reflective adapter.
 fn plain_superclass(name: &str) -> bool {
@@ -1964,6 +2107,8 @@ struct Held {
     component: bool,
     /// An element of a program class that extends a JDK collection.
     element: bool,
+    /// A field whose `@JsonAdapter` only reads: the value's own class is not asked.
+    as_declared: bool,
 }
 
 impl Held {
@@ -1972,6 +2117,7 @@ impl Held {
             ty,
             component: false,
             element: false,
+            as_declared: false,
         }
     }
 
@@ -2001,7 +2147,8 @@ impl Held {
     fn takes_runtime_class(&self) -> bool {
         self.component
             || self.raw().is_some_and(|(raw, _)| raw == "java/lang/Object")
-            || matches!(&self.ty, GenericType::Class(name) if !name.starts_with('['))
+            || (!self.as_declared
+                && matches!(&self.ty, GenericType::Class(name) if !name.starts_with('[')))
     }
 
     /// The component an array `value` held here is written with: the declared one for a
@@ -2020,7 +2167,16 @@ impl Held {
         };
         let runtime = || crate::value_class::array_component(value).map(GenericType::Class);
         let ty = if self.component {
-            runtime().or(declared)
+            // The array's own component class says less than the declared type it erases
+            // to: that one keeps its type arguments.
+            match (runtime(), declared) {
+                (Some(GenericType::Class(class)), Some(declared))
+                    if class == erasure(&declared) =>
+                {
+                    Some(declared)
+                }
+                (runtime, declared) => runtime.or(declared),
+            }
         } else {
             declared.or_else(runtime)
         };

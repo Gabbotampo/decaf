@@ -55,9 +55,9 @@
 //!   (`BigDecimal`, `AtomicInteger`...);
 //! * a `LazilyParsedNumber` whose text is not a JSON number, when it would
 //!   need `BigDecimal`'s parser;
-//! * `Gson.toJson` of a tree holding a non-finite number: the `Gson`'s
-//!   strictness, which decides between writing `NaN` and throwing, is not
-//!   recorded by the builder model.
+//! * `Gson.toJson` of a tree holding a non-finite number, unless the call is
+//!   known to be `LENIENT` (only one into a `JsonWriter` can be): the strictness
+//!   decides between writing `NaN` and throwing.
 //!
 //! Named departure: a `ClassCastException` from `getAsJsonObject(String)`
 //! and its siblings carries `class A cannot be cast to class B` without the
@@ -716,8 +716,8 @@ fn check_number(number: &Num, lenient: bool) -> NumberCheck {
         return NumberCheck::Write(text);
     }
     if matches!(text.as_str(), "-Infinity" | "Infinity" | "NaN") {
-        // Only a writer that is not `LENIENT` throws; a `Gson`'s strictness
-        // is not recorded, so its write is counted.
+        // Only a writer that is not `LENIENT` throws; a write not known to
+        // be `LENIENT` is counted.
         return if lenient {
             NumberCheck::Write(text)
         } else {
