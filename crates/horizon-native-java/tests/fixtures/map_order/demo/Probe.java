@@ -1,5 +1,6 @@
 package demo;
 
+import com.google.common.collect.Maps;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -13,6 +14,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
@@ -461,6 +463,146 @@ public final class Probe {
             }
         });
     }
+
+    private static String idRun(Map<Object, Object> map, Object identity, int at, int... keys) {
+        int put = 0;
+        for (int key : keys) {
+            if (put++ == at) {
+                map.put(identity, "o");
+            }
+            map.put(key, "v");
+        }
+        if (at >= keys.length) {
+            map.put(identity, "o");
+        }
+        map.remove(identity);
+        return map.toString();
+    }
+
+    @SafeVarargs
+    private static <K> void putEach(Map<K, Object> map, K... keys) {
+        int value = 0;
+        for (K key : keys) {
+            map.put(key, value++);
+        }
+    }
+
+    private static String eachEntry(Map<?, ?> map) {
+        StringBuilder out = new StringBuilder();
+        map.forEach((k, v) -> out.append(k).append(':').append(v).append(' '));
+        return out.toString();
+    }
+
+    private static String bySize(Map<Object, Object> map) {
+        StringBuilder out = new StringBuilder();
+        for (int key : new int[] {1, 2, 4, 8, 16, 32}) {
+            map.put(key, 0);
+            map.put(0, 0);
+            out.append(map.keySet());
+            map.clear();
+        }
+        return out.toString();
+    }
+
+    private static String two(Map<Object, Object> map, int key) {
+        map.put(key, 1);
+        map.put(0, 2);
+        return map.toString();
+    }
+
+    private static ConcurrentMap<Object, Object> grownConcurrent() {
+        ConcurrentMap<Object, Object> map = Maps.newConcurrentMap();
+        for (int i = 0; i < 13; i++) {
+            map.put(i * 16 + i % 3, i);
+        }
+        for (int i = 3; i < 13; i++) {
+            map.remove(i * 16 + i % 3);
+        }
+        return map;
+    }
+
+    private static String endOf(Map<Object, Object> map) {
+        map.put(17, 1);
+        map.put(32, 2);
+        map.put(1, 3);
+        return map.toString();
+    }
+
+    private interface Read {
+        Object from(Properties properties);
+    }
+
+    private static String outcome(Properties properties, Read read) {
+        try {
+            return String.valueOf(read.from(properties));
+        } catch (NullPointerException e) {
+            return "NPE " + e.getMessage();
+        }
+    }
+
+    private static Properties setEach(Properties properties, String... keys) {
+        for (String key : keys) {
+            properties.setProperty(key, "v" + key);
+        }
+        return properties;
+    }
+
+    private static <M extends Map<Object, Object>> M oneEntry(M map) {
+        map.put("a", "b");
+        return map;
+    }
+
+    public static String idLastRun() { return idRun(new ConcurrentHashMap<>(2), new Object(), 2, 0, 8); }
+    public static String idEnumLastRun() { return idRun(new ConcurrentHashMap<>(2), Color.RED, 2, 0, 8); }
+    public static String idSingleNodes() { return idRun(new ConcurrentHashMap<>(2), new Object(), 0, 0, 1); }
+    public static String idSplitApart() { return idRun(new ConcurrentHashMap<>(2), new Object(), 2, 0, 4); }
+    public static String idHashMapFullBin() { return idRun(new HashMap<>(), new Object(), 8, 0, 16, 32, 48, 64, 80, 96, 112); }
+    public static String idHashMapShortBin() { return idRun(new HashMap<>(), new Object(), 0, 0, 16, 32, 48, 64, 80); }
+    public static String idFullBin() { return idRun(new ConcurrentHashMap<>(), new Object(), 0, 0, 16, 32, 48, 64, 80, 96, 112); }
+    public static String idReplaceInFullBin() { Map<Object,Object> m = new ConcurrentHashMap<>(); Object k = new Object(); for (int i = 0; i < 7; i++) m.put(16 * i, "v"); m.put(k, "o"); m.put(k, "w"); m.remove(k); return m.toString(); }
+    public static String idLinked() { return idRun(new LinkedHashMap<>(), new Object(), 0, 0, 16, 32, 48, 64, 80, 96, 112); }
+    public static String idHashtable() { return idRun(new Hashtable<>(), new Object(), 0, 0, 16, 32, 48, 64, 80, 96, 112, 128); }
+    public static String wrapForEach() { Map<Object,Object> m = new Hashtable<>(); Map<Object,Object> w = Collections.synchronizedMap(m); putEach(m, "k17", "k1", "k9", "a", "zz"); return eachEntry(w); }
+    public static String wrapEnumCopy() { Map<Object,Object> m = new Hashtable<>(); Map<Object,Object> w = Collections.unmodifiableMap(m); putEach(m, Color.RED, Color.GREEN, Color.BLUE); return new LinkedHashMap<>(w).toString(); }
+    public static String wrapEnumText() { Map<Object,Object> m = new ConcurrentHashMap<>(); Map<Object,Object> w = Collections.unmodifiableMap(m); putEach(m, Color.RED, Color.GREEN, Color.BLUE); return w.toString(); }
+    public static String wrapProperties() { Properties p = new Properties(); Map<Object,Object> w = Collections.unmodifiableMap(p); p.setProperty("k17", "a"); p.setProperty("k1", "b"); p.setProperty("k9", "c"); return w + " " + eachEntry(w); }
+    public static String wrapSetCopy() { Set<Object> m = new HashSet<>(); Set<Object> w = Collections.synchronizedSet(m); m.add(Color.RED); m.add(Color.GREEN); m.add(Color.BLUE); return new ArrayList<>(w).toString(); }
+    public static String wrapHashMapForEach() { Map<Object,Object> m = new HashMap<>(); Map<Object,Object> w = Collections.unmodifiableMap(m); putEach(m, Color.RED, Color.GREEN, Color.BLUE); return eachEntry(w); }
+    public static String sizeNoCapacity() { return bySize(new ConcurrentHashMap<>(0, .25f)); }
+    public static String sizeTinyLoad() { return two(new ConcurrentHashMap<Object,Object>(0, .01f), 4); }
+    public static String sizeEmptyCopy() { return bySize(new ConcurrentHashMap<>(new HashMap<>())); }
+    public static String sizeSetOverMap() { ConcurrentHashMap<Object,Boolean> m = new ConcurrentHashMap<>(); Set<Object> s = Collections.newSetFromMap(m); for (int i = 0; i < 13; i++) s.add(i * 16 + i % 3); for (int i = 3; i < 13; i++) s.remove(i * 16 + i % 3); s.add(17); s.add(32); return m.keySet().toString(); }
+    public static String sizeSetOverMapStrings() { ConcurrentHashMap<Object,Boolean> m = new ConcurrentHashMap<>(); Set<Object> s = Collections.newSetFromMap(m); for (int i = 0; i < 25; i++) s.add("s" + i); for (int i = 3; i < 25; i++) s.remove("s" + i); s.add("k17"); s.add("a"); return m.keySet().toString(); }
+    public static String guavaCompute() { ConcurrentMap<Object,Object> m = grownConcurrent(); m.compute(0, (k, v) -> 9); return endOf(m); }
+    public static String guavaComputeRemoves() { ConcurrentMap<Object,Object> m = grownConcurrent(); m.compute(0, (k, v) -> null); return endOf(m); }
+    public static String guavaComputeGrows() { ConcurrentMap<Object,Object> m = Maps.newConcurrentMap(); m.compute(16, (a, b) -> 1); m.compute(1, (a, b) -> 2); for (int i = 0; i < 12; i++) m.compute(i * 3, (a, b) -> 1); for (int i = 0; i < 12; i++) m.compute(i * 3, (a, b) -> null); return endOf(m); }
+    public static String guavaMerge() { ConcurrentMap<Object,Object> m = grownConcurrent(); m.merge(5, 1, (a, b) -> 9); return endOf(m); }
+    public static String guavaTree() { ConcurrentMap<Object,Object> m = Maps.newConcurrentMap(); for (int i = 0; i < 80; i++) m.put(i * 1024, i); m.compute(0, (k, v) -> 9); for (int i = 3; i < 80; i++) m.remove(i * 1024); return endOf(m); }
+    public static String propsGetNull() { Properties p = new Properties(); return outcome(p, q -> q.get(null)); }
+    public static String propsPutNull() { Properties p = new Properties(); return outcome(p, q -> q.put(null, "a")); }
+    public static String propsGetPropertyNull() { Properties p = new Properties(new Properties()); return outcome(p, q -> q.getProperty(null)); }
+    public static String propsEmptyDefaults() { Properties p = new Properties(new Properties()); return outcome(p, q -> q.size() + " " + q.isEmpty() + q); }
+    public static String propsEmptyKeys() { Properties p = new Properties(new Properties()); return outcome(p, q -> ((Map<Object,Object>) q).keySet()); }
+    public static String propsEmptyEquals() { Properties p = new Properties(); return outcome(p, q -> q.equals(new HashMap<>())); }
+    public static String propsEquals() { Properties p = oneEntry(new Properties()); return "" + (p.equals(Map.of("a", "b"))); }
+    public static String propsDefaultsFilledLater() { Properties d = new Properties(100); Properties p = new Properties(d); setEach(d, "k0", "k11", "k22", "k33", "k44", "k55", "k66", "k77", "k88", "k99", "k100", "k111", "k122", "k133"); return outcome(p, q -> q.stringPropertyNames()); }
+    public static String propsDefaultsChain() { Properties d0 = new Properties(1); Properties d = new Properties(d0); Properties p = new Properties(d); setEach(d0, "k0", "k11", "k22", "k33", "k44", "k55", "k66", "k77", "k88", "k99", "k100", "k111", "k122", "k133"); setEach(d, "a", "b"); return outcome(p, q -> q.stringPropertyNames()); }
+    public static String propsNamesFullBin() { Properties d = new Properties(1000); setEach(d, "k0", "k11", "k22", "k33", "k44", "k55", "k66", "k77", "k88", "k99", "k100", "k111", "k122", "k133"); return outcome(d, q -> q.stringPropertyNames()); }
+    public static String propsKeySet() { Properties p = setEach(new Properties(), "k17", "k1", "k9", "a", "zz", "k2"); return outcome(p, q -> q.keySet().toString()); }
+    public static String propsValues() { Properties p = setEach(new Properties(), "k17", "k1", "k9", "a", "zz", "k2"); return outcome(p, q -> q.values().toString()); }
+    public static String propsKeySetCopy() { Properties p = setEach(new Properties(), "k17", "k1", "k9", "a", "zz", "k2"); return outcome(p, q -> new ArrayList<>(q.keySet())); }
+    public static String propsKeySetLater() { Properties p = oneEntry(new Properties()); Set<Object> keys = p.keySet(); p.setProperty("n", "1"); return keys.toString(); }
+    public static String propsEmptyEntriesLater() { Properties p = new Properties(); Set<Map.Entry<Object,Object>> entries = p.entrySet(); p.setProperty("n", "1"); return entries.toString(); }
+    public static String idKeyChurnShort() { return churn(6); }
+    public static String idKeyChurnFull() { return churn(8); }
+    private static String churn(int ints) {
+        ConcurrentHashMap<Object,Object> m = new ConcurrentHashMap<>(64);
+        for (int i = 0; i < ints; i++) m.put(i * 128, i);
+        Object key = new Object();
+        for (int i = 0; i < 50; i++) { m.put(key, i); m.remove(key); }
+        return m.keySet().toString();
+    }
+    public static String propsDefaultsTree() { Properties d = setEach(new Properties(), "k17", "k1"); for (int i = 0; i < 80; i++) d.put(i * 1024, "x"); Properties p = new Properties(d); return outcome(p, q -> q.stringPropertyNames()); }
 
     // Writes `java25.txt`: one `row=answer` line per name in the arguments.
     public static void main(String[] rows) throws Exception {

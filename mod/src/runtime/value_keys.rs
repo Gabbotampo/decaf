@@ -20,8 +20,8 @@
 //!   node twice.
 //!
 //! The stored hash is the one the key had when it was put, kept in a
-//! [`HashTable`] used as an index only: the host's list, and so the order
-//! these collections iterate in, is left as it was. A key that another path
+//! [`HashTable`]. For the maps it is also the JDK's table, whose order the
+//! host's list is kept in; a `CopyOnWriteArraySet` keeps its own. A key that another path
 //! put into the list (a method reference, `Collections.addAll`) is hashed at
 //! the next lookup when its hash runs unseen and cannot change, and is found
 //! as the same object otherwise. Strings, boxes, enum constants and objects
@@ -716,6 +716,11 @@ impl<H: Host> Runtime<'_, H> {
     /// its list being put in that order where it is known. `None`: it is no
     /// map this module lays out.
     pub(crate) fn laid_out_unknown(&mut self, map: &Value) -> Result<Option<bool>, NativeError> {
+        // A `Collections` wrapper is walked as the map behind it is.
+        if self.collection_uncertain(map) {
+            return Ok(None);
+        }
+        let map = &self.root_map_of_view(map.clone()).0;
         let Some(target) = self
             .value_target(map)
             .filter(|target| target.rule.and_then(KeyRule::layout).is_some())
@@ -1235,6 +1240,10 @@ impl<H: Host> Runtime<'_, H> {
         if unknown == Some(true) && !hash_collections::order_insensitive(&r.name) {
             return self.count_and_continue(r);
         }
+        // `stringPropertyNames` walks the defaults too: each in its own order.
+        if r.name == "stringPropertyNames" && self.defaults_order_unknown(receiver)? {
+            return self.count_and_continue(r);
+        }
         match r.name.as_str() {
             "putAll" | "addAll" | "containsAll" | "removeAll" | "retainAll" | "equals" => {}
             // A single key or value: nothing to do (and no collection to
@@ -1300,6 +1309,24 @@ impl<H: Host> Runtime<'_, H> {
             return self.count_and_continue(r);
         }
         answer
+    }
+
+    /// Puts every table `properties` falls back on in its order; `true` when
+    /// one of those orders is unknown.
+    fn defaults_order_unknown(&mut self, properties: &Value) -> Result<bool, NativeError> {
+        let mut unknown = false;
+        let mut seen = std::collections::HashSet::new();
+        let mut current = expect_ref(properties).cloned();
+        while let Some(marker) = current
+            && seen.insert(marker.clone())
+        {
+            current = self.host.properties_defaults_of(&marker);
+            if let Some(defaults) = &current {
+                let defaults = crate::runtime::jar_object::stored_value(defaults);
+                unknown |= self.laid_out_unknown(&defaults)? == Some(true);
+            }
+        }
+        Ok(unknown)
     }
 
     /// Whether the call is one of a `Hashtable` that compares by the stored
@@ -1470,6 +1497,12 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(true);
         }
         if self.asks_stored_values(&target.list, name, args) {
+            return Ok(true);
+        }
+        // The host compares a `Properties` by identity.
+        if name == "equals"
+            && self.host_collection_class(&target.list).as_deref() == Some("java/util/Properties")
+        {
             return Ok(true);
         }
         // `putAll` into a map that takes no `null`.

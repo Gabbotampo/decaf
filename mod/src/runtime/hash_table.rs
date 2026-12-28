@@ -206,7 +206,9 @@ impl HashTable {
             (Layout::HashMap, capacity) => return Self::new(capacity, load_factor),
             (Layout::Concurrent | Layout::Weak, None) => DEFAULT_CAPACITY as i64,
             (Layout::Concurrent, Some(cap)) => {
-                table_size_for((1.0 + f64::from(cap as f32 / load_factor)) as i64).into()
+                // Java sizes for at least one writer (`concurrencyLevel`).
+                let cap = cap.max(1) as f32;
+                table_size_for((1.0 + f64::from(cap / load_factor)) as i64).into()
             }
             (Layout::Hashtable, None) => 11,
             (Layout::Hashtable, Some(cap)) => i64::from(cap.max(1)),
@@ -570,6 +572,11 @@ impl HashTable {
             }
             bins[index + if last { old } else { 0 }].extend(kept);
         }
+        // An unplaced key may have ended the old bin's last run elsewhere,
+        // and so turned around two nodes that share a new bin.
+        if !self.unplaced.is_empty() && bins.iter().any(|bin| bin.len() > 1) {
+            self.tainted = true;
+        }
         self.bins = bins;
         Ok(())
     }
@@ -613,6 +620,9 @@ impl HashTable {
                 self.bins[bin].insert(0, node);
             }
         } else {
+            if self.layout == Layout::Concurrent {
+                self.unplaced_joins(TREEIFY_THRESHOLD);
+            }
             self.unplaced.insert(marker, key.clone());
         }
         let size = self.len() as i64;
@@ -631,7 +641,13 @@ impl HashTable {
     /// The nodes a `ConcurrentHashMap` write passes in the bin of `hash`: up
     /// to the node `found`, or all of them. 0 for the other layouts, whose
     /// writes only look at a bin's length when they add to it.
-    pub(crate) fn nodes_walked(&self, hash: Option<i32>, found: Option<&str>) -> usize {
+    pub(crate) fn nodes_walked(&mut self, hash: Option<i32>, found: Option<&str>) -> usize {
+        // An unplaced key's own bin is not known: the longest one may be it.
+        if self.layout == Layout::Concurrent
+            && found.is_some_and(|marker| self.unplaced.contains_key(marker))
+        {
+            self.unplaced_joins(TREEIFY_THRESHOLD - 1);
+        }
         let hash = match found {
             Some(marker) => self.stored_hash(marker),
             None => hash,
@@ -650,7 +666,11 @@ impl HashTable {
     /// also when it only replaced or removed a value: at 8 the table grows,
     /// or the bin becomes a tree.
     pub(crate) fn after_walk(&mut self, walked: usize) -> Result<(), NativeError> {
-        if self.layout != Layout::Concurrent || walked < TREEIFY_THRESHOLD {
+        if self.layout != Layout::Concurrent {
+            return Ok(());
+        }
+        self.near_limit(walked, TREEIFY_THRESHOLD);
+        if walked < TREEIFY_THRESHOLD {
             return Ok(());
         }
         if self.bins.len() < MIN_TREEIFY_CAPACITY {
@@ -658,6 +678,27 @@ impl HashTable {
         }
         self.treeified = true;
         Ok(())
+    }
+
+    /// An unplaced key may sit in any bin. Where the `held` nodes of a bin
+    /// are below `limit` but reach it with the unplaced keys, whether Java
+    /// resized the table or built a tree there is not known, nor the order
+    /// afterwards.
+    fn near_limit(&mut self, held: usize, limit: usize) {
+        if !self.linked && held < limit && held + self.unplaced.len() >= limit {
+            self.tainted = true;
+        }
+    }
+
+    /// [`Self::near_limit`] for one more unplaced key, which may join the
+    /// longest bin.
+    fn unplaced_joins(&mut self, limit: usize) {
+        if !self.linked
+            && !self.tainted
+            && self.bins.iter().map(Vec::len).max().unwrap_or(0) + self.unplaced.len() >= limit
+        {
+            self.tainted = true;
+        }
     }
 
     /// `treeifyBin`: a table below 64 bins resizes instead.
@@ -763,10 +804,12 @@ impl HashTable {
                 key: key.clone(),
                 hash: spread,
             });
+            self.near_limit(held, TREEIFY_THRESHOLD);
             if held >= TREEIFY_THRESHOLD {
                 self.treeify_bin()?;
             }
         } else {
+            self.unplaced_joins(TREEIFY_THRESHOLD);
             self.unplaced.insert(marker, key.clone());
         }
         if size + 1 > self.threshold {
@@ -808,10 +851,12 @@ impl HashTable {
                     hash: spread,
                 },
             );
+            self.near_limit(held, TREEIFY_THRESHOLD - 1);
             if held >= TREEIFY_THRESHOLD - 1 {
                 self.treeify_bin()?;
             }
         } else {
+            self.unplaced_joins(TREEIFY_THRESHOLD - 1);
             self.unplaced.insert(marker, key.clone());
         }
         Ok(())

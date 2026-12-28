@@ -838,15 +838,13 @@ impl<H: Host> Runtime<'_, H> {
         marker: &str,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let answer = if r.name == "replaceAll" {
+        // The table stays, with its size: the caller's `resync_hash_table`
+        // takes in what changed.
+        if r.name == "replaceAll" {
             self.other_map_replace_all_run(r, map, marker, OtherMapKind::ConcurrentHashMap, args)
         } else {
             self.other_map_compute(r, map, marker, OtherMapKind::ConcurrentHashMap, args)
-        };
-        // Drop any cached hash table mirror so the next `resync_hash_table`
-        // rebuilds cleanly from the updated entries.
-        let _ = self.host.take_hash_table(marker);
-        answer
+        }
     }
 
     /// `keySet().removeIf(Predicate)`, `values().removeIf(Predicate)`, and

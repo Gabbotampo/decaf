@@ -668,6 +668,7 @@ impl<H: Host> Runtime<'_, H> {
                 tainted_argument = true;
                 continue;
             }
+            let arg = &self.root_map_of_view(arg.clone()).0;
             if self.hash_table_kind(arg).is_none() {
                 tainted_argument |= self.laid_out_unknown(arg)? == Some(true);
                 continue;
@@ -687,6 +688,14 @@ impl<H: Host> Runtime<'_, H> {
         }
         let Some(kind) = receiver_kind else {
             if tainted_argument && self.shows_argument_order(r) {
+                return self.count_and_continue(r);
+            }
+            // A wrapper walks the table behind it.
+            if let Some(receiver) = receiver.filter(|_| matches!(opcode, 0xb6 | 0xb7 | 0xb9))
+                && !order_insensitive(&r.name)
+                && self.root_map_of_view(receiver.clone()).0 != *receiver
+                && self.table_order_unknown(receiver)?
+            {
                 return self.count_and_continue(r);
             }
             // The maps and sets that are no `HashMap` (`value_keys.rs`).
@@ -758,15 +767,18 @@ impl<H: Host> Runtime<'_, H> {
             }
             return self.construct_hash_collection(r, receiver, &marker, kind, args);
         }
+        self.resync_hash_table(receiver)?;
         if is_concurrent_hash_map
             && matches!(
                 r.name.as_str(),
                 "computeIfAbsent" | "computeIfPresent" | "compute" | "merge" | "replaceAll"
             )
         {
-            return self.invoke_concurrent_hash_map_callback(r, receiver, &marker, args);
+            let answer = self.invoke_concurrent_hash_map_callback(r, receiver, &marker, args);
+            // The table takes in each write before the next one changes it.
+            self.resync_hash_table(receiver)?;
+            return answer;
         }
-        self.resync_hash_table(receiver)?;
         if kind.map
             && matches!(
                 r.name.as_str(),
@@ -899,19 +911,7 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(None);
         }
-        if let Some(kind) = self.hash_table_kind(receiver) {
-            self.resync_hash_table(receiver)?;
-            let table = self.take_table(&marker, kind);
-            let unknown = table.order_unknown();
-            if unknown {
-                self.host
-                    .mark_nondeterministic("java-random-hash-collection-order");
-            }
-            self.host.store_hash_table(&marker, table);
-            if unknown {
-                self.host.unknown_operand_call(r)?;
-            }
-        } else if self.laid_out_unknown(receiver)? == Some(true) {
+        if self.table_order_unknown(receiver)? {
             self.host.unknown_operand_call(r)?;
         }
         let copy = self.host.invoke_instance(r, receiver, args)?;
@@ -925,6 +925,8 @@ impl<H: Host> Runtime<'_, H> {
     /// Whether `value` is a hash collection walked in an order Java does not
     /// fix, its list being put in order where it is known.
     pub(crate) fn table_order_unknown(&mut self, value: &Value) -> Result<bool, NativeError> {
+        // A `Collections` wrapper is walked as the collection behind it is.
+        let value = &self.root_map_of_view(value.clone()).0;
         let Some((kind, marker)) = self.hash_table_kind(value).zip(expect_ref(value)) else {
             return Ok(self.laid_out_unknown(value)? == Some(true));
         };

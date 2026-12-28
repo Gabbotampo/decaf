@@ -10,10 +10,39 @@ use javac_fixture::Fixture;
 
 const PROBE: &str = include_str!("fixtures/map_order/demo/Probe.java");
 const JAVA25: &str = include_str!("fixtures/map_order/java25.txt");
+const MAPS: &str = include_str!("fixtures/map_order/com/google/common/collect/Maps.java");
+/// Counted rows besides those named `counted*`: a key of an identity hash or a
+/// tree bin leaves their order unknown, or may have resized the table.
+const COUNTED: &[&str] = &[
+    "idLastRun",
+    "idEnumLastRun",
+    "idHashMapFullBin",
+    "idFullBin",
+    "idReplaceInFullBin",
+    "wrapEnumCopy",
+    "wrapEnumText",
+    "wrapSetCopy",
+    "wrapHashMapForEach",
+    "guavaTree",
+    "propsDefaultsTree",
+    "propsKeySet",
+    "propsValues",
+    "propsKeySetCopy",
+    "propsEmptyKeys",
+    "propsKeySetLater",
+    "propsEmptyEntriesLater",
+    "idKeyChurnFull",
+];
 
 #[test]
 fn the_maps_are_walked_in_the_order_of_their_tables() {
-    let fixture = Fixture::build("map-order", &[("demo/Probe.java", PROBE)]);
+    let fixture = Fixture::build(
+        "map-order",
+        &[
+            ("demo/Probe.java", PROBE),
+            ("com/google/common/collect/Maps.java", MAPS),
+        ],
+    );
     let mut failures = Vec::new();
     for line in JAVA25.lines() {
         let (row, java) = line.split_once('=').unwrap();
@@ -32,7 +61,7 @@ fn the_maps_are_walked_in_the_order_of_their_tables() {
             .map(|(call, _)| call)
             .collect();
         let exact = matches!(&answer, Ok(Value::Ref(Some(text))) if text == java);
-        let right = if row.starts_with("counted") {
+        let right = if row.starts_with("counted") || COUNTED.contains(&row) {
             !counted.is_empty()
         } else {
             exact && counted.is_empty()
@@ -43,6 +72,6 @@ fn the_maps_are_walked_in_the_order_of_their_tables() {
             ));
         }
     }
-    assert_eq!(JAVA25.lines().count(), 57);
+    assert_eq!(JAVA25.lines().count(), 101);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -90,6 +90,11 @@ impl<H: Host> Runtime<'_, H> {
             Some(receiver) if crate::runtime::jar_object::is_object(receiver) => receiver,
             _ => return Ok(None),
         };
+        // Asking for the order puts the list of the collection behind a wrapper
+        // in it, so it is asked before the values are read.
+        if r.name == "forEach" && self.table_order_unknown(receiver)? {
+            self.host.unknown_operand_call(r)?;
+        }
         let values = match runtime_collection_values(self.host, receiver) {
             Ok(values) => values,
             // A marker that is not a collection keeps the normal dispatch (a

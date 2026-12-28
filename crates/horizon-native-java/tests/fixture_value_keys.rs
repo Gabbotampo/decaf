@@ -20,7 +20,7 @@ const EXPECTED: &str = include_str!("fixtures/value_keys/expected.txt");
 /// `containsKey` calls, jar code that changes the collection it is a key of,
 /// entries whose members are not modelled, a changed key,
 /// members that can throw or write, and unmodelled iteration orders.
-const COUNTED: [&str; 21] = [
+const COUNTED: [&str; 18] = [
     "sharedHash",
     "bigKeys",
     "subclassedGet",
@@ -37,11 +37,8 @@ const COUNTED: [&str; 21] = [
     "sAtValues",
     "sCastValues",
     "sNulValues",
-    "bPutHt",
     "qEmptyRemove",
     "immMut",
-    "wDirectNew",
-    "wUmPut",
 ];
 
 fn run(fixture: &Fixture, method: &str) -> (Result<Value, NativeError>, Vec<String>) {

@@ -1041,7 +1041,7 @@ impl StdHost {
                 // The `put` may resize the table under the iterator that gave this entry.
                 let marker = crate::runtime::collection_item_marker(&state.key);
                 if let Some(table) = self.hash_tables.get_mut(&map)
-                    && table.nodes_walked(None, Some(&marker))
+                    && table.nodes_walked(None, Some(&marker)) + table.unplaced.len()
                         >= crate::runtime::hash_table::TREEIFY_THRESHOLD
                 {
                     table.treeified = true;
