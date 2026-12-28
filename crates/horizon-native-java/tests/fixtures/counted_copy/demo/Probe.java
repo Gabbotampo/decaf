@@ -1,6 +1,8 @@
 package demo;
 
+import com.google.gson.Gson;
 import java.util.*;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.*;
 import java.util.stream.Stream;
@@ -21,6 +23,20 @@ public class Probe {
   static class OwnSize extends ArrayList<Object> {
     OwnSize(Collection<?> source) { super(source); }
     @Override public int size() { return 42; }
+  }
+
+  static class VectorList extends Vector<Object> {
+    VectorList(Collection<?> source) { super(source); }
+  }
+
+  static class LoggingList extends ArrayList<Object> {
+    LoggingList(Collection<?> source) { super(source); }
+    @Override public boolean add(Object value) { FIELD = value; return super.add(value); }
+  }
+
+  static class OwnCollection extends AbstractCollection<Object> {
+    @Override public Iterator<Object> iterator() { return List.<Object>of("a").iterator(); }
+    @Override public int size() { return 1; }
   }
 
   static Collection<Object> view(Object... elements) {
@@ -420,6 +436,113 @@ public class Probe {
     List<Object> o = new ArrayList<>(); o.add(copy()); return o.toString();
   }
 
+  public static String syncUnmodifiableMutators() {
+    List<Object> c = copy(); List<Object> s = Collections.synchronizedList(Collections.unmodifiableList(c)); List<Object> u = Collections.unmodifiableList(Collections.synchronizedList(c)); Consumer<Object> add = s::add; return thrown(() -> s.add("x")) + thrown(() -> Collections.addAll(s, "r")) + thrown(() -> s.clear()) + thrown(() -> u.clear()) + thrown(() -> add.accept("x"));
+  }
+
+  public static String syncUnmodifiableKept() {
+    List<Object> c = copy(); try { Collections.synchronizedList(Collections.unmodifiableList(c)).clear(); } catch (UnsupportedOperationException e) {} return "" + (Collections.synchronizedList(c).add("x") && c != null);
+  }
+
+  public static String addAllCaughtHere() {
+    List<Object> c = copy(); try { Collections.addAll(Collections.unmodifiableList(c), "r"); return "added"; } catch (UnsupportedOperationException e) { return "UOE"; }
+  }
+
+  public static String bulkNull() {
+    List<Object> c = copy(); List<Object> l = new LinkedList<>(view("b")); Predicate<Collection<Object>> ref = c::removeAll; String r = ""; for (Runnable call : new Runnable[] {() -> c.addAll(null), () -> c.addAll(0, null), () -> c.removeAll(null), () -> c.retainAll(null), () -> c.containsAll(null), () -> l.addAll(null), () -> ref.test(null)}) { try { call.run(); r += "ran "; } catch (NullPointerException e) { r += "NPE "; } } return r;
+  }
+
+  public static String clearedVectorSubclass() {
+    List<Object> c = new VectorList(view("b")); c.clear(); try { return "" + c.remove(0); } catch (ArrayIndexOutOfBoundsException e) { return "AIOOBE"; }
+  }
+
+  public static String clearedGson() {
+    List<Object> c = copy(); c.clear(); return new Gson().toJson(c);
+  }
+
+  public static String priorityQueueOfCopy() {
+    return "" + new PriorityQueue<>(copy()).size();
+  }
+
+  public static String blockingQueueOfCopy() {
+    return "" + new ArrayBlockingQueue<>(5, false, copy()).size();
+  }
+
+  public static String queueNotRead() {
+    new PriorityQueue<>(copy()); return "made";
+  }
+
+  public static String addAllOverridingAdd() {
+    return "" + Collections.addAll(new LoggingList(view("b")), "x");
+  }
+
+  public static String addAllOverridingThroughView() {
+    return "" + Collections.addAll(Collections.synchronizedList(new LoggingList(view("b"))), "x");
+  }
+
+  static class PlacingList extends ArrayList<Object> {
+    PlacingList(Collection<?> source) { super(source); }
+    @Override public void add(int index, Object value) { FIELD = value; super.add(index, value); }
+  }
+
+  public static String syncOverridingAdd() {
+    FIELD = null;
+    List<Object> list = Collections.synchronizedList(new LoggingList(view("b")));
+    return "" + list.add("x") + FIELD;
+  }
+
+  public static String twiceSyncOverridingAdd() {
+    FIELD = null;
+    List<Object> list =
+        Collections.synchronizedList(Collections.synchronizedList(new LoggingList(view("b"))));
+    return "" + list.add("x") + FIELD;
+  }
+
+  public static String refSyncOverridingAdd() {
+    FIELD = null;
+    List<Object> list = Collections.synchronizedList(new LoggingList(view("b")));
+    Function<Object, Boolean> add = list::add;
+    return "" + add.apply("x") + FIELD;
+  }
+
+  public static String addFirstCallingOwnAdd() {
+    FIELD = null;
+    new PlacingList(view("b")).addFirst("x");
+    return "" + FIELD;
+  }
+
+  public static String bulkJarCollection() {
+    return "" + copy().addAll(new OwnCollection());
+  }
+
+  public static String bulkUnknownSource() {
+    return "" + copy().removeAll(view("q"));
+  }
+
+  public static String concatCopy() {
+    return "" + copy();
+  }
+
+  public static String gsonText() {
+    return new Gson().toJson(copy());
+  }
+
+  public static String gsonTree() {
+    return new Gson().toJsonTree(copy()).toString();
+  }
+
+  public static String gsonNested() {
+    return new Gson().toJson(Map.of("k", copy()));
+  }
+
+  public static String gsonSubclass() {
+    return new Gson().toJson(new CopyList(view("b")));
+  }
+
+  public static String gsonView() {
+    return new Gson().toJson(Collections.synchronizedList(copy()));
+  }
+
   static final String[] NAMES = {
     "listNotUsed",
     "identityNotUsed",
@@ -510,7 +633,30 @@ public class Probe {
     "addAllThroughView",
     "searchPastValues",
     "otherListCompared",
-    "containerText"
+    "containerText",
+    "syncUnmodifiableMutators",
+    "syncUnmodifiableKept",
+    "addAllCaughtHere",
+    "bulkNull",
+    "clearedVectorSubclass",
+    "clearedGson",
+    "priorityQueueOfCopy",
+    "blockingQueueOfCopy",
+    "queueNotRead",
+    "addAllOverridingAdd",
+    "addAllOverridingThroughView",
+    "syncOverridingAdd",
+    "twiceSyncOverridingAdd",
+    "refSyncOverridingAdd",
+    "addFirstCallingOwnAdd",
+    "bulkJarCollection",
+    "bulkUnknownSource",
+    "concatCopy",
+    "gsonText",
+    "gsonTree",
+    "gsonNested",
+    "gsonSubclass",
+    "gsonView"
   };
 
   public static void main(String[] args) throws Exception {

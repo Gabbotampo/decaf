@@ -3529,7 +3529,7 @@ pub trait Host {
 
     /// Give the list `marker`, built by a counted copy constructor, unknown
     /// contents produced by `call` (#745).
-    fn hold_unknown_contents(&mut self, _marker: &str, _call: MethodRef) {}
+    fn hold_unknown_contents(&mut self, _marker: &str, _list_class: &str, _call: MethodRef) {}
 
     /// The call that produced the unknown contents `marker` reads, if any.
     fn unknown_contents(&self, _marker: &str) -> Option<MethodRef> {
@@ -3537,6 +3537,11 @@ pub trait Host {
     }
 
     fn has_unknown_contents(&self) -> bool {
+        false
+    }
+
+    /// Whether `marker` reads such contents through an unmodifiable view.
+    fn unknown_contents_unmodifiable(&self, _marker: &str) -> bool {
         false
     }
 
@@ -4770,9 +4775,9 @@ pub struct StdHost {
     /// Collections tainted by a counted host fallback (`#598`), checked on
     /// every subsequent host or runtime read.
     uncertain_collections: BTreeSet<String>,
-    /// Lists a counted copy constructor built, each with the call that
-    /// produced their contents (#745, `unknown_contents.rs`).
-    unknown_contents: BTreeMap<String, MethodRef>,
+    /// Lists a counted copy constructor built, each with its JDK list class
+    /// and the call that produced their contents (#745, `unknown_contents.rs`).
+    unknown_contents: BTreeMap<String, (String, MethodRef)>,
     saturated_generation: Option<u64>,
     /// `subList` copies and where they sit in their parents.
     sub_lists: BTreeMap<String, mod_count::SubListLink>,
@@ -10470,16 +10475,22 @@ impl Host for StdHost {
         !self.uncertain_collections.is_empty()
     }
 
-    fn hold_unknown_contents(&mut self, marker: &str, call: MethodRef) {
-        self.unknown_contents.insert(marker.to_owned(), call);
+    fn hold_unknown_contents(&mut self, marker: &str, list_class: &str, call: MethodRef) {
+        self.unknown_contents
+            .insert(marker.to_owned(), (list_class.to_owned(), call));
     }
 
     fn unknown_contents(&self, marker: &str) -> Option<MethodRef> {
-        self.unknown_contents_root(marker).map(|(_, call)| call)
+        self.unknown_contents_root(marker).map(|(_, call, _)| call)
     }
 
     fn has_unknown_contents(&self) -> bool {
         !self.unknown_contents.is_empty()
+    }
+
+    fn unknown_contents_unmodifiable(&self, marker: &str) -> bool {
+        self.unknown_contents_root(marker)
+            .is_some_and(|(_, _, unmodifiable)| unmodifiable)
     }
 
     fn clear_unknown_contents_of(&mut self, marker: &str) {
@@ -10487,7 +10498,7 @@ impl Host for StdHost {
     }
 
     fn note_unknown_append(&mut self, marker: &str) {
-        if let Some((target, _)) = self.unknown_contents_root(marker) {
+        if let Some((target, _, _)) = self.unknown_contents_root(marker) {
             let stamp = self.mod_stamp(&target).bumped(false);
             self.store_mod_stamp(&target, stamp);
         }
@@ -32292,8 +32303,13 @@ impl<H: Host> Runtime<'_, H> {
         stack: &mut Vec<Value>,
     ) -> Result<bool, NativeError> {
         let opaque_argument = args.iter().any(is_unknown_value);
-        // Lists a counted copy constructor built (#745).
-        let unknown_contents = self.host.has_unknown_contents();
+        // A list a counted copy constructor built, as receiver or argument
+        // (#745).
+        let unknown_contents = self.host.has_unknown_contents()
+            && receiver
+                .into_iter()
+                .chain(args)
+                .any(|value| self.unknown_contents_of(value).is_some());
         if !opaque_argument
             && !unknown_contents
             && (!unknown_observation::observes(r) || !self.host.has_unknown_values())
@@ -32306,6 +32322,8 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(false);
         };
         if selected_jar_body.is_some()
+            || (unknown_contents
+                && receiver.is_some_and(|view| self.synchronized_runs_jar_body(r, view, args)))
             || self
                 .dispatch_owner(r, opcode, receiver)
                 .is_some_and(|(owner, jar)| {
@@ -32390,7 +32408,7 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(key) = receiver.and_then(jar_object::object_key)
             && let Some(call) = args.iter().find_map(unknown_value_call)
         {
-            self.host.hold_unknown_contents(key, call);
+            self.host.hold_unknown_contents(key, &r.owner, call);
         }
         if return_desc(&r.descriptor) != "V" {
             stack.push(if return_desc(&r.descriptor).starts_with(['L', '[']) {
@@ -41206,7 +41224,10 @@ impl<H: Host> Runtime<'_, H> {
         {
             frame_modified_identity = true;
         }
-        if self.dispatch_unknown_arguments(&r, op, receiver.as_ref(), &args, stack)? {
+        if invoke_or_catch!(
+            at,
+            self.dispatch_unknown_arguments(&r, op, receiver.as_ref(), &args, stack)
+        ) {
             return Ok((InvokeFrameStep::Continue, pc, frame_modified_identity));
         }
         if self.check_shape_probes

@@ -777,7 +777,12 @@ impl<H: Host> Runtime<'_, H> {
     /// (constructor, static method, or virtual/interface override). Those must
     /// execute their bytecode rather than be swallowed as host collection reads.
     #[inline(never)]
-    fn resolves_to_jar_body(&self, r: &MethodRef, op: u8, receiver: Option<&Value>) -> bool {
+    pub(crate) fn resolves_to_jar_body(
+        &self,
+        r: &MethodRef,
+        op: u8,
+        receiver: Option<&Value>,
+    ) -> bool {
         match op {
             0xb7 | 0xb8 => self
                 .member_owner(&r.owner, &r.name, &r.descriptor)

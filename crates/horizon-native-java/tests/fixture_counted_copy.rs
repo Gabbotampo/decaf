@@ -11,8 +11,24 @@ const PROBE: &str = include_str!("fixtures/counted_copy/demo/Probe.java");
 
 const JAVA25: &str = include_str!("fixtures/counted_copy/java25.txt");
 
+// Signatures of gson-2.14.0, so that only `demo/` ships and the host's model runs.
+const GSON: &str = r#"package com.google.gson;
+public final class Gson {
+ public Gson(){throw new AssertionError();}
+ public String toJson(Object src){throw new AssertionError();}
+ public JsonElement toJsonTree(Object src){throw new AssertionError();}
+}"#;
+const ELEMENT: &str = "package com.google.gson; public abstract class JsonElement {}";
+
 fn fixture() -> javac_fixture::Fixture {
-    javac_fixture::Fixture::build("counted-copy", &[("demo/Probe.java", PROBE)])
+    javac_fixture::Fixture::build(
+        "counted-copy",
+        &[
+            ("com/google/gson/Gson.java", GSON),
+            ("com/google/gson/JsonElement.java", ELEMENT),
+            ("demo/Probe.java", PROBE),
+        ],
+    )
 }
 
 fn expected(name: &str) -> &str {
@@ -76,6 +92,14 @@ fn an_unread_or_cleared_copy_answers_as_java() {
         "answersWithoutContents",
         "addAllThroughView",
         "searchPastValues",
+        "syncUnmodifiableMutators",
+        "syncUnmodifiableKept",
+        "addAllCaughtHere",
+        "bulkNull",
+        "clearedVectorSubclass",
+        "clearedGson",
+        "syncOverridingAdd",
+        "twiceSyncOverridingAdd",
     ] {
         assert_eq!(fixture.text(method), expected(method), "{method}");
     }
@@ -140,6 +164,21 @@ fn a_read_of_unknown_contents_refuses_naming_the_producing_call() {
         ("linkedCopyOfCopy", "synchronizedCollection"),
         ("vectorCopyOfCopy", "synchronizedCollection"),
         ("copyOnWriteCopyOfCopy", "synchronizedCollection"),
+        ("priorityQueueOfCopy", "synchronizedCollection"),
+        ("blockingQueueOfCopy", "synchronizedCollection"),
+        ("queueNotRead", "synchronizedCollection"),
+        ("addAllOverridingAdd", "synchronizedCollection"),
+        ("addAllOverridingThroughView", "synchronizedCollection"),
+        ("refSyncOverridingAdd", "synchronizedCollection"),
+        ("addFirstCallingOwnAdd", "synchronizedCollection"),
+        ("bulkJarCollection", "synchronizedCollection"),
+        ("bulkUnknownSource", "synchronizedCollection"),
+        ("concatCopy", "synchronizedCollection"),
+        ("gsonText", "synchronizedCollection"),
+        ("gsonTree", "synchronizedCollection"),
+        ("gsonNested", "synchronizedCollection"),
+        ("gsonSubclass", "synchronizedCollection"),
+        ("gsonView", "synchronizedCollection"),
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         match run(&fixture, &mut host, method) {

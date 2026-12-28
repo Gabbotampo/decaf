@@ -9,9 +9,10 @@
 use super::*;
 
 impl StdHost {
-    /// The unknown list `marker` reads, through any views over it, and the call
-    /// that produced its contents.
-    pub(crate) fn unknown_contents_root(&self, marker: &str) -> Option<(String, MethodRef)> {
+    /// The unknown list `marker` reads, through any views over it, the call
+    /// that produced its contents, and whether one of those views is
+    /// unmodifiable.
+    pub(crate) fn unknown_contents_root(&self, marker: &str) -> Option<(String, MethodRef, bool)> {
         if self.unknown_contents.is_empty() {
             return None;
         }
@@ -21,12 +22,14 @@ impl StdHost {
             + self.synchronized_views.len()
             + self.reversed_views.len()
             + 1;
+        let mut unmodifiable = false;
         for _ in 0..hops_bound {
             let target = self.synchronized_target(&marker).to_owned();
-            if let Some(call) = self.unknown_contents.get(&target) {
-                return Some((target, call.clone()));
+            if let Some((_, call)) = self.unknown_contents.get(&target) {
+                return Some((target, call.clone(), unmodifiable));
             }
             marker = if let Some(Some(source)) = self.unmodifiable_collections.get(&target) {
+                unmodifiable = true;
                 source.clone()
             } else if let Some((base, _)) = self.reversed_views.get(&target) {
                 base.clone()
@@ -38,13 +41,14 @@ impl StdHost {
     }
 
     pub(crate) fn clear_unknown_contents(&mut self, marker: &str) {
-        let Some((target, _)) = self.unknown_contents_root(marker) else {
+        let Some((target, _, _)) = self.unknown_contents_root(marker) else {
             return;
         };
-        self.unknown_contents.remove(&target);
-        let class = jar_object::collection_class(&target);
-        let vector = class == "java/util/Vector";
-        let sized = vector || class == "java/util/ArrayList";
+        let Some((list_class, _)) = self.unknown_contents.remove(&target) else {
+            return;
+        };
+        let vector = list_class == "java/util/Vector";
+        let sized = vector || list_class == "java/util/ArrayList";
         self.mutable_collections.entry(target.clone()).or_default();
         if sized {
             self.mutable_collections.set_capacity(target, 0, vector);
@@ -69,14 +73,8 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     fn is_unmodifiable_view(&self, value: &Value) -> bool {
-        matches!(
-            self.host_collection_class(value).as_deref(),
-            Some(
-                "java/util/Collections$UnmodifiableCollection"
-                    | "java/util/Collections$UnmodifiableList"
-                    | "java/util/Collections$UnmodifiableRandomAccessList"
-            )
-        )
+        jar_object::object_key(value)
+            .is_some_and(|key| self.host.unknown_contents_unmodifiable(key))
     }
 
     fn is_list_value(&self, value: &Value) -> bool {
@@ -112,6 +110,62 @@ impl<H: Host> Runtime<'_, H> {
             Some(_) => None,
             None => Some(false),
         })
+    }
+
+    /// What `value` wraps through any synchronized views, or `value` itself.
+    fn synchronized_innermost(&self, value: &Value) -> Value {
+        let mut value = value.clone();
+        while let Some(wrapped) = self.host.synchronized_wrapped(&value) {
+            value = wrapped;
+        }
+        value
+    }
+
+    /// Whether `receiver` is a synchronized view whose call runs a jar class's
+    /// own method on the list it wraps. `getClass` and a view's `equals` with
+    /// itself stay on the view.
+    pub(crate) fn synchronized_runs_jar_body(
+        &self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> bool {
+        if r.name == "getClass" || (r.name == "equals" && args.first() == Some(receiver)) {
+            return false;
+        }
+        let target = self.synchronized_innermost(receiver);
+        target != *receiver && self.resolves_to_jar_body(r, 0xb6, Some(&target))
+    }
+
+    /// Whether the JDK's own append `r` on `list` calls a method that the
+    /// list's jar class overrides.
+    fn append_calls_jar_body(&self, r: &MethodRef, list: &Value) -> bool {
+        const ADD: (&str, &str) = ("add", "(Ljava/lang/Object;)Z");
+        const ADD_AT: (&str, &str) = ("add", "(ILjava/lang/Object;)V");
+        let linked = || self.value_instance_of(list, "java/util/LinkedList");
+        let (name, descriptor) = match r.name.as_str() {
+            "addFirst" if !linked() => ADD_AT,
+            "addLast" if !linked() => {
+                if self.value_instance_of(list, "java/util/concurrent/CopyOnWriteArrayList") {
+                    ADD_AT
+                } else {
+                    ADD
+                }
+            }
+            "offer" if linked() => ADD,
+            "offerFirst" | "push" if linked() => ("addFirst", "(Ljava/lang/Object;)V"),
+            "offerLast" if linked() => ("addLast", "(Ljava/lang/Object;)V"),
+            "addAll" if r.descriptor == "(Ljava/util/Collection;)Z" && linked() => {
+                ("addAll", "(ILjava/util/Collection;)Z")
+            }
+            _ => return false,
+        };
+        let called = MethodRef {
+            owner: "java/util/List".into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        };
+        self.resolves_to_jar_body(&called, 0xb6, Some(list))
     }
 
     /// A list member called on a list of unknown contents, directly, through
@@ -152,6 +206,14 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(None);
         }
+        // A jar class's own code would have to run, and would not here: the
+        // method itself behind a synchronized view, or one the append calls.
+        if (r.name.starts_with("add") || r.name.starts_with("offer") || r.name == "push")
+            && (self.synchronized_runs_jar_body(r, receiver, args)
+                || self.append_calls_jar_body(r, &self.synchronized_innermost(receiver)))
+        {
+            return refuse;
+        }
         let answer = match (r.name.as_str(), r.descriptor.as_str(), args) {
             // Making a reversed view reads nothing.
             ("getClass", _, _) | ("reversed", _, _) => return Ok(None),
@@ -178,13 +240,28 @@ impl<H: Host> Runtime<'_, H> {
                 _,
             )
             | ("add", "(ILjava/lang/Object;)V", [Value::Int(0), _]) => Value::Void,
+            (
+                "addAll" | "removeAll" | "retainAll" | "containsAll",
+                "(Ljava/util/Collection;)Z",
+                [Value::Ref(None)],
+            )
+            | ("addAll", "(ILjava/util/Collection;)Z", [Value::Int(0), Value::Ref(None)]) => {
+                return Err(NativeError::UncaughtException {
+                    class: "java/lang/NullPointerException".into(),
+                    message: None,
+                    frame: None,
+                });
+            }
+            // A source the host holds no elements for is refused too.
             ("addAll", "(Ljava/util/Collection;)Z", [source])
             | ("addAll", "(ILjava/util/Collection;)Z", [Value::Int(0), source]) => {
-                let elements = runtime_collection_values(self.host, source)?;
+                let Ok(elements) = runtime_collection_values(self.host, source) else {
+                    return refuse;
+                };
                 Value::Int(i32::from(!elements.is_empty()))
             }
             ("removeAll" | "containsAll", "(Ljava/util/Collection;)Z", [source]) => {
-                if !runtime_collection_values(self.host, source)?.is_empty() {
+                if !runtime_collection_values(self.host, source).is_ok_and(|v| v.is_empty()) {
                     return refuse;
                 }
                 Value::Int(i32::from(r.name == "containsAll"))
@@ -197,8 +274,7 @@ impl<H: Host> Runtime<'_, H> {
         Ok(Some(answer))
     }
 
-    /// The constructors and static methods that handle unknown list contents
-    /// without reading them.
+    /// The constructors and static methods given unknown list contents.
     #[inline(never)]
     #[cold]
     pub(crate) fn unknown_contents_static(
@@ -207,36 +283,61 @@ impl<H: Host> Runtime<'_, H> {
         receiver: Option<&Value>,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let Some(call) = args
-            .first()
-            .and_then(|first| self.unknown_contents_of(first))
+        let Some((index, call)) = args
+            .iter()
+            .enumerate()
+            .find_map(|(index, arg)| Some((index, self.unknown_contents_of(arg)?)))
         else {
             return Ok(None);
         };
         if r.name == "<init>"
-            && r.descriptor == "(Ljava/util/Collection;)V"
-            && is_list_owner(&r.owner)
+            && r.owner.starts_with("java/util/")
+            && r.descriptor.contains("Ljava/util/Collection;")
         {
-            // A copy of an unknown list holds the same unknown contents.
-            let Some(key) = receiver.and_then(jar_object::object_key) else {
-                return Ok(None);
+            if is_list_owner(&r.owner) {
+                // A copy of an unknown list holds the same unknown contents.
+                let Some(key) = receiver.and_then(jar_object::object_key) else {
+                    return Ok(None);
+                };
+                self.host.hold_unknown_contents(key, &r.owner, call);
+                return Ok(Some(Value::Void));
+            }
+            // A hash set counts a source it cannot read. Every other
+            // constructor taking the elements (a queue, say) is refused:
+            // without them it would pass for empty, or the list for a
+            // comparator.
+            return match r.owner.as_str() {
+                "java/util/HashSet" | "java/util/LinkedHashSet" => Ok(None),
+                _ => Err(NativeError::UnknownValueUsed { call }),
             };
-            self.host.hold_unknown_contents(key, call);
-            return Ok(Some(Value::Void));
         }
-        if r.owner == "java/util/Collections"
+        if index == 0
+            && r.owner == "java/util/Collections"
             && r.name == "addAll"
             && let Some(array) = args.get(1).and_then(crate::host_array::array_key)
             && let Some(data) = self.arrays.get(array)
-            && let Some(key) = args.first().and_then(jar_object::object_key)
+            && let Some(key) = jar_object::object_key(&args[0])
         {
             let added = !data.references().is_empty();
-            if added && self.is_unmodifiable_view(&args[0]) {
-                return Err(NativeError::UncaughtException {
-                    class: "java/lang/UnsupportedOperationException".into(),
-                    message: None,
-                    frame: None,
-                });
+            if added {
+                if self.is_unmodifiable_view(&args[0]) {
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/UnsupportedOperationException".into(),
+                        message: None,
+                        frame: None,
+                    });
+                }
+                // Java calls `add` once per element: a jar class's own `add`
+                // would have to run for each.
+                let list = self.synchronized_innermost(&args[0]);
+                let add = MethodRef {
+                    owner: "java/util/List".into(),
+                    name: "add".into(),
+                    descriptor: "(Ljava/lang/Object;)Z".into(),
+                };
+                if self.resolves_to_jar_body(&add, 0xb9, Some(&list)) {
+                    return Err(NativeError::UnknownValueUsed { call });
+                }
             }
             self.host.note_unknown_append(key);
             return Ok(Some(Value::Int(i32::from(added))));
