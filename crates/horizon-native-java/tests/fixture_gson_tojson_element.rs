@@ -230,6 +230,10 @@ const COUNTED: &[&str] = &[
     "privateStateInteger",
     "privateStateBigInteger",
     "arrayListWildLongTree",
+    "enumUnderGeneric",
+    "enumUnderWildcard",
+    "enumMapGeneric",
+    "enumFieldReadOnly",
 ];
 
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the

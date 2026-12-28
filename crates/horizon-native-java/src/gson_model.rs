@@ -1458,7 +1458,9 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 None => self.gson_jdk_superclass(file) == "java/lang/Object",
             };
+            // An enum's constant has no such fields either, but its own adapter writes a name.
             return held_is_reflective
+                && self.gson_enum_declaring_class(class).is_none()
                 && matches!(
                     self.gson_class_adapter(value, style),
                     ClassAdapter::Reflective

@@ -4174,6 +4174,11 @@ public final class Probe {
     row(b, "arrayListWildLongTree", Probe::arrayListWildLongTree);
     row(b, "modifiersPrivateAtomic", Probe::modifiersPrivateAtomic);
     row(b, "closedNullDropped", Probe::closedNullDropped);
+    row(b, "enumUnderGeneric", Probe::enumUnderGeneric);
+    row(b, "enumUnderWildcard", Probe::enumUnderWildcard);
+    row(b, "enumMapGeneric", Probe::enumMapGeneric);
+    row(b, "enumFieldReadOnly", Probe::enumFieldReadOnly);
+    row(b, "enumUnderPlain", Probe::enumUnderPlain);
     return b.toString();
   }
 
@@ -4848,6 +4853,59 @@ public final class Probe {
     jw.setSerializeNulls(false);
     jw.nullValue();
     return log + "ok";
+  }
+
+  interface Setting<T> {}
+
+  interface Bare {}
+
+  enum Constant implements Setting<String>, Bare {
+    A
+  }
+
+  static final class GenericHolder {
+    Setting<String> s = Constant.A;
+  }
+
+  static final class WildcardHolder {
+    List<? extends Bare> l = new ArrayList<>(List.of(Constant.A));
+  }
+
+  static final class MapHolder {
+    Map<String, Setting<?>> m = new HashMap<>(Map.of("k", Constant.A));
+  }
+
+  static final class ReadOnlyHolder {
+    @JsonAdapter(ReadOnly.class)
+    Bare f = Constant.A;
+  }
+
+  static final class PlainHolder {
+    Bare f = Constant.A;
+    List<Bare> l = new ArrayList<>(List.of(Constant.A));
+
+    @SuppressWarnings("rawtypes")
+    Setting raw = Constant.A;
+  }
+
+  public static String enumUnderGeneric() {
+    return new Gson().toJson(new GenericHolder());
+  }
+
+  public static String enumUnderWildcard() {
+    return new Gson().toJson(new WildcardHolder());
+  }
+
+  public static String enumMapGeneric() {
+    return new Gson().toJson(new MapHolder());
+  }
+
+  public static String enumFieldReadOnly() {
+    return new Gson().toJson(new ReadOnlyHolder());
+  }
+
+  public static String enumUnderPlain() {
+    return new Gson().toJson(new PlainHolder());
   }
 
   public static void main(String[] args) {
