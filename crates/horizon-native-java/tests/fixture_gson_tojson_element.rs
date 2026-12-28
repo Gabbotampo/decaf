@@ -236,6 +236,12 @@ const COUNTED: &[&str] = &[
     "enumFieldReadOnly",
 ];
 
+/// A JDK constructor a row calls to build the value it writes, counted wherever a program calls
+/// it: it says nothing about the write.
+fn builds_a_value(call: &str) -> bool {
+    call.starts_with("java/") && call.contains("#<init>(")
+}
+
 /// Rows whose `GsonBuilder` is given a `ToNumberPolicy` constant: the runtime does not model the
 /// constant, so the setter that receives it is counted and the row stops there
 /// (`UnknownValueUsed`), never answered with a guessed text.
@@ -605,6 +611,7 @@ fn every_probe_row_is_java_25_text_or_counted() {
             .unknown_host_calls()
             .into_iter()
             .filter(|(call, _)| !call.starts_with("com/google/gson/ToNumberPolicy#"))
+            .filter(|(call, _)| !builds_a_value(call))
             .collect();
         if COUNTED.contains(label) {
             if unknown.is_empty() {
@@ -669,6 +676,7 @@ fn counted_rows_name_the_gson_call() {
             &mut host,
         );
         let mut unknown = host.unknown_host_calls();
+        unknown.retain(|(call, _)| !builds_a_value(call));
         // A counted write taints the `StringWriter` under it, so reading it back counts too.
         if label.starts_with("badNumber") {
             unknown.retain(|(call, _)| !call.starts_with("java/io/StringWriter#toString()"));
