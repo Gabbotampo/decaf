@@ -76,6 +76,48 @@ public class Probe {
     try (Writer w = new OutputStreamWriter(Files.newOutputStream(p), StandardCharsets.UTF_16.newEncoder())) { w.write("A"); }
     return Files.readAllBytes(p).length;
   }
+  // `Objects::equals` and `Objects::hashCode` as method references: JDK 25 answers true, true,
+  // 1024, 4096 and an identity hash.
+  public static Object ref_equals_bytes() {
+    java.util.function.BiPredicate<Object, Object> eq = java.util.Objects::equals;
+    return eq.test(ByteBuffer.wrap(new byte[] {1, 2}), ByteBuffer.wrap(new byte[] {1, 2}));
+  }
+  public static Object ref_equals_chars() {
+    java.util.function.BiPredicate<Object, Object> eq = java.util.Objects::equals;
+    return eq.test(CharBuffer.wrap("ab"), CharBuffer.wrap("ab"));
+  }
+  private static int refHash(Object value) {
+    java.util.function.ToIntFunction<Object> hash = java.util.Objects::hashCode;
+    return hash.applyAsInt(value);
+  }
+  // An identity hash, which only the JVM has.
+  public static Object ref_hash_object() { return refHash(new Object()); }
+  public static Object ref_hash_bytes() { return refHash(ByteBuffer.wrap(new byte[] {1, 2})); }
+  public static Object ref_hash_chars() { return refHash(CharBuffer.wrap("ab")); }
+  public static Object ref_hash_encoder() { return refHash(StandardCharsets.UTF_8.newEncoder()); }
+  public static Object ref_hash_decoder() { return refHash(StandardCharsets.UTF_8.newDecoder()); }
+  // Closing the `InputStreamReader` under a `BufferedReader` closes what that reader reads:
+  // JDK 25 throws IOException("Stream closed") from the read.
+  private static BufferedReader closedUnder() throws Exception {
+    Path p = Paths.get("under.txt");
+    Files.writeString(p, "ABC");
+    InputStreamReader in = new InputStreamReader(Files.newInputStream(p), StandardCharsets.UTF_8.newDecoder());
+    BufferedReader reader = new BufferedReader(in);
+    in.close();
+    return reader;
+  }
+  public static Object closed_under_line() throws Exception { return closedUnder().readLine(); }
+  public static Object closed_under_read() throws Exception { return closedUnder().read(); }
+  public static Object closed_under_ready() throws Exception { return closedUnder().ready(); }
+  // A writer that is not built leaves its sink without the bytes: JDK 25 has 3 of them.
+  private static ByteArrayOutputStream written() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try (Writer w = new OutputStreamWriter(out, StandardCharsets.UTF_8.newEncoder())) { w.write("ABC"); }
+    return out;
+  }
+  public static Object sink_size() throws Exception { return written().size(); }
+  public static Object sink_bytes() throws Exception { return written().toByteArray().length; }
+  public static Object sink_text() throws Exception { return written().toString().length(); }
   public static Object writer_encoder_after_encode() throws Exception {
     CharsetEncoder e = StandardCharsets.UTF_8.newEncoder();
     e.encode(CharBuffer.wrap("x"));
@@ -571,6 +613,63 @@ fn what_the_models_do_not_cover_is_counted() {
             "{name} counted {counted:?} (answer {answer:?})"
         );
     }
+}
+
+#[test]
+fn method_references_closed_readers_and_unwritten_sinks_are_counted_where_they_are_read() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "ref_equals_bytes",
+            "java/lang/Object#equals(Ljava/lang/Object;)Z",
+        ),
+        (
+            "ref_equals_chars",
+            "java/lang/Object#equals(Ljava/lang/Object;)Z",
+        ),
+        (
+            "ref_hash_object",
+            "java/util/Objects#hashCode(Ljava/lang/Object;)I",
+        ),
+        (
+            "ref_hash_bytes",
+            "java/util/Objects#hashCode(Ljava/lang/Object;)I",
+        ),
+        (
+            "ref_hash_chars",
+            "java/util/Objects#hashCode(Ljava/lang/Object;)I",
+        ),
+        (
+            "ref_hash_encoder",
+            "java/util/Objects#hashCode(Ljava/lang/Object;)I",
+        ),
+        (
+            "ref_hash_decoder",
+            "java/util/Objects#hashCode(Ljava/lang/Object;)I",
+        ),
+        (
+            "closed_under_line",
+            "java/io/BufferedReader#readLine()Ljava/lang/String;",
+        ),
+        ("closed_under_read", "java/io/BufferedReader#read()I"),
+        ("closed_under_ready", "java/io/BufferedReader#ready()Z"),
+        ("sink_size", "java/io/ByteArrayOutputStream#size()I"),
+        (
+            "sink_bytes",
+            "java/io/ByteArrayOutputStream#toByteArray()[B",
+        ),
+        (
+            "sink_text",
+            "java/io/ByteArrayOutputStream#toString()Ljava/lang/String;",
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (name, expected) in cases {
+        let (answer, counted) = run(name);
+        if !counted.iter().any(|call| call == expected) {
+            failed.push(format!("{name} counted {counted:?} (answer {answer:?})"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[test]

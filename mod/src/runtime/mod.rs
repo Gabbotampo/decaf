@@ -31583,7 +31583,13 @@ impl<H: Host> Runtime<'_, H> {
                 if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                     return Ok(Some(answer));
                 }
-                let value = self.host.invoke(&callback.target, &values)?;
+                // `Objects::equals`, `Objects::hashCode` and the like compare and hash
+                // as the direct call does; the host alone would go by the handles.
+                let value =
+                    match self.invoke_object_methods(&callback.target, 0xb8, None, &values)? {
+                        Some(value) => value,
+                        None => self.host.invoke(&callback.target, &values)?,
+                    };
                 if let Some(token) = token {
                     self.mod_count_after(token, &value)?;
                 }

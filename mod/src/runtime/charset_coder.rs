@@ -1057,6 +1057,17 @@ pub(super) fn claim_decoder_for_reader<H: Host>(rt: &mut Runtime<'_, H>, value: 
     }
 }
 
+/// Whether `value` is a coder or a buffer of this model.
+pub(crate) fn is_coder_or_buffer(value: &Value) -> bool {
+    matches!(value, Value::Host(handle) if matches!(
+        handle.kind(),
+        HostKind::CharsetEncoder
+            | HostKind::CharsetDecoder
+            | HostKind::ByteBuffer
+            | HostKind::CharBuffer
+    ))
+}
+
 /// Whether `value` is a `CharBuffer` of this model.
 pub(crate) fn is_char_buffer(value: &Value) -> bool {
     matches!(value, Value::Host(handle) if handle.kind() == HostKind::CharBuffer)

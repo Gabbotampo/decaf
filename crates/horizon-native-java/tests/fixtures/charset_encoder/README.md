@@ -14,7 +14,7 @@ $J/javac -cp classes -d classes Run.java
 $J/java -cp classes Run > java25.txt
 ```
 
-`java25.txt` is `Probe.rows()`, unedited: 564 rows, `label=answer`, one per line. Every row is
+`java25.txt` is `Probe.rows()`, unedited: 576 rows, `label=answer`, one per line. Every row is
 a call a mod makes; a failure prints `EXC <class>: <message>`, and a char above U+007E prints as
 `\uXXXX`. No row holds a lone surrogate as a string constant (this runtime reads one as U+FFFD, so
 such a constant is counted): the rows that need one spell it as hex code units

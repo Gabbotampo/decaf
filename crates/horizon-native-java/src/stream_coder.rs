@@ -9,6 +9,7 @@ use std::ops::{Deref, DerefMut};
 use super::*;
 
 const READER: &str = "java/io/InputStreamReader";
+const WRITER: &str = "java/io/OutputStreamWriter";
 /// Set once a decoder reader exists, so a run with none pays one lookup a call.
 const READERS: &str = "|decoder.readers";
 /// On a decoder reader: the stream it wraps.
@@ -68,7 +69,7 @@ fn thrown_npe(message: Option<&str>) -> NativeError {
 fn unmodelled_coder(r: &MethodRef, args: &[Value]) -> Result<bool, NativeError> {
     let stream = match r.owner.as_str() {
         READER => "(Ljava/io/InputStream;",
-        "java/io/OutputStreamWriter" => "(Ljava/io/OutputStream;",
+        WRITER => "(Ljava/io/OutputStream;",
         _ => return Ok(false),
     };
     let Some(second) = r
@@ -199,7 +200,10 @@ impl<H: Host> Runtime<'_, H> {
                 if readers && let Some(Value::Ref(Some(stream))) = self.mark(&marker, OVER) {
                     let stream = stream.clone();
                     if closing {
+                        // Closing one reader closes its stream, so every reader
+                        // over that stream is closed with it.
                         self.set_mark(&marker, CLOSED, Value::Int(1));
+                        self.set_mark(&stream, CLOSED, Value::Int(1));
                     } else if self.mark(&marker, CLOSED).is_some()
                         || self.mark(&stream, CLOSED).is_some()
                         || (self.mark(&marker, WRITES).is_some()
@@ -231,6 +235,16 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         if count {
+            // A writer that is not built leaves its stream without the bytes the JDK
+            // writes, so what the stream holds may no longer be read.
+            if constructor
+                && r.owner == WRITER
+                && let Some(value) = args.first()
+                && let Some(marker) =
+                    expect_ref(value).or_else(|| host_service::stream_marker(value))
+            {
+                self.mark_counted_io_sink(marker);
+            }
             return self.host.unknown_operand_call(r).map(Some);
         }
         Ok(None)

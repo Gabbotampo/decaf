@@ -1008,8 +1008,33 @@ public final class Probe {
             case 20: return "x.buffers.listed=" + listedBuffer();
             case 21: return "x.buffers.jar.method=" + canEncodeOf(StandardCharsets.US_ASCII.newEncoder(), CharBuffer.wrap("ab"));
             case 22: return "x.reader.file.passed.to.jar.code=" + passedToJarCode();
+            case 23: return "x.ref.objects.equals.lists=" + refEquals().test(java.util.List.of(1, 2), java.util.List.of(1, 2));
+            case 24: return "x.ref.objects.equals.uuids=" + refEquals().test(new java.util.UUID(1L, 2L), new java.util.UUID(1L, 2L));
+            case 25: return "x.ref.objects.equals.strings=" + refEquals().test("ab", "ab");
+            case 26: return "x.ref.objects.equals.null=" + refEquals().test(null, "ab");
+            case 27: return "x.ref.objects.equals.same.encoder=" + sameEncoder();
+            case 28: return "x.ref.objects.hash.code.boxed=" + refHash().applyAsInt(300);
+            case 29: return "x.ref.objects.hash.code.long=" + refHash().applyAsInt(5000000000L);
+            case 30: return "x.ref.objects.hash.code.list=" + refHash().applyAsInt(java.util.List.of(1, 2));
+            case 31: return "x.ref.objects.hash.code.uuid=" + refHash().applyAsInt(new java.util.UUID(1L, 2L));
+            case 32: return "x.ref.objects.equals.buffer.null=" + refEquals().test(ByteBuffer.wrap(new byte[] {1}), null);
+            case 33: return "x.ref.objects.equals.decoder.null=" + refEquals().test(StandardCharsets.UTF_8.newDecoder(), null);
+            case 34: return "x.objects.equals.chars.null=" + java.util.Objects.equals(CharBuffer.wrap("a"), null);
             default: return "NOROW";
         }
+    }
+
+    private static java.util.function.BiPredicate<Object, Object> refEquals() {
+        return java.util.Objects::equals;
+    }
+
+    private static java.util.function.ToIntFunction<Object> refHash() {
+        return java.util.Objects::hashCode;
+    }
+
+    private static boolean sameEncoder() {
+        Object encoder = StandardCharsets.UTF_8.newEncoder();
+        return refEquals().test(encoder, encoder);
     }
 
     private static String made(java.util.concurrent.Callable<Object> call) {
@@ -1088,7 +1113,7 @@ public final class Probe {
     /** Every row, one per line, as Java 25 prints it (java25.txt). */
     public static String rows() {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 564; i++) sb.append(line(i)).append('\n');
+        for (int i = 0; i < 576; i++) sb.append(line(i)).append('\n');
         return sb.toString();
     }
 
@@ -1118,7 +1143,7 @@ public final class Probe {
         if (i < 450) return r8(i - 400);
         if (i < 500) return r9(i - 450);
         if (i < 541) return r10(i - 500);
-        if (i < 564) return r11(i - 541);
+        if (i < 576) return r11(i - 541);
         return "NOROW";
     }
     private static String r0(int i) {
