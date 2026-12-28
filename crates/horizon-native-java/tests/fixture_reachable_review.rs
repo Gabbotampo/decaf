@@ -657,6 +657,7 @@ const SUPERTYPE_ROWS: &[Row] = &[
         &[
             SIZE_CALL,
             ("lib/Init$AccInstance#<clinit>()V", 1),
+            ("lib/Init$AccInstance#<init>()V", 1),
             ("lib/Init$AccInstance#poke()V", 1),
         ],
     ),
