@@ -543,6 +543,34 @@ public class Probe {
     return new Gson().toJson(Collections.synchronizedList(copy()));
   }
 
+  static List<Object> drained() {
+    List<Object> source = new ArrayList<>(); new java.util.concurrent.LinkedTransferQueue<Object>(List.of("x")).drainTo(source); return source;
+  }
+
+  public static String syncUnmodifiableKeptSize() {
+    List<Object> c = copy(); try { Collections.synchronizedList(Collections.unmodifiableList(c)).clear(); } catch (UnsupportedOperationException e) {} return "" + c.size();
+  }
+
+  public static String drainedContains() {
+    return "" + copy().containsAll(drained());
+  }
+
+  public static String drainedAdd() {
+    return "" + copy().addAll(drained());
+  }
+
+  public static String drainedAddFirst() {
+    return "" + copy().addAll(0, drained());
+  }
+
+  public static String drainedRemove() {
+    return "" + copy().removeAll(drained());
+  }
+
+  public static String drainedView() {
+    return "" + copy().containsAll(Collections.unmodifiableList(drained()));
+  }
+
   static final String[] NAMES = {
     "listNotUsed",
     "identityNotUsed",
@@ -656,7 +684,13 @@ public class Probe {
     "gsonTree",
     "gsonNested",
     "gsonSubclass",
-    "gsonView"
+    "gsonView",
+    "syncUnmodifiableKeptSize",
+    "drainedContains",
+    "drainedAdd",
+    "drainedAddFirst",
+    "drainedRemove",
+    "drainedView"
   };
 
   public static void main(String[] args) throws Exception {

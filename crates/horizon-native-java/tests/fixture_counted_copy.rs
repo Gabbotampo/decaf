@@ -179,6 +179,12 @@ fn a_read_of_unknown_contents_refuses_naming_the_producing_call() {
         ("gsonNested", "synchronizedCollection"),
         ("gsonSubclass", "synchronizedCollection"),
         ("gsonView", "synchronizedCollection"),
+        ("syncUnmodifiableKeptSize", "synchronizedCollection"),
+        ("drainedContains", "synchronizedCollection"),
+        ("drainedAdd", "synchronizedCollection"),
+        ("drainedAddFirst", "synchronizedCollection"),
+        ("drainedRemove", "synchronizedCollection"),
+        ("drainedView", "synchronizedCollection"),
     ] {
         let mut host = fixture.jar.seed_host(StdHost::new());
         match run(&fixture, &mut host, method) {
@@ -187,6 +193,55 @@ fn a_read_of_unknown_contents_refuses_naming_the_producing_call() {
             }
             other => panic!("{method}: expected a refusal naming {producer}, got {other:?}"),
         }
+    }
+}
+
+/// The part of fastutil's list the program below calls.
+const FASTUTIL: &str = "package it.unimi.dsi.fastutil.objects;
+public class ObjectArrayList<K> extends java.util.AbstractList<K> {
+  public ObjectArrayList(java.util.Collection<? extends K> c) {}
+  public boolean add(K k) { return true; }
+  public K get(int index) { return null; }
+  public int size() { return 0; }
+}";
+
+/// JDK 25 with fastutil 8.5.18: `size` is 3, `text` is `[b, a]`.
+const FASTUTIL_COPY: &str = r#"package demo;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import java.util.*;
+public class Fast {
+  static List<Object> copy() { return new ArrayList<>(Collections.synchronizedCollection(new ArrayList<>(List.of("b", "a")))); }
+  public static String size() { ObjectArrayList<Object> l = new ObjectArrayList<>(copy()); l.add("z"); return "" + l.size(); }
+  public static String text() { return "" + new ObjectArrayList<>(copy()); }
+}
+"#;
+
+#[test]
+fn a_fastutil_copy_of_unknown_contents_is_refused() {
+    let fixture = javac_fixture::Fixture::build(
+        "counted-copy-fastutil",
+        &[
+            (
+                "it/unimi/dsi/fastutil/objects/ObjectArrayList.java",
+                FASTUTIL,
+            ),
+            ("demo/Fast.java", FASTUTIL_COPY),
+        ],
+    );
+    for method in ["size", "text"] {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let answer = fixture.jar.invoke_method_with_args(
+            "demo/Fast",
+            method,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        assert!(
+            matches!(&answer, Err(NativeError::UnknownValueUsed { call }) if call.name == "synchronizedCollection"),
+            "{method}: {answer:?}"
+        );
     }
 }
 
