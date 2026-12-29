@@ -54,6 +54,7 @@ pub use block_use::{
     InteractionItemContext, InteractionResultValue, MenuCloseOutcome, MenuEffect, OpenMenuEffect,
     PlayerContainer, SwingSource,
 };
+mod blocking_queue;
 mod bootstrap_mixins;
 pub use bootstrap_mixins::{BootstrapUnit, run_bootstrap_injectors};
 mod boxed;
@@ -324,6 +325,7 @@ mod memo_cache_tests;
 mod number_format;
 mod number_format_model;
 mod priority_queue;
+mod private_tables;
 mod pure_helpers;
 mod random_source;
 #[cfg(test)]
@@ -355,6 +357,7 @@ mod string_code_points;
 mod string_constructors;
 mod string_ignore_case;
 mod synchronized_views;
+mod tainted_arrays;
 mod thread_local;
 mod tim_sort;
 mod tree_map;
@@ -3091,6 +3094,12 @@ pub trait Host {
         Err(NativeError::UnknownHostCall(r.clone()))
     }
 
+    /// Count `r` and answer a value that refuses every use, a primitive result
+    /// included: for an answer whose neutral stand-in would be a plausible one.
+    fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        Err(NativeError::UnknownHostCall(r.clone()))
+    }
+
     /// The chat components this host changed in place (`host_component.rs`
     /// `States`), `None` for a host that keeps none: its components are as
     /// they were made, and a change to one is counted.
@@ -3295,6 +3304,12 @@ pub trait Host {
         None
     }
 
+    /// Whether `value` is a command object (a Brigadier node, an argument type, a
+    /// permission) known to hold no object of the jar's.
+    fn is_plain_command_object(&self, _value: &Value) -> bool {
+        false
+    }
+
     /// Whether [`Self::mutable_collection_values`] would answer for `value`,
     /// without copying the values out (#203).
     fn holds_collection(&self, value: &Value) -> bool {
@@ -3451,6 +3466,39 @@ pub trait Host {
 
     fn set_collection_comparator(&mut self, _marker: &str, _comparator: Value) {}
 
+    /// The capacity a bounded queue was built with (`blocking_queue.rs`), by
+    /// marker; `None` when it is not known.
+    fn queue_capacity(&self, _marker: &str) -> Option<i32> {
+        None
+    }
+
+    fn set_queue_capacity(&mut self, _marker: &str, _capacity: i32) {}
+
+    /// How many calls have removed elements from a bounded queue.
+    fn queue_removals(&self, _marker: &str) -> blocking_queue::QueueRemovals {
+        Default::default()
+    }
+
+    /// `behind_head`: the call took an element from behind the head. Called
+    /// after the elements have left.
+    fn note_queue_removal(&mut self, _marker: &str, _behind_head: bool) {}
+
+    /// Link `walker` to the queue `marker`, or unlink it
+    /// (`blocking_queue::QueueState::walkers`).
+    fn set_queue_walker(&mut self, _marker: &str, _walker: &str, _linked: bool) {}
+
+    fn queue_has_walker(&self, _marker: &str) -> bool {
+        false
+    }
+
+    /// Look for reads of the queue `marker` until [`Self::unwatch_queue_reads`].
+    fn watch_queue_reads(&mut self, _marker: &str) {}
+
+    /// Whether the innermost watched queue was read; ends that watch.
+    fn unwatch_queue_reads(&mut self) -> bool {
+        false
+    }
+
     /// The red-black tree of a `TreeMap`/`TreeSet` (`tree_map.rs`), taken
     /// out until [`Self::store_red_black_tree`] puts it back.
     fn take_red_black_tree(&mut self, _marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -3485,6 +3533,11 @@ pub trait Host {
 
     /// How far a host iterator has gone (its next index).
     fn iterator_cursor(&self, _marker: &str) -> Option<usize> {
+        None
+    }
+
+    /// Every element a host iterator was built over, borrowed.
+    fn iterator_snapshot(&self, _marker: &str) -> Option<&[Value]> {
         None
     }
 
@@ -4000,6 +4053,10 @@ pub trait Host {
     }
 
     fn record_throwable_suppressed(&mut self, _marker: &str, _value: Value) {}
+    /// A throwable's cause and suppressed throwables: what a holder of it can reach.
+    fn throwable_links(&self, _marker: &str) -> Vec<Value> {
+        Vec::new()
+    }
 
     /// Record the cause of a host-created wrapper throwable. The default host
     /// has no throwable table, so it keeps the older message-only behavior.
@@ -4811,6 +4868,8 @@ pub struct StdHost {
     hash_tables: BTreeMap<String, hash_table::HashTable>,
     /// The comparators priority queues were built with, by marker.
     collection_comparators: BTreeMap<String, Value>,
+    /// A bounded queue's capacity and its count of removals.
+    queue_capacities: BTreeMap<String, blocking_queue::QueueState>,
     /// The red-black trees of tree maps and sets, by marker.
     red_black_trees: BTreeMap<String, tree_map::RedBlackTree>,
     /// The probe layouts of `Set.of`/`Map.of` collections, by marker.
@@ -5279,6 +5338,7 @@ impl StdHost {
             view_sort: None,
             hash_tables: BTreeMap::new(),
             collection_comparators: BTreeMap::new(),
+            queue_capacities: BTreeMap::new(),
             red_black_trees: BTreeMap::new(),
             probe_tables: BTreeMap::new(),
             view_copies: BTreeMap::new(),
@@ -9959,6 +10019,10 @@ impl Host for StdHost {
         self.unknown_host_call(r)
     }
 
+    fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        self.missing_launch_value(r)
+    }
+
     fn component_states(&self) -> Option<&host_component::States> {
         Some(&self.component_states)
     }
@@ -10333,6 +10397,10 @@ impl Host for StdHost {
             .or_else(|| self.mutable_collections.get(marker).map(Vec::len))
     }
 
+    fn is_plain_command_object(&self, value: &Value) -> bool {
+        self.brigadier.is_plain(value)
+    }
+
     fn holds_collection(&self, value: &Value) -> bool {
         let Some(marker) = expect_ref(value) else {
             return false;
@@ -10538,6 +10606,66 @@ impl Host for StdHost {
     fn set_collection_comparator(&mut self, marker: &str, comparator: Value) {
         self.collection_comparators
             .insert(marker.to_owned(), comparator);
+    }
+
+    fn queue_capacity(&self, marker: &str) -> Option<i32> {
+        self.queue_capacities
+            .get(marker)
+            .map(|queue| queue.capacity)
+    }
+
+    fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
+        let state = blocking_queue::QueueState {
+            capacity,
+            ..Default::default()
+        };
+        self.queue_capacities.insert(marker.to_owned(), state);
+    }
+
+    fn queue_removals(&self, marker: &str) -> blocking_queue::QueueRemovals {
+        self.queue_capacities
+            .get(marker)
+            .map(|queue| queue.removals)
+            .unwrap_or_default()
+    }
+
+    fn note_queue_removal(&mut self, marker: &str, behind_head: bool) {
+        let emptied = self
+            .collection_slice(marker)
+            .is_some_and(<[Value]>::is_empty);
+        if let Some(queue) = self.queue_capacities.get_mut(marker) {
+            let removals = &mut queue.removals;
+            removals.all = removals.all.wrapping_add(1);
+            removals.behind_head = removals.behind_head.wrapping_add(u32::from(behind_head));
+            if emptied {
+                queue.walkers.clear();
+            }
+        }
+    }
+
+    fn set_queue_walker(&mut self, marker: &str, walker: &str, linked: bool) {
+        if let Some(queue) = self.queue_capacities.get_mut(marker) {
+            if linked {
+                queue.walkers.insert(walker.to_owned());
+            } else {
+                queue.walkers.remove(walker);
+            }
+        }
+    }
+
+    fn queue_has_walker(&self, marker: &str) -> bool {
+        self.queue_capacities
+            .get(marker)
+            .is_some_and(|queue| !queue.walkers.is_empty())
+    }
+
+    fn watch_queue_reads(&mut self, marker: &str) {
+        let marker = self.direct_collection(marker).unwrap_or(marker).to_owned();
+        self.mutable_collections.watch_reads(&marker);
+    }
+
+    fn unwatch_queue_reads(&mut self) -> bool {
+        self.mutable_collections.unwatch_reads()
     }
 
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -10828,6 +10956,12 @@ impl Host for StdHost {
 
     fn iterator_cursor(&self, marker: &str) -> Option<usize> {
         self.iterators.get(marker).map(|entry| entry.index)
+    }
+
+    fn iterator_snapshot(&self, marker: &str) -> Option<&[Value]> {
+        self.iterators
+            .get(marker)
+            .map(|entry| entry.values.as_slice())
     }
 
     fn empty_iterator(&mut self) -> Value {
@@ -11281,6 +11415,15 @@ impl Host for StdHost {
                     .cloned()
                     .unwrap_or_default()
             })
+    }
+
+    fn throwable_links(&self, marker: &str) -> Vec<Value> {
+        let cause = self.throwable_causes.get(marker).cloned().flatten();
+        let suppressed = self.throwable_suppressed.get(marker);
+        cause
+            .into_iter()
+            .chain(suppressed.into_iter().flatten().cloned())
+            .collect()
     }
 
     fn record_throwable_suppressed(&mut self, marker: &str, value: Value) {
@@ -22826,6 +22969,7 @@ struct ClassParsedMeta {
     /// Byte offset in [`ClassFile::raw`] immediately following the constant pool.
     pool_end: usize,
     pool_refs: PoolRefCache,
+    private_tables: private_tables::PrivateTables,
 }
 
 /// A parsed class file.
@@ -23008,6 +23152,7 @@ impl ClassFile {
                     interfaces,
                     pool_end,
                     pool_refs: PoolRefCache::default(),
+                    private_tables: private_tables::PrivateTables::default(),
                 },
             }
             .into(),
@@ -23307,6 +23452,18 @@ impl ClassFile {
             owner: class_name(&self.pool, class)?,
             name,
             descriptor,
+        })
+    }
+
+    /// Whether the pool holds a method handle on a field of `owner`.
+    fn has_field_handle(&self, owner: &str) -> bool {
+        self.pool.iter().any(|entry| match entry {
+            Cp::MethodHandle {
+                reference_index, ..
+            } => self
+                .field_ref(*reference_index)
+                .is_ok_and(|field| field.owner == owner),
+            _ => false,
         })
     }
 
@@ -32230,6 +32387,26 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return Ok(Some(object));
                 }
+                // `ArrayBlockingQueue::new`, `PriorityQueue::new`, with a direct
+                // `new`'s checks of its argument first.
+                if blocking_queue::is_queue_class(&callback.target.owner) {
+                    self.unordered_argument(&callback.target, &values)?;
+                    if let Some(answer) = self
+                        .mod_count_before(&callback.target, 0xb7, Some(&object), &values)?
+                        .and_then(|token| token.answer)
+                    {
+                        return Ok(Some(answer));
+                    }
+                }
+                if self
+                    .invoke_blocking_queue(&callback.target, 0xb7, Some(&object), &values)?
+                    .is_some()
+                    || self
+                        .invoke_priority_queue(&callback.target, 0xb7, Some(&object), &values)?
+                        .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `StringBuilder::new`: the interpreter's own builder, as `new`
                 // and `<init>` make it (`jdk_string_builder.rs`).
                 let builder =
@@ -32367,6 +32544,21 @@ impl<H: Host> Runtime<'_, H> {
             if host_iterator::marker(&receiver).is_some()
                 || stream_pipeline::stream_iterator::is_handle(&receiver)
             {
+                return self
+                    .call_virtual(
+                        jdk_call::Site::Interface,
+                        &callback.target.owner,
+                        &callback.target.name,
+                        &callback.target.descriptor,
+                        &receiver,
+                        &rest,
+                    )
+                    .map(Some);
+            }
+            // `queue::poll`, `list.forEach(queue::add)`: capacity, order and
+            // exceptions are the queue models' (`blocking_queue.rs`,
+            // `priority_queue.rs`), as for a direct call.
+            if self.is_modelled_queue(&receiver) {
                 return self
                     .call_virtual(
                         jdk_call::Site::Interface,
@@ -32840,9 +33032,12 @@ impl<H: Host> Runtime<'_, H> {
             if !seen.insert(key.to_owned()) {
                 return false;
             }
-            runtime
-                .owned_array(value)
-                .is_some_and(|values| values.iter().any(|value| visit(runtime, value, seen)))
+            // The old elements of a tainted array count too: the callee may have left them.
+            runtime.array_data(value).is_ok_and(|data| {
+                data.references()
+                    .iter()
+                    .any(|value| visit(runtime, value, seen))
+            })
         }
         visit(self, value, &mut std::collections::HashSet::new())
     }
@@ -32931,6 +33126,12 @@ impl<H: Host> Runtime<'_, H> {
             && !unknown_contents
             && (!unknown_observation::observes(r) || !self.host.has_unknown_values())
         {
+            return Ok(false);
+        }
+        // A view of a changed array is counted whole by the collection gate
+        // (`collection_uncertain`); the unknown values pushed into its copy
+        // must not refuse the call before that gate answers it.
+        if !opaque_argument && receiver.is_some_and(|value| self.views_tainted_array(value)) {
             return Ok(false);
         }
         // Resolution errors belong to the invocation's normal Java catch
@@ -33593,6 +33794,9 @@ impl<H: Host> Runtime<'_, H> {
                 // A JDK interface the jar names (`implements List`): Java 25's
                 // table knows its superinterfaces (`Collection`, #242).
                 return true;
+            } else if let Some(row) = crate::jdk_interface_methods::interface(&current) {
+                // An interface of Java 25 outside that table (`Delayed`).
+                queue.extend(row.superinterfaces.iter().map(|name| (*name).to_owned()));
             }
         }
         false
@@ -33756,10 +33960,15 @@ impl<H: Host> Runtime<'_, H> {
                         }
                     }
                 }
+                self.push_array_views(&key);
                 sorted.map(|()| Some(Value::Void))
             }
             ("copyOf", _) | ("copyOfRange", _) => {
-                let source = self.array(StdHost::argument(r, args, 0)?)?.into_owned();
+                // Copied as they were; the unknown ones are marked on the copy below.
+                let data = self.array_data(StdHost::argument(r, args, 0)?)?;
+                let source: Vec<Value> = (0..data.len())
+                    .filter_map(|index| data.copy_load(index))
+                    .collect();
                 // The copy is an array of the original's class, or of the
                 // `Class<? extends T[]> newType` the last argument names. One that is
                 // not known stays counted, before any argument check: Java reads
@@ -33834,20 +34043,42 @@ impl<H: Host> Runtime<'_, H> {
                             .unwrap_or_else(|| Value::default_for(&element)),
                     );
                 }
+                let changed = self.changed_range(StdHost::argument(r, args, 0)?, start, length);
                 // A `newType` the original's component is not a subtype of:
                 // `System.arraycopy` checks each element (`array_store.rs`).
                 if let (Some(source), Some(component)) = (
                     value_class::array_component(StdHost::argument(r, args, 0)?),
                     value_class::component_of_array_class(&class),
                 ) && host_array::class_assignable(&source, &component, self) != Some(true)
-                    && self.first_misfit(&class, &component, &values)?.is_some()
                 {
-                    return match self.arraycopy_store_exception(&source, &component) {
-                        Some(error) => Err(error),
-                        None => self.host.unknown_operand_call(r).map(Some),
+                    // A misfit among the unchanged elements is certain wherever it
+                    // stands. Without one a changed element may still be a misfit,
+                    // so that call is counted.
+                    let known: std::borrow::Cow<'_, [Value]> = match &changed {
+                        None => std::borrow::Cow::Borrowed(&values),
+                        Some((_, offsets)) => values
+                            .iter()
+                            .enumerate()
+                            .filter(|(offset, _)| offsets.binary_search(offset).is_err())
+                            .map(|(_, value)| value.clone())
+                            .collect(),
                     };
+                    let misfit = self.first_misfit(&class, &component, &known)?;
+                    if misfit.is_some() {
+                        return match self.arraycopy_store_exception(&source, &component) {
+                            Some(error) => Err(error),
+                            None => self.host.unknown_operand_call(r).map(Some),
+                        };
+                    }
+                    if changed.is_some() {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                 }
-                Ok(Some(self.new_array_value(&class, values)))
+                let copy = self.new_array_value(&class, values);
+                if let Some(key) = host_array::array_key(&copy) {
+                    self.mark_copied_range(key, 0, &changed);
+                }
+                Ok(Some(copy))
             }
             ("fill", descriptor) if descriptor.starts_with("([") => {
                 let Some(array) = args.first() else {
@@ -33857,7 +34088,8 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 };
                 let len = self.arrays.get(key).map_or(0, array_data::ArrayData::len);
-                let range = descriptor.ends_with("III)V") || descriptor.contains(";II)V");
+                // `(T[], int fromIndex, int toIndex, T)`.
+                let range = jdk_string_builder::parameters(descriptor).len() == 4;
                 let (from, to, value_index) = if !range {
                     (0, len, 1)
                 } else {
@@ -33900,6 +34132,7 @@ impl<H: Host> Runtime<'_, H> {
                         }
                     }
                 }
+                self.push_array_views(key);
                 Ok(Some(Value::Void))
             }
             _ => Ok(None),
@@ -34004,7 +34237,7 @@ impl<H: Host> Runtime<'_, H> {
                         frame: None,
                     });
                 }
-                Value::Int(self.array(value)?.len() as i32)
+                Value::Int(self.array_data(value)?.len() as i32)
             }
             ("get", "(Ljava/lang/Object;I)Ljava/lang/Object;")
             | ("getInt", "(Ljava/lang/Object;I)I") => {
@@ -40801,7 +41034,8 @@ impl<H: Host> Runtime<'_, H> {
         if host_array::is_shared_empty(key) {
             return Some(host_array::shared_empty(host_array::class_of_key(key)));
         }
-        let data = self.array_data(receiver).ok()?.clone();
+        let mut data = self.array_data(receiver).ok()?.clone();
+        data.unkept();
         let class = host_array::class_of_key(key).to_owned();
         Some(self.new_array_data(&class, data))
     }
@@ -41121,13 +41355,19 @@ impl<H: Host> Runtime<'_, H> {
     fn owned_array(&self, value: &Value) -> Option<std::borrow::Cow<'_, [Value]>> {
         self.arrays
             .get(host_array::array_key(value)?)
+            .filter(|data| data.tainted_by().is_none())
             .map(ArrayData::values)
     }
 
     /// Every element of an array this invocation owns, as `Value`s (a `byte[]`'s built,
-    /// `array_data.rs`); a shared empty array has none.
+    /// `array_data.rs`); a shared empty array has none. Refused for an array an opaque callee
+    /// may have written: a reader that only needs the length asks [`Self::array_data`].
     fn array(&self, value: &Value) -> Result<std::borrow::Cow<'_, [Value]>, NativeError> {
-        self.array_data(value).map(ArrayData::values)
+        let data = self.array_data(value)?;
+        if let Some(call) = data.tainted_by() {
+            return Err(NativeError::UnknownValueUsed { call: call.clone() });
+        }
+        Ok(data.values())
     }
 
     /// The array itself, for the paths that read it by element (`xaload`, `arraylength`).
@@ -43500,6 +43740,11 @@ impl<H: Host> Runtime<'_, H> {
         if !self.contains_counted_string(receiver, args) {
             return Ok(None);
         }
+        if self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+            && let Some(refused) = self.dispatch_array_text_call(r, receiver, args)?
+        {
+            return Ok(Some(refused));
+        }
         let counted_write = matches!(
             (r.owner.as_str(), r.name.as_str()),
             (
@@ -44078,6 +44323,17 @@ impl<H: Host> Runtime<'_, H> {
         {
             dispatched = Some(value);
         }
+        // A model that reads the elements of an array an opaque callee may
+        // have written (`tainted_arrays.rs`).
+        if dispatched.is_none()
+            && self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.dispatch_tainted_array_call(&r, op, receiver.as_ref(), &args)
+            )
+        {
+            dispatched = Some(value);
+        }
         // `java.util.Base64` and the encoders and decoders it makes (`jdk_base64.rs`).
         if dispatched.is_none()
             && r.owner.starts_with("java/util/Base64")
@@ -44555,6 +44811,9 @@ impl<H: Host> Runtime<'_, H> {
         {
             dispatched = Some(value);
         }
+        if dispatched.is_none() {
+            self.note_unseen_queue_walk(&r, receiver.as_ref(), &args);
+        }
         if dispatched.is_none()
             && let Some(value) = invoke_or_catch!(
                 at,
@@ -44567,6 +44826,14 @@ impl<H: Host> Runtime<'_, H> {
                     class,
                     method
                 )
+            )
+        {
+            dispatched = Some(value);
+        }
+        if dispatched.is_none()
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.invoke_blocking_queue(&r, op, receiver.as_ref(), &args)
             )
         {
             dispatched = Some(value);
@@ -46592,6 +46859,9 @@ impl<H: Host> Runtime<'_, H> {
                     let length = data.len();
                     let boolean_array = value_class::array_component(&array)
                         .is_some_and(|component| component == "boolean");
+                    // An element an opaque callee may have written (`tainted_arrays.rs`).
+                    let changed = self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+                        && usize::try_from(index).is_ok_and(|index| data.possibly_changed(index));
                     let loaded = match usize::try_from(index).ok().and_then(|index| {
                         if boolean_array {
                             data.boolean_load(index)
@@ -46602,7 +46872,9 @@ impl<H: Host> Runtime<'_, H> {
                         Some(value) => Ok(value),
                         None => Err(array_index_out_of_bounds(index, length)),
                     };
-                    let loaded = if op == 0x32 {
+                    let loaded = if changed {
+                        self.count_changed_element_read(op, boolean_array)
+                    } else if op == 0x32 {
                         self.uncertain_array_load(&array, loaded)
                     } else {
                         loaded
@@ -46657,15 +46929,24 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         (_, value) => value,
                     };
-                    let stored = if op == 0x54 && boolean_array {
+                    // A primitive array holds no unknown value (a copy of a possibly
+                    // changed element, say): the element is marked unknown instead.
+                    let unknown = unknown_value_call(&value);
+                    let stored = if unknown.is_some() && op != 0x53 {
+                        false
+                    } else if op == 0x54 && boolean_array {
                         data.boolean_store(index as usize, value)
                     } else {
                         data.store(index as usize, value)
                     };
                     if !stored {
-                        return Err(NativeError::Metadata(format!(
-                            "xastore of a value its array cannot hold ({class}#{method} +{at})"
-                        )));
+                        let Some(call) = unknown else {
+                            return Err(NativeError::Metadata(format!(
+                                "xastore of a value its array cannot hold ({class}#{method} +{at})"
+                            )));
+                        };
+                        data.mark_changed(index as usize, &call);
+                        self.heap_flags |= heap::HEAP_FLAG_UNCERTAIN_COLLECTION;
                     }
                     if op == 0x53 {
                         let marker = marker.to_owned();
@@ -47258,6 +47539,9 @@ fn pop_float(
     pc: usize,
 ) -> Result<f64, NativeError> {
     let value = pop(stack, class, method, pc)?;
+    if matches!(&value, Value::Host(handle) if handle.kind() == HostKind::UnknownValue) {
+        refuse_unknown_value(&value)?;
+    }
     boxed_float(&value).ok_or_else(|| NativeError::TypeMismatch {
         class: class.to_owned(),
         method: method.to_owned(),
@@ -47276,7 +47560,7 @@ fn is_category_2(value: &Value) -> bool {
     matches!(value, Value::Long(_) | Value::Float(_))
         || (matches!(value, Value::Host(handle) if handle.kind() == HostKind::UnknownValue)
             && unknown_value_call(value)
-                .is_some_and(|call| result_descriptor(&call.descriptor) == "J"))
+                .is_some_and(|call| matches!(result_descriptor(&call.descriptor), "J" | "D")))
 }
 
 /// Collapse a floating-point comparison to the JVM's `-1`/`0`/`1`, where a
