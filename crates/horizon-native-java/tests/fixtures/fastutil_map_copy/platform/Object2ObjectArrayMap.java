@@ -7,4 +7,7 @@ public class Object2ObjectArrayMap<K, V> extends java.util.HashMap<K, V> {
 
     public Object2ObjectArrayMap(java.util.Map<? extends K, ? extends V> source) {
     }
+
+    public Object2ObjectArrayMap(K[] keys, V[] values, int size) {
+    }
 }

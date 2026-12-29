@@ -1145,8 +1145,9 @@ impl<H: Host> Runtime<'_, H> {
 
     /// The entries a fastutil map constructor is given. A source map is copied
     /// as `putAll` copies it, so the copy answers as a map filled that way
-    /// does. Arrays that hold anything, and a source that is not a map the
-    /// host holds, are counted.
+    /// does. Counted: arrays that hold anything, a source that is not a map the
+    /// host holds, a sorted map (its comparator goes with it), a hash strategy,
+    /// and a subclass of the map, whose own `put` Java would call.
     fn fill_fastutil_map(
         &mut self,
         r: &MethodRef,
@@ -1159,9 +1160,11 @@ impl<H: Host> Runtime<'_, H> {
         };
         if first.starts_with('[') {
             let source = self.materialize_host_array(source.clone());
-            if !self
-                .owned_array(&source)
-                .is_some_and(|keys| keys.is_empty())
+            // `ArrayMap(keys, values, size)` may use none of the arrays.
+            if !matches!(args.get(2), Some(Value::Int(0)))
+                && !self
+                    .owned_array(&source)
+                    .is_some_and(|keys| keys.is_empty())
             {
                 self.count_and_continue(r)?;
             }
@@ -1170,8 +1173,6 @@ impl<H: Host> Runtime<'_, H> {
         if !first.ends_with("Map;") {
             return Ok(());
         }
-        // A load factor may follow; a hash strategy or a comparator changes
-        // which keys are equal or their order, and is not followed here.
         let is_map = self.host_collection_kind(source)
             == Some(crate::runtime::object_methods::CollectionKind::Map)
             || crate::runtime::expect_ref(source)
@@ -1179,9 +1180,21 @@ impl<H: Host> Runtime<'_, H> {
                 .and_then(fastutil_kind)
                 == Some("map")
                 && self.host.holds_collection(source);
+        // Nothing to copy, whatever else the constructor takes.
+        if is_map
+            && !self.collection_uncertain(source)
+            && self.collection_elements(source)?.is_empty()
+        {
+            return Ok(());
+        }
+        let own_class = crate::runtime::expect_ref(receiver)
+            .and_then(|marker| crate::runtime::jar_object::marker_class(marker))
+            == Some(r.owner.as_str());
+        // A load factor may follow the map.
         if !is_map
+            || !own_class
+            || first.ends_with("SortedMap;")
             || parameters[1..].iter().any(|parameter| *parameter != "F")
-            || crate::runtime::expect_ref(receiver).is_none()
         {
             self.count_and_continue(r)?;
             return Ok(());

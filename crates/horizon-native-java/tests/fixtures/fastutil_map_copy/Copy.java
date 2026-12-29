@@ -11,6 +11,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import lib.Init;
 
 public class Copy {
+    static class Rejecting extends Object2ObjectLinkedOpenHashMap<String, Integer> {
+        Rejecting(Map<String, Integer> source) {
+            super(source);
+        }
+
+        @Override
+        public Integer put(String key, Integer value) {
+            return null;
+        }
+    }
+
     public static String openReads() {
         try {
             HashMap<String, Integer> s = new HashMap<>(); s.put("bb", 2); s.put("a", 1); s.put("zz", 3); s.put("q", 9); s.put("mm", 4); Map<String, Integer> m = new Object2ObjectOpenHashMap<>(s); return m.size() + " " + m.get("a") + " " + m.containsKey("zz") + " " + m.containsValue(9) + " " + m.get("none");
@@ -243,7 +254,43 @@ public class Copy {
         }
     }
 
+    public static String unusedArrays() {
+        try {
+            Map<String, String> m = new Object2ObjectArrayMap<>(new String[4], new String[4], 0); return "" + m.size();
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String emptyIntoTree() {
+        try {
+            Map<String, Integer> m = new Object2ObjectRBTreeMap<>(new TreeMap<String, Integer>()); return "" + m.size();
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String subclass() {
+        try {
+            Map<String, Integer> s = new HashMap<>(); s.put("a", 1); return "" + new Rejecting(s).size();
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String sortedSource() {
+        try {
+            TreeMap<String, Integer> s = new TreeMap<>(String.CASE_INSENSITIVE_ORDER); s.put("A", 1); Map<String, Integer> m = new Object2ObjectRBTreeMap<>((SortedMap<String, Integer>) s); return "" + m.get("a");
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
     public static void main(String[] args) {
+        System.out.println("unusedArrays=" + unusedArrays());
+        System.out.println("emptyIntoTree=" + emptyIntoTree());
+        System.out.println("subclass=" + subclass());
+        System.out.println("sortedSource=" + sortedSource());
         System.out.println("openReads=" + openReads());
         System.out.println("openOwnContents=" + openOwnContents());
         System.out.println("openOneEntry=" + openOneEntry());

@@ -1,3 +1,7 @@
+unusedArrays=0
+emptyIntoTree=0
+subclass=0
+sortedSource=1
 openReads=5 1 true true null
 openOwnContents=5 6 false false true
 openOneEntry=k=1,

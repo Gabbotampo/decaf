@@ -7,4 +7,7 @@ public class Object2ObjectRBTreeMap<K, V> extends java.util.HashMap<K, V> {
 
     public Object2ObjectRBTreeMap(java.util.Map<? extends K, ? extends V> source) {
     }
+
+    public Object2ObjectRBTreeMap(java.util.SortedMap<K, V> source) {
+    }
 }

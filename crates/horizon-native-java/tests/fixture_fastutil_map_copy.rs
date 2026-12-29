@@ -40,9 +40,16 @@ const STUBS: [(&str, &str); 7] = [
     ),
 ];
 
-/// Rows the runtime does not answer: a map built from two arrays, one from a
-/// `null` map, and one from a map an omitted class changed.
-const COUNTED: [&str; 3] = ["arrays", "fromNull", "changedSource"];
+/// Rows the runtime does not answer: a map built from two arrays, a `null`
+/// map, a map an omitted class changed or a sorted map, and a subclass whose
+/// own `put` Java would call.
+const COUNTED: [&str; 5] = [
+    "arrays",
+    "fromNull",
+    "changedSource",
+    "subclass",
+    "sortedSource",
+];
 
 #[test]
 fn a_fastutil_map_copy_holds_the_entries_of_its_source() {
@@ -69,7 +76,7 @@ fn a_fastutil_map_copy_holds_the_entries_of_its_source() {
             // The constructor itself is counted, not only the omitted call.
             if !calls
                 .iter()
-                .any(|(call, _)| call.contains("OpenHashMap#<init>("))
+                .any(|(call, _)| call.starts_with("it/unimi/") && call.contains("#<init>("))
             {
                 failures.push(format!("{name}: constructor uncounted, {text} {calls:?}"));
             }
