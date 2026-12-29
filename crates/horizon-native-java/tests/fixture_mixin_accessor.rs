@@ -1087,9 +1087,58 @@ public class SealedWriter {
 "#,
     );
     sources.insert(
+        "p/Plain.java",
+        r#"package p; public class Plain { private int x = 7; public int read() { return x; } }
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlainFields.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(p.Plain.class)
+public class PlainFields {
+    private int y;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlainReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Plain.class)
+public interface PlainReach {
+    @Accessor int getX();
+    @Accessor void setX(int v);
+    @Accessor int getY();
+    @Accessor void setY(int v);
+    @Accessor int getZ();
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/GameReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(targets = "net.minecraft.Unlisted")
+public interface GameReach {
+    @Accessor static int getX() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
         "p/Main.java",
         r#"package p;
 
+import p.mixin.GameReach;
+import p.mixin.PlainReach;
 import p.mixin.CapsInstance;
 import p.mixin.CapsMerged;
 import p.mixin.CapsReach;
@@ -1105,6 +1154,10 @@ public final class Main {
     public static int mergedUpperCase() { CapsMerged.setURL(9); return CapsMerged.getURL() * 10 + CapsMerged.getUrl(); }
     public static int instanceUpperCase() { return ((CapsInstance) (Object) new Caps()).getXML(); }
     public static int instanceFirst() { return HiddenReach.hidden(); }
+    public static int oneLetter() { Plain p = new Plain(); PlainReach r = (PlainReach) (Object) p; int v = r.getX(); r.setX(9); return v * 100 + r.getX() * 10 + p.read(); }
+    public static int oneLetterMerged() { PlainReach r = (PlainReach) (Object) new Plain(); r.setY(5); return r.getY(); }
+    public static int gameLetter() { return GameReach.getX(); }
+    public static int noSuchField() { return ((PlainReach) (Object) new Plain()).getZ(); }
     public static int spread() { OneReach.count(9); return OneReach.count() * 100 + TwoReach.count(); }
     public static int spreadConstant() { int v = OneReach.limit() * 100 + TwoReach.limit(); return Log.inits * 1000 + v; }
     public static int spreadSeeded() { return OneReach.seeded(); }
@@ -1130,19 +1183,30 @@ public final class Main {
         "SealedReach",
         "SealedOpen",
         "SealedWriter",
+        "PlainFields",
+        "PlainReach",
+        "GameReach",
     ];
     let exact = [
         ("p/Main", "upperCase", 999),
         ("p/Main", "otherCase", 46),
         ("p/Main", "mergedUpperCase", 99),
         ("p/Main", "instanceUpperCase", 3),
+        ("p/Main", "oneLetter", 799),
+        ("p/Main", "oneLetterMerged", 5),
         ("p/Main", "spread", 900),
         ("p/Main", "spreadConstant", 2404),
         ("p/Main", "uniqueTwice", 9),
         ("p/Main", "openedElsewhere", 8),
         ("p/mixin/SealedWriter", "poke", 11),
     ];
-    let counted = ["instanceFirst", "spreadSeeded", "mutableGetter"];
+    let counted = [
+        "instanceFirst",
+        "spreadSeeded",
+        "mutableGetter",
+        "noSuchField",
+        "gameLetter",
+    ];
     let classes: Vec<String> = sources
         .keys()
         .filter(|name| name.starts_with("org/spongepowered/"))

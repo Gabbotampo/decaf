@@ -2675,6 +2675,69 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// The field name an instance `@Accessor` reads or writes; `field` spells it as the
+    /// accessor does. Mixin takes the first field of the descriptor whose name matches
+    /// ignoring case ([`accessor_names_field`]): the target's own, then the merged ones
+    /// in apply order. `None` when there is no exact answer: no such field on a jar class,
+    /// a static one, or an order or a game class's spelling this runtime cannot tell.
+    #[inline(never)]
+    pub(crate) fn resolve_instance_accessor(
+        &self,
+        field: &MethodRef,
+        inferred: bool,
+    ) -> Option<String> {
+        let selects = |declared: &crate::Field| {
+            declared.descriptor == field.descriptor
+                && accessor_names_field(&field.name, &declared.name)
+        };
+        let file = self.class(&field.owner);
+        if let Some(declared) = file.and_then(|file| file.fields.iter().find(|f| selects(f))) {
+            return (!declared.is_static()).then(|| declared.name.to_string());
+        }
+        let index = self.runtime_mixin_index();
+        let mut merged: Vec<(String, (String, u16))> = self
+            .mixins_applied_to_target(&field.owner)
+            .into_iter()
+            .filter_map(|mixin| {
+                let shadows = index.meta.get(&mixin).map(|meta| &meta.shadow_fields);
+                let declared = self.class(&mixin)?.fields.iter().find(|declared| {
+                    selects(declared)
+                        && !shadows.is_some_and(|shadows| {
+                            shadows.contains(&(
+                                declared.name.to_string(),
+                                declared.descriptor.to_string(),
+                            ))
+                        })
+                })?;
+                Some((mixin, (declared.name.to_string(), declared.access)))
+            })
+            .collect();
+        let exact = self.sort_in_apply_order(&mut merged);
+        if let Some((_, (name, access))) = merged.first() {
+            let one_spelling = merged.iter().all(|(_, (other, _))| other == name);
+            return ((exact || one_spelling) && access & ACC_STATIC == 0).then(|| name.clone());
+        }
+        match file {
+            Some(_) => None,
+            None => self.game_field_spelling(field, inferred),
+        }
+    }
+
+    /// How a game class spells the field an accessor names. A name the method's own
+    /// spelling gave (`inferred`) with no lower-case letter (`getX`) may name `x` as well
+    /// as `X`: only the table of game fields can tell (`None` when it does not).
+    pub(crate) fn game_field_spelling(&self, field: &MethodRef, inferred: bool) -> Option<String> {
+        let declares = |name: &str| {
+            vanilla_host_methods().declares_field(&field.owner, name, &field.descriptor)
+                == Some(true)
+        };
+        if !inferred || field.name.chars().any(char::is_lowercase) || declares(&field.name) {
+            return Some(field.name.clone());
+        }
+        let lower = field.name.to_lowercase();
+        declares(&lower).then_some(lower)
+    }
+
     /// Sort `declarers` (a mixin, and what it declares) into the order real Mixin applies
     /// mixins to a target: `MixinInfo.compareTo` sorts them by `@Mixin(priority)`, then by
     /// the order their `MixinInfo`s were made, which is config order

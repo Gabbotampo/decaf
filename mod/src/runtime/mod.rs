@@ -31326,13 +31326,17 @@ impl<H: Host> Runtime<'_, H> {
         desc: &str,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let plan = {
+        let (plan, inferred) = {
             let Some(file) = self.classes.get(class) else {
                 return Ok(None);
             };
             let Some(declared) = file.method(method, desc) else {
                 return Ok(None);
             };
+            let inferred = declared.annotations.iter().any(|annotation| {
+                annotation.descriptor == MIXIN_ACCESSOR_DESCRIPTOR
+                    && annotation_element_string(annotation, "value").is_none()
+            });
             // Real Mixin replaces the member's body whatever it is: an
             // interface accessor is abstract, but a `static` one must carry a
             // placeholder body (`throw new AssertionError()`), and running that
@@ -31340,22 +31344,41 @@ impl<H: Host> Runtime<'_, H> {
             let Some(plan) = resolve_mixin_accessor(file, declared) else {
                 return Ok(None);
             };
-            plan
+            (plan, inferred)
         };
         let mut target = MethodRef {
             owner: plan.target.owner.clone(),
             name: plan.target.name.clone(),
             descriptor: plan.target.descriptor.clone(),
         };
-        if plan.static_target && plan.kind != MixinAccessorKind::Invoker {
-            match self.resolve_static_accessor(&target) {
-                interface_mixins::StaticAccessorField::Own(name) => target.name = name,
-                merged => {
-                    return self
-                        .invoke_merged_accessor(merged, &target, plan.kind, args)
-                        .map(Some);
+        if plan.kind != MixinAccessorKind::Invoker {
+            // The field's own spelling: `getX` names `x` as well as `X`.
+            let name = if plan.static_target {
+                match self.resolve_static_accessor(&target) {
+                    interface_mixins::StaticAccessorField::Own(name) => {
+                        if self.has_class(&target.owner) {
+                            Some(name)
+                        } else {
+                            self.game_field_spelling(&target, inferred)
+                        }
+                    }
+                    merged => {
+                        return self
+                            .invoke_merged_accessor(merged, &target, plan.kind, args)
+                            .map(Some);
+                    }
                 }
-            }
+            } else {
+                self.resolve_instance_accessor(&target, inferred)
+            };
+            let Some(name) = name else {
+                self.host.unknown_operand_call(&target)?;
+                return Ok(Some(match plan.kind {
+                    MixinAccessorKind::Setter => Value::Void,
+                    _ => Value::default_for(&target.descriptor),
+                }));
+            };
+            target.name = name;
         }
         // A static field member is the `getstatic` or `putstatic` Mixin generates, so it
         // initializes as one does (#716). A static invoker's call initializes itself.
