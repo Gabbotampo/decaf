@@ -778,7 +778,9 @@ impl StdHost {
         self.item_required_features.retain(|key, _| keep(key));
         self.mod_stamps.retain(|key, _| keep(key));
         self.queue_capacities.retain(|key, _| keep(key));
+        self.peak_sizes.retain(|key, _| keep(key));
         self.uncertain_collections.retain(|key| keep(key));
+        self.unknown_contents.retain(|key, _| keep(key));
         self.deque_layouts.retain(|key, _| keep(key));
         self.empty_collections.retain(|key| keep(key));
         self.ranged_attributes.retain(|key, _| keep(key));
@@ -3334,7 +3336,9 @@ mod tests {
             "iterator_guards",
             "mod_stamps",
             "queue_capacities",
+            "peak_sizes",
             "uncertain_collections",
+            "unknown_contents",
             "sub_lists",
             "sub_list_class_names",
             "detached_sub_lists",
@@ -3389,6 +3393,8 @@ mod tests {
             "entrypoint_declarations_run",
             "next_unmodifiable_collection",
             "next_reversed_view",
+            // The receiver of a `sort` in flight, compared and never followed.
+            "view_sort",
             "next_ranged_attribute",
             "next_voxel_shape",
             "next_shape_extraction",
