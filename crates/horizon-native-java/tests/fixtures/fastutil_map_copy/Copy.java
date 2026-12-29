@@ -6,11 +6,27 @@ import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectRBTreeMap;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import lib.Init;
 
 public class Copy {
+    /** Fills itself the first time it is asked for its size or entries. */
+    static class Lazy extends HashMap<String, Integer> {
+        @Override
+        public int size() {
+            put("a", 1);
+            return super.size();
+        }
+
+        @Override
+        public Set<Map.Entry<String, Integer>> entrySet() {
+            put("a", 1);
+            return super.entrySet();
+        }
+    }
+
     static class Rejecting extends Object2ObjectLinkedOpenHashMap<String, Integer> {
         Rejecting(Map<String, Integer> source) {
             super(source);
@@ -286,7 +302,25 @@ public class Copy {
         }
     }
 
+    public static String referenceMap() {
+        try {
+            Map<String, String> s = new HashMap<>(); s.put(new String("a"), "1"); Map<String, String> m = new Reference2ObjectOpenHashMap<>(s); return "" + m.get(new String("a"));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String lazySource() {
+        try {
+            Map<String, Integer> m = new Object2ObjectLinkedOpenHashMap<>(new Lazy()); return m.size() + " " + m.get("a");
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
     public static void main(String[] args) {
+        System.out.println("referenceMap=" + referenceMap());
+        System.out.println("lazySource=" + lazySource());
         System.out.println("unusedArrays=" + unusedArrays());
         System.out.println("emptyIntoTree=" + emptyIntoTree());
         System.out.println("subclass=" + subclass());

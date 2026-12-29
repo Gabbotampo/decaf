@@ -1146,8 +1146,10 @@ impl<H: Host> Runtime<'_, H> {
     /// The entries a fastutil map constructor is given. A source map is copied
     /// as `putAll` copies it, so the copy answers as a map filled that way
     /// does. Counted: arrays that hold anything, a source that is not a map the
-    /// host holds, a sorted map (its comparator goes with it), a hash strategy,
-    /// and a subclass of the map, whose own `put` Java would call.
+    /// host holds, and a copy that would answer differently: from a sorted map
+    /// (its comparator goes with it), with a hash strategy, into a `Reference`
+    /// map (it compares by identity) or into a subclass, whose own `put` Java
+    /// would call.
     fn fill_fastutil_map(
         &mut self,
         r: &MethodRef,
@@ -1180,8 +1182,14 @@ impl<H: Host> Runtime<'_, H> {
                 .and_then(fastutil_kind)
                 == Some("map")
                 && self.host.holds_collection(source);
-        // Nothing to copy, whatever else the constructor takes.
+        // Nothing to copy, whatever else the constructor takes. A jar's own
+        // map may fill itself as it is read, so only a library one is trusted
+        // to be as empty as the host holds it.
+        let library_source = crate::expect_ref(source)
+            .and_then(|marker| crate::jar_object::marker_class(marker))
+            .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"));
         if is_map
+            && library_source
             && !self.collection_uncertain(source)
             && self.collection_elements(source)?.is_empty()
         {
@@ -1194,6 +1202,7 @@ impl<H: Host> Runtime<'_, H> {
         if !is_map
             || !own_class
             || first.ends_with("SortedMap;")
+            || r.owner.contains("Reference")
             || parameters[1..].iter().any(|parameter| *parameter != "F")
         {
             self.count_and_continue(r)?;

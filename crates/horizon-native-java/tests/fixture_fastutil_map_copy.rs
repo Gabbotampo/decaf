@@ -9,7 +9,7 @@ const COPY: &str = include_str!("fixtures/fastutil_map_copy/Copy.java");
 const INIT: &str = include_str!("fixtures/fastutil_map_copy/Init.java");
 const JAVA25: &str = include_str!("fixtures/fastutil_map_copy/java25.txt");
 
-const STUBS: [(&str, &str); 7] = [
+const STUBS: [(&str, &str); 8] = [
     (
         "it/unimi/dsi/fastutil/objects/Object2ObjectMap.java",
         include_str!("fixtures/fastutil_map_copy/platform/Object2ObjectMap.java"),
@@ -35,20 +35,27 @@ const STUBS: [(&str, &str); 7] = [
         include_str!("fixtures/fastutil_map_copy/platform/Object2IntOpenHashMap.java"),
     ),
     (
+        "it/unimi/dsi/fastutil/objects/Reference2ObjectOpenHashMap.java",
+        include_str!("fixtures/fastutil_map_copy/platform/Reference2ObjectOpenHashMap.java"),
+    ),
+    (
         "it/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap.java",
         include_str!("fixtures/fastutil_map_copy/platform/Int2ObjectOpenHashMap.java"),
     ),
 ];
 
 /// Rows the runtime does not answer: a map built from two arrays, a `null`
-/// map, a map an omitted class changed or a sorted map, and a subclass whose
-/// own `put` Java would call.
-const COUNTED: [&str; 5] = [
+/// map, a map an omitted class changed or a sorted map, a `Reference` map, a
+/// subclass whose own `put` Java would call, and a source that fills itself
+/// as it is read.
+const COUNTED: [&str; 7] = [
     "arrays",
     "fromNull",
     "changedSource",
     "subclass",
     "sortedSource",
+    "referenceMap",
+    "lazySource",
 ];
 
 #[test]
@@ -74,10 +81,11 @@ fn a_fastutil_map_copy_holds_the_entries_of_its_source() {
         };
         if COUNTED.contains(&name) {
             // The constructor itself is counted, not only the omitted call.
-            if !calls
-                .iter()
-                .any(|(call, _)| call.starts_with("it/unimi/") && call.contains("#<init>("))
-            {
+            if !calls.iter().any(|(call, _)| {
+                // A source that fills itself is counted by the copy, as `putAll` is.
+                (call.starts_with("it/unimi/") && call.contains("#<init>("))
+                    || (name == "lazySource" && call.contains("#putAll("))
+            }) {
                 failures.push(format!("{name}: constructor uncounted, {text} {calls:?}"));
             }
         } else if text != expected || !calls.is_empty() {
