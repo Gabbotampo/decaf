@@ -975,4 +975,6 @@ public final class Probe {
     public static String fillRangeBad() { String[] a = {"a"}; try { Arrays.fill(a, 1, 0, "z"); return "no"; } catch (IllegalArgumentException e) { return e.getMessage(); } }
     public static String sortView() { String[] a = {"b", "a"}; List<String> l = Arrays.asList(a); Arrays.sort(a, Comparator.reverseOrder()); Arrays.sort(a, Comparator.naturalOrder()); return "" + l; }
     public static String keyArray() { int[] a = nums(); Map<Object, String> m = new HashMap<>(); m.put(a, "v"); return m.get(a) + Set.of(a.length).size(); }
+    public static String constructedInt() { int[] a = {1}; new Mutator(a); return String.valueOf(a[0]); }
+    public static String constructedObject() { String[] a = {"a"}; new Mutator((Object[]) a); return a[0]; }
 }

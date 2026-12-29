@@ -135,6 +135,9 @@ const COUNTED: &[(&str, &str)] = &[
     ("cloneThenPassed", "java/lang/reflect/Array#getInt("),
     // The `String` is counted; the array it could not write stays exact.
     ("inertCharset", "java/lang/String#<init>("),
+    // A constructor no model answers is an opaque call like any other (#720).
+    ("constructedInt", "java/lang/reflect/Array#getInt("),
+    ("constructedObject", "java/lang/reflect/Array#get("),
 ];
 
 /// Rows that use an element the callee may have written: the use is refused

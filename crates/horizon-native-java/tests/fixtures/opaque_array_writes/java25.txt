@@ -167,3 +167,5 @@ jdkDate=1
 jdkInstant=1
 jdkAppend=1
 jdkUriHash=1
+constructedInt=2
+constructedObject=b

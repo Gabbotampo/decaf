@@ -12,6 +12,16 @@ import java.util.stream.Stream;
 public final class Mutator {
     private static Object kept;
 
+    public Mutator() {}
+
+    public Mutator(int[] a) {
+        a[0] = 2;
+    }
+
+    public Mutator(Object[] a) {
+        a[0] = "b";
+    }
+
     public static void run(Runnable callback) {
         callback.run();
     }
