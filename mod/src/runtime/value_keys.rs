@@ -2203,7 +2203,7 @@ impl<H: Host> Runtime<'_, H> {
             } else {
                 let parts = match self.host.map_entry_parts(&element) {
                     Some(parts) => Some(parts),
-                    None => self.simple_entry_parts(&element)?,
+                    None => self.simple_entry_getters(&element)?,
                 };
                 let Some((key, value)) = parts else {
                     // An entry of the jar's own class.
@@ -2254,18 +2254,21 @@ impl<H: Host> Runtime<'_, H> {
             crate::runtime::jar_object::instance_key(value).and_then(crate::runtime::jar_object::marker_class);
         Ok(match class {
             Some(crate::runtime::host_map_entry::SIMPLE_ENTRY) => true,
-            Some(crate::runtime::host_map_entry::SIMPLE_IMMUTABLE_ENTRY) => {
-                !self.simple_entry_parts(value)?.is_some_and(|(key, held)| {
+            Some(crate::runtime::host_map_entry::SIMPLE_IMMUTABLE_ENTRY) => !self
+                .simple_entry_getters(value)?
+                .is_some_and(|(key, held)| {
                     self.stable_state(&key, 1) && self.stable_state(&held, 1)
-                })
-            }
+                }),
             _ => false,
         })
     }
 
     /// The key and value of an `AbstractMap.SimpleEntry` (or its immutable
     /// sibling) the jar made.
-    fn simple_entry_parts(&mut self, entry: &Value) -> Result<Option<(Value, Value)>, NativeError> {
+    fn simple_entry_getters(
+        &mut self,
+        entry: &Value,
+    ) -> Result<Option<(Value, Value)>, NativeError> {
         let mut part = |name: &str| {
             let get = MethodRef {
                 owner: "java/util/Map$Entry".into(),
