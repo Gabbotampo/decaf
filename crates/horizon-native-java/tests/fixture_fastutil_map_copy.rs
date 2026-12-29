@@ -66,8 +66,12 @@ fn a_fastutil_map_copy_holds_the_entries_of_its_source() {
             other => format!("{other:?}"),
         };
         if COUNTED.contains(&name) {
-            if calls.is_empty() {
-                failures.push(format!("{name}: uncounted, {text}"));
+            // The constructor itself is counted, not only the omitted call.
+            if !calls
+                .iter()
+                .any(|(call, _)| call.contains("OpenHashMap#<init>("))
+            {
+                failures.push(format!("{name}: constructor uncounted, {text} {calls:?}"));
             }
         } else if text != expected || !calls.is_empty() {
             failures.push(format!("{name}: Java={expected}, {text} {calls:?}"));
