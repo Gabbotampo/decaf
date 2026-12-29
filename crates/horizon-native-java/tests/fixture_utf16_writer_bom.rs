@@ -171,7 +171,8 @@ fn check_slice(slice: usize, slices: usize) {
 /// Not a check: `U1_DUMP=<file> cargo test -p horizon-native-java --test fixture_utf16_writer_bom
 /// dump_rows -- --ignored` writes `key|counted|line` for every row, which is how `answered.txt` is
 /// regenerated (the rows with no count whose line is the JDK's) and how a row is looked at;
-/// `U1_ONLY=<text>` runs only the rows whose key contains the text.
+/// `U1_ONLY=<text>` runs only the rows whose key contains the text. Rows share one runtime until
+/// one counts a call; the next row then gets a fresh host ([`Runner::fresh_after_counted`]).
 #[test]
 #[ignore = "writes the runtime's line and count for every row to $U1_DUMP"]
 fn dump_rows() {
@@ -180,8 +181,8 @@ fn dump_rows() {
     };
     let mut runner = Runner::new("utf16-writer-bom-dump");
     let mut out = String::new();
-    // `U1_ONLY=text` runs only the rows whose key contains it (rows share one runtime, so a row
-    // can depend on the ones before it: run the pair together).
+    // `U1_ONLY=text` runs only the rows whose key contains it (rows share one runtime up to a
+    // counted one, so a row can depend on the ones before it: run the pair together).
     let only = std::env::var("U1_ONLY").unwrap_or_default();
     for (index, oracle) in ORACLE.lines().enumerate() {
         let key = oracle.split_once('=').unwrap().0;
