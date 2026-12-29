@@ -688,4 +688,81 @@ public class Probe {
         }
         return out.toString();
     }
+
+    /** What `forEachRemaining` hands on from an array queue of a..e after `skip` calls of `next`,
+     *  with `change` run in the call for `at`. */
+    private static String arrayWalk(int skip, String at, Consumer<Queue<Object>> change) {
+        Queue<Object> q = new ArrayBlockingQueue<>(5, false, List.of("a", "b", "c", "d", "e"));
+        Iterator<Object> it = q.iterator();
+        for (int i = 0; i < skip; i++) it.next();
+        StringBuilder out = new StringBuilder();
+        it.forEachRemaining(e -> { out.append(e); if (at.equals(e)) change.accept(q); });
+        return out.append(q).toString();
+    }
+    /** Taking from the head moves no element, so the walk goes on. */
+    public static String headRemovedRemaining() {
+        return arrayWalk(0, "c", q -> q.poll()) + arrayWalk(0, "c", q -> q.remove("a"))
+            + arrayWalk(0, "c", q -> { q.poll(); q.poll(); q.poll(); })
+            + arrayWalk(0, "c", q -> q.removeIf(e -> e.equals("a") || e.equals("b")))
+            + arrayWalk(0, "c", q -> q.removeAll(List.of("a")))
+            + arrayWalk(0, "c", q -> q.retainAll(List.of("b", "c", "d", "e")))
+            + arrayWalk(0, "c", q -> ((BlockingQueue<Object>) q).drainTo(new ArrayList<>(), 2))
+            + arrayWalk(2, "d", q -> q.poll());
+    }
+    /** The iterator follows a removal made while it hands on the element it held. */
+    public static String heldRemovedRemaining() {
+        return arrayWalk(1, "b", q -> q.remove("b")) + arrayWalk(2, "c", q -> q.remove("b"))
+            + arrayWalk(2, "c", q -> q.remove("c")) + arrayWalk(1, "b", q -> q.removeIf("b"::equals))
+            + arrayWalk(3, "d", q -> { q.remove("b"); q.remove("c"); });
+    }
+    /** Nothing is read after the last element. */
+    public static String lastRemovedRemaining() {
+        return arrayWalk(0, "e", q -> q.remove("b")) + arrayWalk(0, "e", q -> q.removeIf("c"::equals))
+            + arrayWalk(0, "e", Queue::clear);
+    }
+    /** The linked queues' iterators hold nodes, which a removal does not move. */
+    public static String visitedRemovedRemaining() {
+        StringBuilder out = new StringBuilder();
+        for (Supplier<Queue<Object>> make : WEAK.subList(1, 5)) {
+            Queue<Object> q = (Queue<Object>) with(make, "a", "b", "c", "d", "e");
+            q.iterator().forEachRemaining(e -> { out.append(e); if ("c".equals(e)) q.remove("b"); });
+            out.append(q).append('|');
+        }
+        return out.toString();
+    }
+    public static String countedShiftedRemaining() {
+        return arrayWalk(0, "c", q -> q.remove("b"));
+    }
+    public static String countedShiftedCurrentRemaining() {
+        return arrayWalk(0, "b", q -> q.remove("b"));
+    }
+    public static String countedShiftedEarlierRemaining() {
+        return arrayWalk(0, "d", q -> q.remove("c"));
+    }
+    public static String countedShiftedRemoveIfRemaining() {
+        return arrayWalk(0, "c", q -> q.removeIf("b"::equals));
+    }
+    public static String countedShiftedRemoveAllRemaining() {
+        return arrayWalk(0, "c", q -> q.removeAll(List.of("b")));
+    }
+    public static String countedShiftedRetainAllRemaining() {
+        return arrayWalk(0, "c", q -> q.retainAll(List.of("a", "c", "d", "e")));
+    }
+    public static String countedPolledAndShiftedRemaining() {
+        return arrayWalk(0, "d", q -> { q.poll(); q.remove("c"); });
+    }
+    public static String countedShiftedAfterHeldRemaining() {
+        return arrayWalk(1, "c", q -> q.remove("b"));
+    }
+    /** The second of two equal elements leaves, and the list looks as after a `poll`. */
+    public static String countedShiftedDuplicateRemaining() {
+        Queue<Object> q = new ArrayBlockingQueue<>(3, false, List.of("a", "a", "b"));
+        StringBuilder out = new StringBuilder();
+        int[] calls = {0}, seen = {0};
+        q.iterator().forEachRemaining(e -> {
+            out.append(e);
+            if (++calls[0] == 2) q.removeIf(x -> ++seen[0] == 2);
+        });
+        return out.append(q).toString();
+    }
 }

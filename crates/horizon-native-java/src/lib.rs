@@ -3440,11 +3440,12 @@ pub trait Host {
     fn set_queue_capacity(&mut self, _marker: &str, _capacity: i32) {}
 
     /// How many calls have removed elements from a bounded queue.
-    fn queue_removals(&self, _marker: &str) -> u32 {
-        0
+    fn queue_removals(&self, _marker: &str) -> blocking_queue::QueueRemovals {
+        Default::default()
     }
 
-    fn note_queue_removal(&mut self, _marker: &str) {}
+    /// `behind_head`: the call took an element from behind the head.
+    fn note_queue_removal(&mut self, _marker: &str, _behind_head: bool) {}
 
     /// The red-black tree of a `TreeMap`/`TreeSet` (`tree_map.rs`), taken
     /// out until [`Self::store_red_black_tree`] puts it back.
@@ -4745,7 +4746,7 @@ pub struct StdHost {
     /// The comparators priority queues were built with, by marker.
     collection_comparators: BTreeMap<String, Value>,
     /// A bounded queue's capacity and its count of removals.
-    queue_capacities: BTreeMap<String, (i32, u32)>,
+    queue_capacities: BTreeMap<String, (i32, blocking_queue::QueueRemovals)>,
     /// The red-black trees of tree maps and sets, by marker.
     red_black_trees: BTreeMap<String, tree_map::RedBlackTree>,
     /// The probe layouts of `Set.of`/`Map.of` collections, by marker.
@@ -10408,16 +10409,20 @@ impl Host for StdHost {
 
     fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
         self.queue_capacities
-            .insert(marker.to_owned(), (capacity, 0));
+            .insert(marker.to_owned(), (capacity, Default::default()));
     }
 
-    fn queue_removals(&self, marker: &str) -> u32 {
-        self.queue_capacities.get(marker).map_or(0, |queue| queue.1)
+    fn queue_removals(&self, marker: &str) -> blocking_queue::QueueRemovals {
+        self.queue_capacities
+            .get(marker)
+            .map(|queue| queue.1)
+            .unwrap_or_default()
     }
 
-    fn note_queue_removal(&mut self, marker: &str) {
-        if let Some(queue) = self.queue_capacities.get_mut(marker) {
-            queue.1 = queue.1.wrapping_add(1);
+    fn note_queue_removal(&mut self, marker: &str, behind_head: bool) {
+        if let Some((_, removals)) = self.queue_capacities.get_mut(marker) {
+            removals.all = removals.all.wrapping_add(1);
+            removals.behind_head = removals.behind_head.wrapping_add(u32::from(behind_head));
         }
     }
 

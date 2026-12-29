@@ -1421,12 +1421,12 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.set_queue_capacity(marker, capacity)
     }
 
-    fn queue_removals(&self, marker: &str) -> u32 {
+    fn queue_removals(&self, marker: &str) -> blocking_queue::QueueRemovals {
         self.inner.queue_removals(marker)
     }
 
-    fn note_queue_removal(&mut self, marker: &str) {
-        self.inner.note_queue_removal(marker)
+    fn note_queue_removal(&mut self, marker: &str, behind_head: bool) {
+        self.inner.note_queue_removal(marker, behind_head)
     }
 
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {

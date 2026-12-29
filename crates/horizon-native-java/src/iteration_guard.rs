@@ -1375,8 +1375,7 @@ impl<H: Host> Runtime<'_, H> {
                     descriptor: "()Ljava/lang/Object;".into(),
                 };
                 let mut done = 0;
-                // The queue's generation when its walk was last known intact.
-                let mut intact_at = self.host.collection_generation(&guard.source);
+                let mut mark = self.walk_mark(&guard.source);
                 loop {
                     let more =
                         match self.invoke_iteration_guard(&has_next, 0xb9, Some(iterator), &[])? {
@@ -1403,7 +1402,7 @@ impl<H: Host> Runtime<'_, H> {
                             &marker,
                             done,
                             thrown,
-                            &mut intact_at,
+                            &mut mark,
                         )?;
                     }
                     ran?;

@@ -20,6 +20,25 @@ pub(crate) const NULL_UNIT: &str =
 /// jar subclass that overrides one of them changes what the method does.
 pub(crate) type SelfCalls = &'static [(&'static str, &'static [&'static str])];
 
+/// How often elements have left a queue with a capacity.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct QueueRemovals {
+    /// Every removal.
+    pub all: u32,
+    /// Those that took an element from behind the head, which moves elements of
+    /// an array queue.
+    pub behind_head: u32,
+}
+
+/// What `queue_walked` keeps between the calls of one walk.
+#[derive(Clone, Copy)]
+pub(crate) struct WalkMark {
+    /// The queue's generation when the walk was last known intact.
+    generation: Option<u64>,
+    /// `QueueRemovals::behind_head` from which the walk reads by position.
+    behind_head: u32,
+}
+
 struct Queue {
     class: &'static str,
     /// The message of the exception a full queue throws; `None` is unbounded.
@@ -462,12 +481,13 @@ impl<H: Host> Runtime<'_, H> {
             };
         };
         if remove && let Some(list) = self.host.collection_vec_mut(marker) {
+            let behind_head = back && list.len() > 1;
             if back {
                 list.pop();
             } else {
                 list.remove(0);
             }
-            self.host.note_queue_removal(marker);
+            self.host.note_queue_removal(marker, behind_head);
         }
         Ok(Some(element))
     }
@@ -503,7 +523,7 @@ impl<H: Host> Runtime<'_, H> {
                     .collection_slice(marker)
                     .is_some_and(|list| !list.is_empty())
                 {
-                    self.host.note_queue_removal(marker);
+                    self.host.note_queue_removal(marker, false);
                 }
                 self.host.replace_mutable_collection(receiver, Vec::new());
                 Ok(Some(Value::Void))
@@ -553,7 +573,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 if let Some(at) = found {
                     elements.remove(at);
-                    self.host.note_queue_removal(marker);
+                    self.host.note_queue_removal(marker, at > 0);
                     self.host.replace_mutable_collection(receiver, elements);
                 }
                 Ok(boolean(found.is_some()))
@@ -626,14 +646,15 @@ impl<H: Host> Runtime<'_, H> {
         mut doomed: impl FnMut(&mut Self, &Value) -> Result<Option<bool>, NativeError>,
     ) -> Result<Option<Value>, NativeError> {
         let elements = self.collection_elements(receiver)?;
-        let removals = self.host.queue_removals(marker);
+        let removals = self.host.queue_removals(marker).all;
         let mut at = 0;
         for batch in elements.chunks(queue.batch) {
             let generation = self.host.collection_generation(marker);
             let mut kept = Vec::with_capacity(batch.len());
+            let mut behind_head = false;
             for element in batch {
                 match doomed(self, element)? {
-                    Some(true) => {}
+                    Some(true) => behind_head |= at > 0 || !kept.is_empty(),
                     Some(false) => kept.push(element.clone()),
                     None => return self.host.unknown_operand_call(r).map(Some),
                 }
@@ -653,7 +674,7 @@ impl<H: Host> Runtime<'_, H> {
                 && let Some(list) = self.host.collection_vec_mut(marker)
             {
                 list.splice(at..end, kept);
-                self.host.note_queue_removal(marker);
+                self.host.note_queue_removal(marker, behind_head);
             }
             at = next;
         }
@@ -717,11 +738,19 @@ impl<H: Host> Runtime<'_, H> {
     /// Whether nothing was removed since `removals` were counted, and
     /// `elements` are still at the front.
     fn only_appended(&self, marker: &str, elements: &[Value], removals: u32) -> bool {
-        self.host.queue_removals(marker) == removals
+        self.host.queue_removals(marker).all == removals
             && self
                 .host
                 .collection_slice(marker)
                 .is_some_and(|live| live.starts_with(elements))
+    }
+
+    /// The mark of a walk over the queue `source` that starts now.
+    pub(crate) fn walk_mark(&self, source: &str) -> WalkMark {
+        WalkMark {
+            generation: self.host.collection_generation(source),
+            behind_head: self.host.queue_removals(source).behind_head,
+        }
     }
 
     /// After `done` elements of `Iterator.forEachRemaining` over the queue
@@ -729,7 +758,11 @@ impl<H: Host> Runtime<'_, H> {
     /// blocking queues read `batch` elements at once, so there a change of what
     /// is left is counted, at once or at the end of a batch. `thrown`: the
     /// action threw, after which those iterators are not left where the host's is.
-    /// `intact_at`: the queue's generation when the walk was last known intact.
+    ///
+    /// `ArrayBlockingQueue`'s iterator follows a removal made while it hands on
+    /// the element it held. From the next element on it reads the array by
+    /// position, so a removal from behind the head is counted, also when it took
+    /// an element already visited.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_walked(
         &mut self,
@@ -739,7 +772,7 @@ impl<H: Host> Runtime<'_, H> {
         iterator: &str,
         done: usize,
         thrown: bool,
-        intact_at: &mut Option<u64>,
+        mark: &mut WalkMark,
     ) -> Result<(), NativeError> {
         let Some(queue) = self
             .host_collection_class(&crate::jar_object::stored_value(source))
@@ -751,8 +784,12 @@ impl<H: Host> Runtime<'_, H> {
         if !queue.reads_in_place && queue.batch == 1 {
             return Ok(());
         }
+        let behind_head = self.host.queue_removals(source).behind_head;
+        if done == 1 {
+            mark.behind_head = behind_head;
+        }
         let generation = self.host.collection_generation(source);
-        let unchanged = generation.is_some() && generation == *intact_at;
+        let unchanged = generation.is_some() && generation == mark.generation;
         let looks = queue.reads_in_place || done.is_multiple_of(queue.batch);
         if !thrown && (unchanged || !looks) {
             return Ok(());
@@ -766,10 +803,11 @@ impl<H: Host> Runtime<'_, H> {
         if at >= snapshot.len() {
             return Ok(());
         }
-        if thrown || !self.walk_is_intact(source, before, snapshot, at) {
+        let moved = queue.reads_in_place && behind_head != mark.behind_head;
+        if thrown || moved || !self.walk_is_intact(source, before, snapshot, at) {
             self.host.unknown_operand_call(r)?;
         }
-        *intact_at = generation;
+        mark.generation = generation;
         Ok(())
     }
 
@@ -789,7 +827,7 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         let elements = self.collection_elements(receiver)?;
         let before = self.mod_stamp(marker);
-        let removals = self.host.queue_removals(marker);
+        let removals = self.host.queue_removals(marker).all;
         let generation = self.host.collection_generation(marker);
         for (at, element) in elements.iter().enumerate() {
             if !self.run_functional(
@@ -889,7 +927,7 @@ impl<H: Host> Runtime<'_, H> {
         let moved: Vec<Value> = left.drain(..most.min(room)).collect();
         if !moved.is_empty() {
             let marker = expect_ref(receiver).cloned().unwrap_or_default();
-            self.host.note_queue_removal(&marker);
+            self.host.note_queue_removal(&marker, false);
         }
         self.host.replace_mutable_collection(receiver, left);
         self.drain_into(target, moved, most)
