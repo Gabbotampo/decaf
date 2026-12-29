@@ -24089,13 +24089,17 @@ fn annotation_element_string(annotation: &Annotation, key: &str) -> Option<Strin
 
 /// The field name Mixin infers for an accessor whose annotation omits `value`.
 ///
-/// `getFoo`/`setFoo`/`isFoo` name `foo`, with the first character lowercased,
-/// exactly as Mixin's own name inference does.
+/// `getFoo`/`setFoo`/`isFoo` name `foo`, with the first character lowercased, unless the
+/// whole rest is upper case (`getURL` names `URL`), exactly as Mixin's own name
+/// inference does.
 fn inferred_accessor_name(method: &Method) -> Option<String> {
     for prefix in ["get", "set", "is"] {
         if let Some(rest) = method.name.strip_prefix(prefix)
             && let Some(first) = rest.chars().next()
         {
+            if rest == rest.to_uppercase() {
+                return Some(rest.to_owned());
+            }
             return Some(format!(
                 "{}{}",
                 first.to_lowercase(),
@@ -30974,7 +30978,7 @@ impl<H: Host> Runtime<'_, H> {
         desc: &str,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let (plan, mutable) = {
+        let plan = {
             let Some(file) = self.classes.get(class) else {
                 return Ok(None);
             };
@@ -30988,23 +30992,22 @@ impl<H: Host> Runtime<'_, H> {
             let Some(plan) = resolve_mixin_accessor(file, declared) else {
                 return Ok(None);
             };
-            let mutable = declared.annotations.iter().any(|annotation| {
-                annotation.descriptor == interface_mixins::MIXIN_MUTABLE_DESCRIPTOR
-            });
-            (plan, mutable)
+            plan
         };
-        let target = MethodRef {
+        let mut target = MethodRef {
             owner: plan.target.owner.clone(),
             name: plan.target.name.clone(),
             descriptor: plan.target.descriptor.clone(),
         };
-        if plan.static_target
-            && plan.kind != MixinAccessorKind::Invoker
-            && let Some(resolution) = self.resolve_static_accessor(class, &target)
-        {
-            return self
-                .invoke_merged_accessor(resolution, &target, plan.kind, mutable, args)
-                .map(Some);
+        if plan.static_target && plan.kind != MixinAccessorKind::Invoker {
+            match self.resolve_static_accessor(&target) {
+                interface_mixins::StaticAccessorField::Own(name) => target.name = name,
+                merged => {
+                    return self
+                        .invoke_merged_accessor(merged, &target, plan.kind, args)
+                        .map(Some);
+                }
+            }
         }
         // A static field member is the `getstatic` or `putstatic` Mixin generates, so it
         // initializes as one does (#716). A static invoker's call initializes itself.
@@ -31124,18 +31127,21 @@ impl<H: Host> Runtime<'_, H> {
 
     /// A static `@Accessor` whose field the target class does not declare: the slot a
     /// mixin merged into the target, or a counted access with no effect
-    /// ([`Runtime::resolve_static_accessor`]). `mutable` is the accessor's `@Mutable`,
-    /// without which Java refuses a write to a `final` field.
+    /// ([`Runtime::resolve_static_accessor`]).
     #[inline(never)]
     fn invoke_merged_accessor(
         &mut self,
-        resolution: interface_mixins::StaticShadowResolution,
+        resolution: interface_mixins::StaticAccessorField,
         field: &MethodRef,
         kind: MixinAccessorKind,
-        mutable: bool,
         args: &[Value],
     ) -> Result<Value, NativeError> {
-        let interface_mixins::StaticShadowResolution::Merged { slot, init, write } = resolution
+        let interface_mixins::StaticAccessorField::Merged {
+            slot,
+            declaring,
+            init,
+            writable,
+        } = resolution
         else {
             self.host.unknown_operand_call(field)?;
             return Ok(match kind {
@@ -31145,9 +31151,9 @@ impl<H: Host> Runtime<'_, H> {
         };
         self.initialize_for_static(&init, &slot, true)?;
         if kind == MixinAccessorKind::Getter {
-            return self.merged_static_value(&init, &slot);
+            return self.merged_static_value(&declaring, &slot);
         }
-        if !mutable && !matches!(write, interface_mixins::StaticShadowWrite::Writable) {
+        if !writable {
             self.host.unknown_operand_call(&slot)?;
             return Ok(Value::Void);
         }
