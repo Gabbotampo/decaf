@@ -2595,7 +2595,8 @@ impl<H: Host> Runtime<'_, H> {
                     StaticAccessorField::Unresolved
                 };
             }
-        } else if self.target_declares_field(target, field) == Some(true) {
+        } else if self.listed_field(field).is_some() {
+            // The game's own field comes first, however the accessor spells it.
             return own();
         }
         let index = self.runtime_mixin_index();
@@ -2695,10 +2696,8 @@ impl<H: Host> Runtime<'_, H> {
             return (!declared.is_static()).then(|| declared.name.to_string());
         }
         // The game's own field comes before a merged one, where the table lists it.
-        if file.is_none()
-            && let Some(name) = self.listed_field(field)
-        {
-            return Some(name);
+        if file.is_none() && self.listed_field(field).is_some() {
+            return self.game_field_spelling(field, inferred);
         }
         let index = self.runtime_mixin_index();
         let mut merged: Vec<(String, (String, u16))> = self
@@ -2735,19 +2734,20 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// How a game class spells the field an accessor names. A name the method's own
+    /// How a game class spells the field an accessor names: as the game-field table does,
+    /// whatever case the accessor wrote. Without a listed field, a name the method's own
     /// spelling gave (`inferred`) with no lower-case letter (`getX`) may name `x` as well
-    /// as `X`: only the table of game fields can tell (`None` when it does not).
+    /// as `X`: a listed class has neither (`None`), and for a class outside the table the
+    /// usual spelling is taken.
     pub(crate) fn game_field_spelling(&self, field: &MethodRef, inferred: bool) -> Option<String> {
-        let declares = |name: &str| {
-            vanilla_host_methods().declares_field(&field.owner, name, &field.descriptor)
-        };
+        if let Some(listed) = self.listed_field(field) {
+            return listed;
+        }
         if !inferred || field.name.chars().any(char::is_lowercase) {
             return Some(field.name.clone());
         }
-        match declares(&field.name) {
-            Some(true) => Some(field.name.clone()),
-            Some(false) => self.listed_field(field),
+        match vanilla_host_methods().declares_field(&field.owner, &field.name, &field.descriptor) {
+            Some(_) => None,
             // A class outside the table: its single-letter fields are lower case
             // (`x`), its longer all-capitals ones are constants as written.
             None if field.name.len() == 1 => Some(field.name.to_lowercase()),
@@ -2755,14 +2755,24 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// The spelling of `field` that the game-field table holds for its class.
-    fn listed_field(&self, field: &MethodRef) -> Option<String> {
-        [field.name.clone(), field.name.to_lowercase()]
-            .into_iter()
-            .find(|name| {
-                vanilla_host_methods().declares_field(&field.owner, name, &field.descriptor)
-                    == Some(true)
+    /// The fields of `field`'s game class the accessor selects ([`accessor_names_field`]).
+    /// Mixin takes the first one declared, and the table keeps no order: `Some(None)`
+    /// when two spellings match. `None` when the table lists no such field.
+    fn listed_field(&self, field: &MethodRef) -> Option<Option<String>> {
+        let table = vanilla_host_methods();
+        let info = table
+            .classes
+            .get(field.owner.as_str())
+            .or_else(|| table.interfaces.get(field.owner.as_str()))?;
+        let mut selected = info
+            .fields
+            .iter()
+            .filter(|(name, descriptor)| {
+                *descriptor == field.descriptor && accessor_names_field(&field.name, name)
             })
+            .map(|(name, _)| (*name).to_owned());
+        let first = selected.next()?;
+        Some(selected.next().is_none().then_some(first))
     }
 
     /// Sort `declarers` (a mixin, and what it declares) into the order real Mixin applies

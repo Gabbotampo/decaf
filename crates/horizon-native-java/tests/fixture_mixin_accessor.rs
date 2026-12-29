@@ -1103,6 +1103,64 @@ public class PlainFields {
 }
 "#,
     );
+    // The game's `Options.AUTO_GUI_SCALE` comes before a merged static whose name differs
+    // only in case, as `Player.experienceLevel` does before a merged instance field.
+    sources.insert(
+        "net/minecraft/world/entity/player/Player.java",
+        r#"package net.minecraft.world.entity.player; public class Player { public int experienceLevel; }
+"#,
+    );
+    sources.insert(
+        "p/mixin/OptionsFields.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(targets = "net.minecraft.client.Options")
+public class OptionsFields {
+    private static int auto_gui_scale;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/OptionsReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(targets = "net.minecraft.client.Options")
+public interface OptionsReach {
+    @Accessor static int getAuto_gui_scale() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlayerFields.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(net.minecraft.world.entity.player.Player.class)
+public class PlayerFields {
+    private int experiencelevel;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlayerReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(net.minecraft.world.entity.player.Player.class)
+public interface PlayerReach {
+    @Accessor void setExperiencelevel(int v);
+    @Accessor("experienceLevel") int level();
+}
+"#,
+    );
     sources.insert(
         "p/mixin/PlainReach.java",
         r#"package p.mixin;
@@ -1137,7 +1195,10 @@ public interface GameReach {
         "p/Main.java",
         r#"package p;
 
+import net.minecraft.world.entity.player.Player;
+import p.mixin.PlayerReach;
 import p.mixin.GameReach;
+import p.mixin.OptionsReach;
 import p.mixin.PlainReach;
 import p.mixin.CapsInstance;
 import p.mixin.CapsMerged;
@@ -1157,6 +1218,8 @@ public final class Main {
     public static int oneLetter() { Plain p = new Plain(); PlainReach r = (PlainReach) (Object) p; int v = r.getX(); r.setX(9); return v * 100 + r.getX() * 10 + p.read(); }
     public static int oneLetterMerged() { PlainReach r = (PlainReach) (Object) new Plain(); r.setY(5); return r.getY(); }
     public static int gameLetter() { return GameReach.getX(); }
+    public static int gameStaticCase() { return OptionsReach.getAuto_gui_scale(); }
+    public static int gameInstanceCase() { PlayerReach r = (PlayerReach) (Object) new Player(); r.setExperiencelevel(3); return r.level(); }
     public static int noSuchField() { return ((PlainReach) (Object) new Plain()).getZ(); }
     public static int spread() { OneReach.count(9); return OneReach.count() * 100 + TwoReach.count(); }
     public static int spreadConstant() { int v = OneReach.limit() * 100 + TwoReach.limit(); return Log.inits * 1000 + v; }
@@ -1186,6 +1249,10 @@ public final class Main {
         "PlainFields",
         "PlainReach",
         "GameReach",
+        "OptionsFields",
+        "OptionsReach",
+        "PlayerFields",
+        "PlayerReach",
     ];
     let exact = [
         ("p/Main", "upperCase", 999),
@@ -1206,10 +1273,11 @@ public final class Main {
         "mutableGetter",
         "noSuchField",
         "gameLetter",
+        "gameStaticCase",
     ];
     let classes: Vec<String> = sources
         .keys()
-        .filter(|name| name.starts_with("org/spongepowered/"))
+        .filter(|name| name.starts_with("org/spongepowered/") || name.starts_with("net/minecraft/"))
         .map(|name| name.replace(".java", ".class"))
         .collect();
     let classes: Vec<&str> = classes.iter().map(String::as_str).collect();
@@ -1249,6 +1317,13 @@ public final class Main {
                     "{method} (reversed {reversed}): {result:?} {calls:?}, Java {expected}"
                 ));
             }
+        }
+        // The stub player's constructor is counted, so only the answer is pinned.
+        let (result, _) = call("p/Main", "gameInstanceCase");
+        if !matches!(&result, Ok(Value::Int(3))) {
+            wrong.push(format!(
+                "gameInstanceCase (reversed {reversed}): {result:?}, Java 3"
+            ));
         }
         for method in counted {
             let (result, calls) = call("p/Main", method);
