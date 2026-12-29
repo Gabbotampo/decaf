@@ -421,7 +421,7 @@ impl<H: Host> Runtime<'_, H> {
 
     /// The supertypes outside every jar that JVMS §5.4.3.2 searches for `field` from
     /// jar class `class` before a jar class declares it; empty when `class` does.
-    fn outside_field_supertypes(&self, class: &str, field: &MethodRef) -> Vec<String> {
+    pub(super) fn outside_field_supertypes(&self, class: &str, field: &MethodRef) -> Vec<String> {
         let mut outside = Vec::new();
         let Some(mut file) = self.class(class) else {
             return outside;

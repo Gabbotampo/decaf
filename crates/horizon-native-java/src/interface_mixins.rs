@@ -49,7 +49,7 @@ const ACC_ENUM: u16 = 0x4000;
 /// clears `ACC_FINAL` from the target field (sponge-mixin 0.17.5, `isDecoratedMutable`).
 /// `@Final` has no runtime effect at all: `MixinTargetContext.checkFinal` only logs
 /// (and throws only under the `mixin.debug.verify` option), so it is not read here.
-const MIXIN_MUTABLE_DESCRIPTOR: &str = "Lorg/spongepowered/asm/mixin/Mutable;";
+pub(crate) const MIXIN_MUTABLE_DESCRIPTOR: &str = "Lorg/spongepowered/asm/mixin/Mutable;";
 
 /// `@Unique`, which an enum-extension mixin's enum constant may not carry.
 const MIXIN_UNIQUE_DESCRIPTOR: &str = "Lorg/spongepowered/asm/mixin/Unique;";
@@ -2481,6 +2481,53 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
+    }
+
+    /// Where the field of a static `@Accessor` of `mixin` lives; `field` names it on the
+    /// accessor's target. Mixin generates the accessor after it has merged every mixin's
+    /// fields, so unlike a `@Shadow` it takes no account of the apply order.
+    ///
+    /// `None` when the target's own lookup answers: it declares the field, or no mixin
+    /// merges it and the lookup already counts (a game target, or a supertype outside
+    /// every jar). A field one mixin merged is that [`StaticShadowResolution::Merged`]
+    /// slot. Anything else is [`StaticShadowResolution::Unresolved`]: a jar target without
+    /// the field, where Mixin finds no candidate, and a field two mixins declare, whose
+    /// `<clinit>`s share or rename it.
+    #[inline(never)]
+    pub(crate) fn resolve_static_accessor(
+        &self,
+        mixin: &str,
+        field: &MethodRef,
+    ) -> Option<StaticShadowResolution> {
+        let target = &field.owner;
+        let declared = self.target_declares_field(target, field);
+        if declared == Some(true) {
+            return None;
+        }
+        let (order, _) = self.static_declarers_in_apply_order(target, field, mixin);
+        let mut declarers = order
+            .iter()
+            .filter_map(|(declaring, access)| Some((declaring, (*access)?)));
+        let Some((declaring, access)) = declarers.next() else {
+            let missing = self.class(target).is_some()
+                && !self
+                    .outside_field_supertypes(target, field)
+                    .iter()
+                    .any(|supertype| self.is_omitted_class(supertype));
+            return missing.then_some(StaticShadowResolution::Unresolved);
+        };
+        let one_slot = declared == Some(false)
+            && declarers.next().is_none()
+            && self
+                .runtime_mixin_index()
+                .meta
+                .get(declaring)
+                .is_some_and(|meta| meta.targets.len() == 1);
+        Some(if one_slot {
+            self.merged_static(target, declaring, field, access)
+        } else {
+            StaticShadowResolution::Unresolved
+        })
     }
 
     /// A `@Mixin` class's own (non-shadow) static field `field`, once Mixin merged it into

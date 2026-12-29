@@ -30974,7 +30974,7 @@ impl<H: Host> Runtime<'_, H> {
         desc: &str,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let plan = {
+        let (plan, mutable) = {
             let Some(file) = self.classes.get(class) else {
                 return Ok(None);
             };
@@ -30988,13 +30988,24 @@ impl<H: Host> Runtime<'_, H> {
             let Some(plan) = resolve_mixin_accessor(file, declared) else {
                 return Ok(None);
             };
-            plan
+            let mutable = declared.annotations.iter().any(|annotation| {
+                annotation.descriptor == interface_mixins::MIXIN_MUTABLE_DESCRIPTOR
+            });
+            (plan, mutable)
         };
         let target = MethodRef {
             owner: plan.target.owner.clone(),
             name: plan.target.name.clone(),
             descriptor: plan.target.descriptor.clone(),
         };
+        if plan.static_target
+            && plan.kind != MixinAccessorKind::Invoker
+            && let Some(resolution) = self.resolve_static_accessor(class, &target)
+        {
+            return self
+                .invoke_merged_accessor(resolution, &target, plan.kind, mutable, args)
+                .map(Some);
+        }
         // A static field member is the `getstatic` or `putstatic` Mixin generates, so it
         // initializes as one does (#716). A static invoker's call initializes itself.
         let mut trigger = class_init::StaticTrigger::default();
@@ -31111,6 +31122,58 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// A static `@Accessor` whose field the target class does not declare: the slot a
+    /// mixin merged into the target, or a counted access with no effect
+    /// ([`Runtime::resolve_static_accessor`]). `mutable` is the accessor's `@Mutable`,
+    /// without which Java refuses a write to a `final` field.
+    #[inline(never)]
+    fn invoke_merged_accessor(
+        &mut self,
+        resolution: interface_mixins::StaticShadowResolution,
+        field: &MethodRef,
+        kind: MixinAccessorKind,
+        mutable: bool,
+        args: &[Value],
+    ) -> Result<Value, NativeError> {
+        let interface_mixins::StaticShadowResolution::Merged { slot, init, write } = resolution
+        else {
+            self.host.unknown_operand_call(field)?;
+            return Ok(match kind {
+                MixinAccessorKind::Getter => Value::default_for(&field.descriptor),
+                _ => Value::Void,
+            });
+        };
+        self.initialize_for_static(&init, &slot, true)?;
+        if kind == MixinAccessorKind::Getter {
+            return self.merged_static_value(&init, &slot);
+        }
+        if !mutable && !matches!(write, interface_mixins::StaticShadowWrite::Writable) {
+            self.host.unknown_operand_call(&slot)?;
+            return Ok(Value::Void);
+        }
+        let value = args.first().cloned().unwrap_or(Value::Void);
+        self.fields.remove(reachable_taint::STATICS_SCANNED);
+        Arc::make_mut(&mut self.static_fields).insert(Self::static_field_key(&slot), value);
+        Ok(Value::Void)
+    }
+
+    /// What the slot of a static merged from `declaring` holds: its `ConstantValue` or
+    /// JVM default until written, never the host's answer.
+    fn merged_static_value(
+        &mut self,
+        declaring: &str,
+        slot: &MethodRef,
+    ) -> Result<Value, NativeError> {
+        Ok(
+            match self.static_fields.get(&Self::static_field_key(slot)) {
+                Some(value) => value.clone(),
+                None => self
+                    .static_constant(declaring, &slot.name, &slot.descriptor)?
+                    .unwrap_or_else(|| Value::default_for(&slot.descriptor)),
+            },
+        )
+    }
+
     /// Out-of-line `getstatic` body kept out of `invoke_frame` so the unoptimised
     /// interpreter frame stays within `frame_bound`'s stack budget, while routing
     /// `@Shadow` static fields on `@Mixin` classes to their target (or counting/refusing
@@ -31160,15 +31223,8 @@ impl<H: Host> Runtime<'_, H> {
         let modified =
             outcome != AnchorOutcome::Normal && target.descriptor.starts_with(['L', '[']);
         let value = match outcome {
-            // A merged static is the runtime's own slot: its JVM default (or constant)
-            // until written, never the host's.
             AnchorOutcome::Normal if let Some(declaring) = &merged => {
-                match self.static_fields.get(&Self::static_field_key(&target)) {
-                    Some(value) => value.clone(),
-                    None => self
-                        .static_constant(declaring, &target.name, &target.descriptor)?
-                        .unwrap_or_else(|| Value::default_for(&target.descriptor)),
-                }
+                self.merged_static_value(declaring, &target)?
             }
             AnchorOutcome::Normal => {
                 if let Some(value) = gson_model::static_field(&target)
