@@ -1143,6 +1143,64 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// The entries a fastutil map constructor is given. A source map is copied
+    /// as `putAll` copies it, so the copy answers as a map filled that way
+    /// does. Arrays that hold anything, and a source that is not a map the
+    /// host holds, are counted.
+    fn fill_fastutil_map(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<(), NativeError> {
+        let parameters = descriptor_arguments(&r.descriptor);
+        let (Some(first), Some(source)) = (parameters.first(), args.first()) else {
+            return Ok(());
+        };
+        if first.starts_with('[') {
+            let source = self.materialize_host_array(source.clone());
+            if !self
+                .owned_array(&source)
+                .is_some_and(|keys| keys.is_empty())
+            {
+                self.count_and_continue(r)?;
+            }
+            return Ok(());
+        }
+        if !first.ends_with("Map;") {
+            return Ok(());
+        }
+        // A load factor may follow; a hash strategy or a comparator changes
+        // which keys are equal or their order, and is not followed here.
+        let is_map = self.host_collection_kind(source)
+            == Some(crate::object_methods::CollectionKind::Map)
+            || crate::expect_ref(source)
+                .and_then(|marker| crate::jar_object::marker_class(marker))
+                .and_then(fastutil_kind)
+                == Some("map")
+                && self.host.holds_collection(source);
+        if !is_map
+            || parameters[1..].iter().any(|parameter| *parameter != "F")
+            || crate::expect_ref(receiver).is_none()
+        {
+            self.count_and_continue(r)?;
+            return Ok(());
+        }
+        let put_all = MethodRef {
+            owner: "java/util/Map".into(),
+            name: "putAll".into(),
+            descriptor: "(Ljava/util/Map;)V".into(),
+        };
+        let mut call = [source.clone()];
+        if self
+            .invoke_collection_dispatch(&put_all, 0xb9, Some(receiver), &mut call, &[], "", "")?
+            .is_none()
+        {
+            self.host.invoke_instance(&put_all, receiver, &call)?;
+        }
+        Ok(())
+    }
+
     /// A fastutil collection's primitive overloads, answered through the
     /// `java.util` method they specialise.
     ///
@@ -1174,6 +1232,9 @@ impl<H: Host> Runtime<'_, H> {
                     &receiver,
                     r.owner == LINKED_OBJECT2BOOLEAN_MAP && r.descriptor == "()V",
                 );
+            }
+            if kind == "map" {
+                self.fill_fastutil_map(r, &receiver, args)?;
             }
             return Ok(Some(Value::Void));
         }
