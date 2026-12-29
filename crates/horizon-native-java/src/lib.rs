@@ -3444,8 +3444,25 @@ pub trait Host {
         Default::default()
     }
 
-    /// `behind_head`: the call took an element from behind the head.
+    /// `behind_head`: the call took an element from behind the head. Called
+    /// after the elements have left.
     fn note_queue_removal(&mut self, _marker: &str, _behind_head: bool) {}
+
+    /// Link `walker` to the queue `marker`, or unlink it
+    /// (`blocking_queue::QueueState::walkers`).
+    fn set_queue_walker(&mut self, _marker: &str, _walker: &str, _linked: bool) {}
+
+    fn queue_has_walker(&self, _marker: &str) -> bool {
+        false
+    }
+
+    /// Look for reads of the queue `marker` until [`Self::unwatch_queue_reads`].
+    fn watch_queue_reads(&mut self, _marker: &str) {}
+
+    /// Whether the innermost watched queue was read; ends that watch.
+    fn unwatch_queue_reads(&mut self) -> bool {
+        false
+    }
 
     /// The red-black tree of a `TreeMap`/`TreeSet` (`tree_map.rs`), taken
     /// out until [`Self::store_red_black_tree`] puts it back.
@@ -4746,7 +4763,7 @@ pub struct StdHost {
     /// The comparators priority queues were built with, by marker.
     collection_comparators: BTreeMap<String, Value>,
     /// A bounded queue's capacity and its count of removals.
-    queue_capacities: BTreeMap<String, (i32, blocking_queue::QueueRemovals)>,
+    queue_capacities: BTreeMap<String, blocking_queue::QueueState>,
     /// The red-black trees of tree maps and sets, by marker.
     red_black_trees: BTreeMap<String, tree_map::RedBlackTree>,
     /// The probe layouts of `Set.of`/`Map.of` collections, by marker.
@@ -10404,26 +10421,63 @@ impl Host for StdHost {
     }
 
     fn queue_capacity(&self, marker: &str) -> Option<i32> {
-        self.queue_capacities.get(marker).map(|queue| queue.0)
+        self.queue_capacities
+            .get(marker)
+            .map(|queue| queue.capacity)
     }
 
     fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
-        self.queue_capacities
-            .insert(marker.to_owned(), (capacity, Default::default()));
+        let state = blocking_queue::QueueState {
+            capacity,
+            ..Default::default()
+        };
+        self.queue_capacities.insert(marker.to_owned(), state);
     }
 
     fn queue_removals(&self, marker: &str) -> blocking_queue::QueueRemovals {
         self.queue_capacities
             .get(marker)
-            .map(|queue| queue.1)
+            .map(|queue| queue.removals)
             .unwrap_or_default()
     }
 
     fn note_queue_removal(&mut self, marker: &str, behind_head: bool) {
-        if let Some((_, removals)) = self.queue_capacities.get_mut(marker) {
+        let emptied = self
+            .collection_slice(marker)
+            .is_some_and(<[Value]>::is_empty);
+        if let Some(queue) = self.queue_capacities.get_mut(marker) {
+            let removals = &mut queue.removals;
             removals.all = removals.all.wrapping_add(1);
             removals.behind_head = removals.behind_head.wrapping_add(u32::from(behind_head));
+            if emptied {
+                queue.walkers.clear();
+            }
         }
+    }
+
+    fn set_queue_walker(&mut self, marker: &str, walker: &str, linked: bool) {
+        if let Some(queue) = self.queue_capacities.get_mut(marker) {
+            if linked {
+                queue.walkers.insert(walker.to_owned());
+            } else {
+                queue.walkers.remove(walker);
+            }
+        }
+    }
+
+    fn queue_has_walker(&self, marker: &str) -> bool {
+        self.queue_capacities
+            .get(marker)
+            .is_some_and(|queue| !queue.walkers.is_empty())
+    }
+
+    fn watch_queue_reads(&mut self, marker: &str) {
+        let marker = self.direct_collection(marker).unwrap_or(marker).to_owned();
+        self.mutable_collections.watch_reads(&marker);
+    }
+
+    fn unwatch_queue_reads(&mut self) -> bool {
+        self.mutable_collections.unwatch_reads()
     }
 
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -42087,6 +42141,9 @@ impl<H: Host> Runtime<'_, H> {
             )
         {
             dispatched = Some(value);
+        }
+        if dispatched.is_none() {
+            self.note_unseen_queue_walk(&r, receiver.as_ref(), &args);
         }
         if dispatched.is_none()
             && let Some(value) = invoke_or_catch!(

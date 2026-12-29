@@ -2064,7 +2064,8 @@ pub(crate) fn collect(heap: &mut JavaHeap, host: &mut StdHost, extra: &[String])
                 }
             }
             if src & SRC_COLLECTIONS != 0
-                && let Some(elements) = host.mutable_collections.get(marker)
+                // The map's own `get`: tracing is not a read the program makes.
+                && let Some(elements) = (*host.mutable_collections).get(marker)
             {
                 for value in elements {
                     trace_value(value);

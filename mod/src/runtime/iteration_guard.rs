@@ -726,6 +726,7 @@ impl<H: Host> Runtime<'_, H> {
         let collection_generation = self.host.collection_generation(&source);
         let iterator = self.host.invoke_instance(r, receiver, args)?;
         if let Some(marker) = crate::runtime::host_iterator::marker(&iterator) {
+            self.link_queue_walker(&source, marker);
             self.host.store_iterator_guard(
                 marker,
                 IteratorGuard {
@@ -758,6 +759,16 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         if walk == QueueWalk::Lost {
             return self.host.unknown_operand_call(r).map(|_| None);
+        }
+        // A `hasNext` that answers `false` unlinks JDK 25's iterator.
+        if r.name == "hasNext"
+            && let (Some(at), Some(snapshot)) = (
+                self.host.iterator_cursor(marker),
+                self.host.iterator_snapshot(marker),
+            )
+            && at >= snapshot.len()
+        {
+            self.host.set_queue_walker(&guard.source, marker, false);
         }
         let generation = self.host.collection_generation(&guard.source);
         if r.name == "hasNext" || generation == guard.collection_generation {

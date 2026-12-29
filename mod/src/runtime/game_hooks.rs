@@ -1429,6 +1429,22 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.note_queue_removal(marker, behind_head)
     }
 
+    fn set_queue_walker(&mut self, marker: &str, walker: &str, linked: bool) {
+        self.inner.set_queue_walker(marker, walker, linked)
+    }
+
+    fn queue_has_walker(&self, marker: &str) -> bool {
+        self.inner.queue_has_walker(marker)
+    }
+
+    fn watch_queue_reads(&mut self, marker: &str) {
+        self.inner.watch_queue_reads(marker)
+    }
+
+    fn unwatch_queue_reads(&mut self) -> bool {
+        self.inner.unwatch_queue_reads()
+    }
+
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
         self.inner.take_red_black_tree(marker)
     }

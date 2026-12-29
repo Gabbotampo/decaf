@@ -765,4 +765,157 @@ public class Probe {
         });
         return out.append(q).toString();
     }
+    private static ArrayBlockingQueue<Object> array() {
+        return new ArrayBlockingQueue<>(5, false, List.of("a", "b", "c", "d", "e"));
+    }
+    /** {@code removeIf} of what is in {@code doomed}, throwing at {@code at}. */
+    private static void removeUntil(Queue<Object> q, String doomed, String at) {
+        try {
+            q.removeIf(x -> {
+                if (at.equals(x)) throw new IllegalStateException();
+                return doomed.contains((String) x);
+            });
+        } catch (IllegalStateException ignored) {
+        }
+    }
+    /** {@code removeIf} of b and c, recording the size each call sees. */
+    private static String sizesSeen(Queue<Object> q) {
+        StringBuilder out = new StringBuilder();
+        q.removeIf(x -> {
+            out.append(q.size());
+            return "b".equals(x) || "c".equals(x);
+        });
+        return out.append(q).toString();
+    }
+    /** With no iterator linked, the queue tests every element before it removes one. */
+    public static String unwalkedRemoveIf() {
+        Queue<Object> q = array();
+        removeUntil(q, "ab", "c");
+        return q + sizesSeen(q) + sizesSeen(new LinkedBlockingQueue<>(List.of("a", "b", "c")));
+    }
+    /** An iterator that answered {@code hasNext} with {@code false} is linked no more. */
+    public static String finishedWalkRemoveIf() {
+        Queue<Object> q = array();
+        StringBuilder out = new StringBuilder();
+        for (Object e : q) out.append(e);
+        q.iterator().forEachRemaining(out::append);
+        removeUntil(q, "b", "d");
+        return out.append(q).append(sizesSeen(q)).toString();
+    }
+    /** An emptied queue unlinks its iterators. */
+    public static String emptiedWalkRemoveIf() {
+        Queue<Object> q = array();
+        Iterator<Object> it = q.iterator();
+        q.clear();
+        q.addAll(List.of("a", "b", "c", "d", "e"));
+        removeUntil(q, "b", "d");
+        Iterator<Object> late = q.iterator();
+        while (q.poll() != null) {
+        }
+        q.addAll(List.of("a", "b", "c"));
+        removeUntil(q, "a", "c");
+        return q.toString() + it.hasNext() + late.hasNext();
+    }
+    /** A walk that neither throws into the predicate nor lets it look changes nothing. */
+    public static String walkedPlainRemoveIf() {
+        Queue<Object> q = array();
+        Iterator<Object> it = q.iterator();
+        it.next();
+        q.removeIf("a"::equals);
+        removeUntil(q, "", "d");
+        return q.toString() + it.next() + it.next();
+    }
+    public static String countedThrownWalkRemaining() {
+        Queue<Object> q = array();
+        StringBuilder out = new StringBuilder();
+        q.iterator().forEachRemaining(e -> {
+            out.append(e);
+            if ("c".equals(e)) removeUntil(q, "b", "d");
+        });
+        return out.toString() + q;
+    }
+    public static String countedThrownLeadingRun() {
+        Queue<Object> q = array();
+        q.iterator();
+        removeUntil(q, "ab", "c");
+        return q.toString();
+    }
+    public static String countedThrownInLoop() {
+        Queue<Object> q = array();
+        for (Object e : q) {
+            removeUntil(q, "b", "d");
+            break;
+        }
+        return q.toString();
+    }
+    public static String countedSizesSeenWalked() {
+        Queue<Object> q = array();
+        Iterator<Object> it = q.iterator();
+        return sizesSeen(q) + it.next();
+    }
+    public static String countedSizesSeenRemoveAll() {
+        ArrayBlockingQueue<Object> q = array();
+        q.iterator();
+        StringBuilder out = new StringBuilder();
+        q.removeAll(new AbstractCollection<Object>() {
+            public Iterator<Object> iterator() {
+                return List.<Object>of("b", "c").iterator();
+            }
+            public int size() {
+                return 2;
+            }
+            public boolean contains(Object x) {
+                out.append(q.size());
+                return "b".equals(x) || "c".equals(x);
+            }
+        });
+        return out.append(q).toString();
+    }
+    public static String countedIteratorReadInside() {
+        Queue<Object> q = array();
+        Iterator<Object> it = q.iterator();
+        StringBuilder out = new StringBuilder();
+        q.removeIf(x -> {
+            if ("d".equals(x)) {
+                out.append(it.next()).append(it.next());
+            }
+            return "b".equals(x);
+        });
+        return out.toString() + q;
+    }
+    public static String countedCopiedInside() {
+        Queue<Object> q = array();
+        q.iterator();
+        StringBuilder out = new StringBuilder();
+        q.removeIf(x -> {
+            if ("c".equals(x)) out.append(new ArrayList<>(q));
+            return "b".equals(x);
+        });
+        return out.toString() + q;
+    }
+    public static String countedThrownAfterAnyMatch() {
+        Queue<Object> q = array();
+        q.stream().anyMatch("a"::equals);
+        removeUntil(q, "b", "d");
+        return q.toString();
+    }
+    public static String countedThrownAfterContainsAll() {
+        Queue<Object> q = array();
+        List.of("a").containsAll(q);
+        removeUntil(q, "b", "d");
+        return q.toString();
+    }
+    public static String countedThrownAfterWrappedWalk() {
+        Queue<Object> q = array();
+        Collections.unmodifiableCollection(q).iterator().next();
+        removeUntil(q, "b", "d");
+        return q.toString();
+    }
+    public static String countedThrownAfterMethodReferenceWalk() {
+        Queue<Object> q = array();
+        Supplier<Iterator<Object>> walk = q::iterator;
+        walk.get();
+        removeUntil(q, "b", "d");
+        return q.toString();
+    }
 }

@@ -30,6 +30,22 @@ pub struct QueueRemovals {
     pub behind_head: u32,
 }
 
+/// What the host keeps beside the elements of a queue with a capacity.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct QueueState {
+    pub(crate) capacity: i32,
+    pub(crate) removals: QueueRemovals,
+    /// The iterators JDK 25 may still have linked to the queue: their table
+    /// keys, and `UNSEEN_WALK` for a walk the runtime cannot follow. While
+    /// there is one, `ArrayBlockingQueue` removes one element at a time. An
+    /// emptied queue unlinks them all.
+    pub(crate) walkers: std::collections::BTreeSet<String>,
+}
+
+/// A stream, spliterator or `containsAll` over the queue: it may have stopped
+/// early and left an iterator linked.
+pub(crate) const UNSEEN_WALK: &str = "";
+
 /// What `queue_walked` keeps between the calls of one walk.
 #[derive(Clone, Copy)]
 pub(crate) struct WalkMark {
@@ -518,14 +534,14 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             ("clear", []) => {
-                if self
+                let removes = self
                     .host
                     .collection_slice(marker)
-                    .is_some_and(|list| !list.is_empty())
-                {
+                    .is_some_and(|list| !list.is_empty());
+                self.host.replace_mutable_collection(receiver, Vec::new());
+                if removes {
                     self.host.note_queue_removal(marker, false);
                 }
-                self.host.replace_mutable_collection(receiver, Vec::new());
                 Ok(Some(Value::Void))
             }
             ("contains", [element]) => {
@@ -573,8 +589,8 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 if let Some(at) = found {
                     elements.remove(at);
-                    self.host.note_queue_removal(marker, at > 0);
                     self.host.replace_mutable_collection(receiver, elements);
+                    self.host.note_queue_removal(marker, at > 0);
                 }
                 Ok(boolean(found.is_some()))
             }
@@ -637,6 +653,10 @@ impl<H: Host> Runtime<'_, H> {
     /// Drop the elements `doomed` picks, a batch at a time: an exception
     /// leaves the earlier batches removed. `None` from `doomed`, or a callback
     /// that changes the queue, is counted.
+    ///
+    /// With an iterator linked, `ArrayBlockingQueue` drops each element as soon
+    /// as it is picked. The result is the same unless a later callback throws or
+    /// reads the queue, so those are counted.
     fn queue_remove_where(
         &mut self,
         r: &MethodRef,
@@ -647,13 +667,27 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         let elements = self.collection_elements(receiver)?;
         let removals = self.host.queue_removals(marker).all;
+        let linked = queue.reads_in_place && self.host.queue_has_walker(marker);
+        let mut picked = false;
         let mut at = 0;
         for batch in elements.chunks(queue.batch) {
             let generation = self.host.collection_generation(marker);
             let mut kept = Vec::with_capacity(batch.len());
             let mut behind_head = false;
             for element in batch {
-                match doomed(self, element)? {
+                // Whether JDK 25's queue already differs from this one.
+                let ahead = linked && picked;
+                if ahead {
+                    self.host.watch_queue_reads(marker);
+                }
+                let verdict = doomed(self, element);
+                let read = ahead && self.host.unwatch_queue_reads();
+                if read || (ahead && verdict.is_err()) {
+                    self.host.unknown_operand_call(r)?;
+                }
+                let verdict = verdict?;
+                picked |= verdict == Some(true);
+                match verdict {
                     Some(true) => behind_head |= at > 0 || !kept.is_empty(),
                     Some(false) => kept.push(element.clone()),
                     None => return self.host.unknown_operand_call(r).map(Some),
@@ -743,6 +777,39 @@ impl<H: Host> Runtime<'_, H> {
                 .host
                 .collection_slice(marker)
                 .is_some_and(|live| live.starts_with(elements))
+    }
+
+    /// `walker` now walks the queue `marker`. JDK 25 links no iterator to an
+    /// empty queue.
+    pub(crate) fn link_queue_walker(&mut self, marker: &str, walker: &str) {
+        if self
+            .host
+            .collection_slice(marker)
+            .is_some_and(|list| !list.is_empty())
+        {
+            self.host.set_queue_walker(marker, walker, true);
+        }
+    }
+
+    /// Note the calls that walk a queue without an iterator the runtime sees:
+    /// its own streams and spliterator, and a `containsAll` of it.
+    pub(crate) fn note_unseen_queue_walk(
+        &mut self,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) {
+        let walked = match (r.name.as_str(), args) {
+            ("stream" | "parallelStream" | "spliterator", []) => receiver,
+            ("containsAll", [source]) => Some(source),
+            _ => None,
+        };
+        if let Some(queue) = walked
+            && self.is_concurrent_queue(queue)
+            && let Some(marker) = expect_ref(queue)
+        {
+            self.link_queue_walker(marker, UNSEEN_WALK);
+        }
     }
 
     /// The mark of a walk over the queue `source` that starts now.
@@ -925,11 +992,11 @@ impl<H: Host> Runtime<'_, H> {
             return self.host.unknown_operand_call(r).map(Some);
         };
         let moved: Vec<Value> = left.drain(..most.min(room)).collect();
+        self.host.replace_mutable_collection(receiver, left);
         if !moved.is_empty() {
             let marker = expect_ref(receiver).cloned().unwrap_or_default();
             self.host.note_queue_removal(&marker, false);
         }
-        self.host.replace_mutable_collection(receiver, left);
         self.drain_into(target, moved, most)
     }
 
