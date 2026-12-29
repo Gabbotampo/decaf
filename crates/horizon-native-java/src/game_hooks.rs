@@ -1367,6 +1367,17 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.collection_generation(marker)
     }
 
+    fn index_collection_keys(&mut self, marker: &str, step: usize) {
+        self.inner.index_collection_keys(marker, step)
+    }
+
+    fn stayed_collection_keys(
+        &mut self,
+        marker: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.inner.stayed_collection_keys(marker)
+    }
+
     fn next_identity_run(&mut self) -> u64 {
         self.inner.next_identity_run()
     }
@@ -1489,6 +1500,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn synchronized_wrapped(&self, value: &Value) -> Option<Value> {
         self.inner.synchronized_wrapped(value)
+    }
+
+    fn properties_defaults_of(&self, marker: &str) -> Option<String> {
+        self.inner.properties_defaults_of(marker)
     }
 
     fn mod_stamp(&self, marker: &str) -> mod_count::ModStamp {

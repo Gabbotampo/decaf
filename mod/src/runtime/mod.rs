@@ -364,6 +364,7 @@ mod tim_sort;
 mod tree_map;
 mod type_switch;
 mod value_class;
+mod value_keys;
 mod vanilla_block_items;
 mod vanilla_block_shapes;
 mod vanilla_block_state_definers;
@@ -3405,6 +3406,18 @@ pub trait Host {
         None
     }
 
+    /// An index of the list `marker`'s keys (`value_keys.rs`), of entry
+    /// width `step`, is in step with it now.
+    fn index_collection_keys(&mut self, _marker: &str, _step: usize) {}
+
+    /// The indexed keys that never left the list since, once one was removed.
+    fn stayed_collection_keys(
+        &mut self,
+        _marker: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        None
+    }
+
     /// Allocate a fresh invocation run id for identity-epoch tracking.
     fn next_identity_run(&mut self) -> u64 {
         0
@@ -3528,6 +3541,11 @@ pub trait Host {
     /// The collection a `Collections.synchronized*` view wraps, when
     /// `value` is one (`synchronized_views.rs`).
     fn synchronized_wrapped(&self, _value: &Value) -> Option<Value> {
+        None
+    }
+
+    /// The table a `Properties` was made to fall back on.
+    fn properties_defaults_of(&self, _marker: &str) -> Option<String> {
         None
     }
 
@@ -5953,6 +5971,30 @@ impl StdHost {
         Ok(())
     }
 
+    /// Whether `value` is a `Properties` with no entry, or a `Collections`
+    /// wrapper of one.
+    fn is_empty_properties(&self, value: &Value) -> bool {
+        let mut value = value.clone();
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            if let Some(wrapped) = self.synchronized_receiver(&value) {
+                value = wrapped;
+            } else if let Some(inner) =
+                expect_ref(&value).and_then(|marker| self.unmodifiable_view_source(marker))
+            {
+                value = jar_object::stored_value(&inner);
+            } else {
+                break;
+            }
+        }
+        expect_ref(&value).is_some_and(|marker| {
+            marker.starts_with("java/util/Properties#")
+                && self
+                    .mutable_collections
+                    .get(marker)
+                    .is_none_or(|entries| entries.is_empty())
+        })
+    }
+
     /// A map's `keySet()`/`values()`/`entrySet()`: Java caches one view per
     /// map (`map.keySet() == map.keySet()`), which the host answers with a
     /// copy of the map's current contents (`hash_collections.rs` keeps it in
@@ -6929,11 +6971,7 @@ impl StdHost {
             ("getProperty", "(Ljava/lang/String;)Ljava/lang/String;") => {
                 let key = Self::argument(r, args, 0)?.clone();
                 if matches!(&key, Value::Ref(None)) {
-                    return Err(NativeError::UncaughtException {
-                        class: "java/lang/NullPointerException".into(),
-                        message: None,
-                        frame: None,
-                    });
+                    return Err(concurrent_sync::null_pointer(NULL_KEY));
                 }
                 Ok(Some(
                     self.properties_value(marker, &key)
@@ -6943,11 +6981,7 @@ impl StdHost {
             ("getProperty", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => {
                 let key = Self::argument(r, args, 0)?.clone();
                 if matches!(&key, Value::Ref(None)) {
-                    return Err(NativeError::UncaughtException {
-                        class: "java/lang/NullPointerException".into(),
-                        message: None,
-                        frame: None,
-                    });
+                    return Err(concurrent_sync::null_pointer(NULL_KEY));
                 }
                 let fallback = Self::argument(r, args, 1)?.clone();
                 Ok(Some(
@@ -7006,23 +7040,25 @@ impl StdHost {
                         }
                     }
                 }
-                // `h.keySet()` iterates the `HashMap`'s bins, not insertion order
-                // (`hash_map_order.rs`); a bin Java would turn into a tree has no known order,
-                // so the call is counted rather than guessed.
-                let texts: Vec<&str> = keys
-                    .iter()
-                    .filter_map(|key| match key {
-                        Value::Ref(Some(text)) => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                let Some(order) = crate::runtime::hash_map_order::key_set_order(&texts, |text| {
-                    crate::runtime::hash_map_order::java_string_hash(text)
-                }) else {
+                // `h.keySet()` iterates the `HashMap`'s bins, which a full bin also
+                // resizes (`hash_table.rs`); a tree bin has no known order, so the
+                // call is counted rather than guessed.
+                let mut table = crate::runtime::hash_table::HashTable::new(None, 0.75);
+                for key in &keys {
+                    if let Value::Ref(Some(text)) = key {
+                        let hash = crate::runtime::hash_map_order::java_string_hash(text);
+                        table.insert(key, Some(hash))?;
+                    }
+                }
+                if table.order_unknown() {
                     return self.unknown_host_call(r).map(Some);
-                };
-                let keys: Vec<Value> = order.into_iter().map(|i| keys[i].clone()).collect();
-                let snapshot = self.new_collection("java/util/HashSet", keys);
+                }
+                let snapshot = self.new_collection("java/util/HashSet", table.keys());
+                // The set keeps the table: putting its keys into a new one, in
+                // this order, need not reach the same size.
+                if let Some(marker) = expect_ref(&snapshot) {
+                    self.hash_tables.insert(marker.clone(), table);
+                }
                 match self.unmodifiable_view_as("java/util/Collections$UnmodifiableSet", &snapshot)
                 {
                     Some(view) => Ok(Some(view)),
@@ -10470,6 +10506,20 @@ impl Host for StdHost {
         Some(self.mutable_collections.generation(marker))
     }
 
+    fn index_collection_keys(&mut self, marker: &str, step: usize) {
+        if let Some(marker) = self.direct_collection(marker).map(str::to_owned) {
+            self.mutable_collections.index_keys(&marker, step);
+        }
+    }
+
+    fn stayed_collection_keys(
+        &mut self,
+        marker: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        let marker = self.direct_collection(marker)?.to_owned();
+        self.mutable_collections.stayed_keys(&marker)
+    }
+
     fn next_identity_run(&mut self) -> u64 {
         self.mutable_collections.next_identity_run()
     }
@@ -10602,6 +10652,10 @@ impl Host for StdHost {
 
     fn synchronized_wrapped(&self, value: &Value) -> Option<Value> {
         self.synchronized_receiver(value)
+    }
+
+    fn properties_defaults_of(&self, marker: &str) -> Option<String> {
+        self.properties_defaults(marker)
     }
 
     fn mod_stamp(&self, marker: &str) -> mod_count::ModStamp {
@@ -14647,6 +14701,15 @@ impl Host for StdHost {
                 return Ok(Value::Void);
             }
             if r.owner == "java/util/Properties" {
+                // An empty table from the start: a first `get(null)` or
+                // `put(null, v)` is that of this map, and throws.
+                if r.name == "<init>"
+                    && matches!(r.descriptor.as_str(), "()V" | "(Ljava/util/Properties;)V")
+                {
+                    self.mutable_collections
+                        .entry(marker.to_owned())
+                        .or_default();
+                }
                 if r.name == "<init>" && r.descriptor == "(Ljava/util/Properties;)V" {
                     if let Ok(defaults) = Self::argument(r, args, 0)
                         && let Some(defaults) = expect_ref(defaults)
@@ -16240,6 +16303,13 @@ impl Host for StdHost {
                     self.empty_collections.insert(marker.clone());
                 }
                 Ok(empty_set)
+            }
+            // A view here is a copy that no `Properties` write reaches. One of an
+            // empty table is only of use once something is put into it.
+            (owner, "entrySet" | "keySet" | "values", _)
+                if is_map_owner(owner) && args.is_empty() && self.is_empty_properties(receiver) =>
+            {
+                self.unknown_host_call(r)
             }
             (owner, "entrySet", "()Ljava/util/Set;") if is_map_owner(owner) => {
                 let values = host_collection_values(self, receiver)?;
@@ -21177,6 +21247,9 @@ fn properties_physical_lines(text: &str) -> Vec<&str> {
     }
     lines
 }
+
+/// The message of the `NullPointerException` a `Properties` lookup of `null` throws.
+const NULL_KEY: &str = "Cannot invoke \"Object.hashCode()\" because \"key\" is null";
 
 fn properties_entries(text: &str) -> Result<Vec<(String, String)>, String> {
     let mut logical = Vec::new();
@@ -32052,6 +32125,14 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return Ok(Some(object));
                 }
+                // `ConcurrentHashMap::new`, `HashMap::new`: the capacity or
+                // the map it is given (`hash_collections.rs`).
+                if self
+                    .invoke_hash_collection(&callback.target, 0xb7, Some(&object), &mut values)?
+                    .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `StringBuilder::new`: the interpreter's own builder, as `new`
                 // and `<init>` make it (`jdk_string_builder.rs`).
                 let builder =
@@ -32064,8 +32145,21 @@ impl<H: Host> Runtime<'_, H> {
                     if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                         return Ok(Some(answer));
                     }
-                    self.host
-                        .invoke_instance(&callback.target, &object, &values)?;
+                    // `Hashtable::new` over a map hashes its keys as `new`
+                    // does.
+                    let copied = matches!(
+                        callback.target.owner.as_str(),
+                        "java/util/concurrent/ConcurrentHashMap"
+                            | "java/util/concurrent/CopyOnWriteArraySet"
+                            | "java/util/Hashtable"
+                            | "java/util/WeakHashMap"
+                    ) && self
+                        .invoke_hash_collection(&callback.target, 0xb7, Some(&object), &mut values)?
+                        .is_some();
+                    if !copied {
+                        self.host
+                            .invoke_instance(&callback.target, &object, &values)?;
+                    }
                     if let Some(token) = token {
                         self.mod_count_after(token, &Value::Void)?;
                     }
@@ -32279,7 +32373,19 @@ impl<H: Host> Runtime<'_, H> {
                 return Ok(Some(answer));
             }
             self.note_string_intern(&callback.target, Some(&receiver));
-            let value = self.invoke_host_instance(&callback.target, &receiver, &rest)?;
+            // `m::get`, `set::addAll` on a collection that finds keys by
+            // value, as the direct call runs it (`value_keys.rs`).
+            let keyed = if self.host_collection_kind(&receiver).is_some()
+                && self.hash_table_kind(&receiver).is_none()
+            {
+                self.invoke_hash_collection(&callback.target, 0xb9, Some(&receiver), &mut rest)?
+            } else {
+                None
+            };
+            let value = match keyed {
+                Some(value) => value,
+                None => self.invoke_host_instance(&callback.target, &receiver, &rest)?,
+            };
             if let Some(token) = token {
                 self.mod_count_after(token, &value)?;
             }
@@ -40923,7 +41029,7 @@ impl<H: Host> Runtime<'_, H> {
             // modification (`stream_pipeline.rs`).
             self.mark_stream_origin(&stream, receiver);
             if r.name == "parallelStream" {
-                self.mark_parallel_stream(&stream);
+                self.mark_parallel_stream(r, &stream)?;
             }
             if self.collection_stream_sized(receiver) {
                 self.mark_sized(&stream);
@@ -41175,8 +41281,9 @@ impl<H: Host> Runtime<'_, H> {
         let is_map = owner_is_map || kind == object_methods::CollectionKind::Map;
         // An identity set of two or more keys prints in identity-hash order,
         // wherever it is nested (a map's value, an optional's payload, a
-        // record component): counted, never printed in the host's order.
-        if self.identity_set_order_unknown(receiver) {
+        // record component): counted, never printed in the host's order. So is
+        // a hash collection whose table has no known order.
+        if self.identity_set_order_unknown(receiver) || self.table_order_unknown(receiver)? {
             let unknown = self
                 .host
                 .unknown_operand_call(&crate::runtime::jar_text::object_to_string())?;
@@ -42767,6 +42874,11 @@ impl<H: Host> Runtime<'_, H> {
         if self.uncertain_reachable(receiver, r).is_some()
             || self.uncertain_reachable(other, r).is_some()
         {
+            return None;
+        }
+        // A `ConcurrentHashMap`'s key set checks both ways round
+        // (`value_keys.rs`).
+        if self.host.is_chm_set(receiver) && self.holds_value_keys(receiver) {
             return None;
         }
         Some(
@@ -66185,6 +66297,8 @@ mod vendored_fabric_server_bootstrap_classes_26_3_txt;
 mod vendored_game_rules_oracle_tsv;
 #[path = "generated_nested_real_java25.txt.rs"]
 mod vendored_generated_nested_real_java25_txt;
+#[path = "hash_table_sequences_java25.txt.rs"]
+mod vendored_hash_table_sequences_java25_txt;
 #[path = "jarjar_version_java25.txt.rs"]
 mod vendored_jarjar_version_java25_txt;
 #[path = "jdk_interface_methods_25.tsv.rs"]
