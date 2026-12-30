@@ -6,8 +6,9 @@
 //! another order, so a call that shows its order is counted. The order is a
 //! function of the collection's runtime class alone: nothing is stored.
 //!
-//! The count is an order read (`Host::count_order_read`): the call runs as it
-//! did, so it moves no counted-call baseline and taints nothing.
+//! The count is an order read (`Host::count_order_read`): an ordinary counted
+//! call for every verdict and report. The call still runs on real values, so it
+//! is no neutral answer (`Host::neutral_answers`) and taints nothing.
 
 use crate::{
     MAX_SUPERCLASS_WALK, MethodRef, NativeError, Runtime, Value, callback_marker, expect_ref,

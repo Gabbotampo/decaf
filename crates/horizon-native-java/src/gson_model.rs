@@ -1042,6 +1042,12 @@ impl<H: Host> Runtime<'_, H> {
                     let Some(kind) = self.gson_collection_kind(value, tree_mode) else {
                         return Ok(None);
                     };
+                    // A collection nested in what is written is named by no
+                    // call (`fastutil_order.rs`); the root is the call's
+                    // argument and is counted there.
+                    if depth > 0 && self.fastutil_order_unknown(value) {
+                        self.host.count_order_read(&gson_to_json())?;
+                    }
                     let values = runtime_collection_values(self.host, value)?;
                     // A raw collection root's elements are `Object`s.
                     let element = if values.is_empty() || (depth == 0 && style.raw_root) {
@@ -1925,6 +1931,15 @@ impl<H: Host> Runtime<'_, H> {
 
 /// `java.lang.NullPointerException`, as Gson's `Objects.requireNonNull` raises
 /// it for a null builder argument.
+/// The name an order read inside `Gson`'s writer is counted under.
+fn gson_to_json() -> MethodRef {
+    MethodRef {
+        owner: "com/google/gson/Gson".into(),
+        name: "toJson".into(),
+        descriptor: "(Ljava/lang/Object;)Ljava/lang/String;".into(),
+    }
+}
+
 fn npe_with(message: &str) -> NativeError {
     NativeError::UncaughtException {
         class: "java/lang/NullPointerException".into(),

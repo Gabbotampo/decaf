@@ -14,3 +14,7 @@ as `java25.txt` (the count taints nothing). Every other method must answer as `j
 `platform/` holds compile-time stand-ins for the default test. The ignored test
 compiles the same probe against the real jar (`FASTUTIL_JAR`), whose call
 descriptors are the ones a mod has.
+
+A second probe, inside the test file, checks that an order read makes an item bar
+inexact and that a collection nested in what Gson or a stream codec writes is
+counted.

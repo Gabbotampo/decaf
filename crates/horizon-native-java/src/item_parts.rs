@@ -838,7 +838,7 @@ impl NativeJar {
             inventory: inventory.clone(),
         };
         let unknowns_before: BTreeMap<String, usize> =
-            host.answered_host_calls().into_iter().collect();
+            host.unknown_host_calls().into_iter().collect();
         let mark = host.call_log_mark();
         let previous = host.block_use.active_use.replace(ActiveBlockUse {
             side,
@@ -1164,7 +1164,7 @@ impl NativeJar {
         budget: &ExecutionBudget,
     ) -> Result<ItemBarOutcome, NativeError> {
         let unknowns_before: BTreeMap<String, usize> =
-            host.answered_host_calls().into_iter().collect();
+            host.unknown_host_calls().into_iter().collect();
         let mark = host.call_log_mark();
         let mut out = ItemBarOutcome::default();
         let roots = [item.clone(), stack.clone()];
@@ -1223,7 +1223,7 @@ impl NativeJar {
             ..Frame::default()
         });
         let unknowns_before: BTreeMap<String, usize> =
-            host.answered_host_calls().into_iter().collect();
+            host.unknown_host_calls().into_iter().collect();
         let mark = host.call_log_mark();
         let roots = [item.clone(), request.stack.clone(), entity.clone()];
         let result = self.with_persistent_runtime_with_budget(host, &roots, budget, |rt| {

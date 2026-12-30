@@ -137,7 +137,7 @@ impl<H: Host> Runtime<'_, H> {
         callback: &Value,
         args: &[Value],
     ) -> Result<CallbackOutcome, NativeError> {
-        let before = self.host.counted_unknown_calls();
+        let before = self.host.neutral_answers();
         let result = match self.invoke_callback(callback, args) {
             Ok(Some(value)) => Ok(value),
             Ok(None) => self.run_checked_callback_fallback(iface, name, desc, callback, args),
@@ -148,7 +148,7 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Err(result.unwrap_err());
         }
-        if self.host.counted_unknown_calls() > before {
+        if self.host.neutral_answers() > before {
             if crate::host_jdk_constant::predicate_text(callback).is_some() {
                 return Err(NativeError::Metadata(crate::jdk_call::ABANDONED.into()));
             }

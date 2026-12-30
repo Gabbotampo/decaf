@@ -80,8 +80,7 @@ struct Row {
     listeners: usize,
     unsupported: BTreeMap<String, usize>,
     refused_registrations: Vec<String>,
-    /// Every call the jar's host counted, by name (`unknown_host_calls` is their total,
-    /// without the reads of an iteration order, which only this list shows): the
+    /// Every call the jar's host counted, by name (`unknown_host_calls` is their total): the
     /// client entrypoints' and every bridge's since (the menu screen's
     /// `sunrise#menu_screen:...` tags among them). Read from the host when the report is
     /// written ([`LoadedJar::synced_row`]), so no call site can leave it behind.

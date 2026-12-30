@@ -4,7 +4,9 @@
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
 
-use horizon_native_java::{StdHost, Value};
+use horizon_native_java::{
+    ExecutionBudget, Host, ItemHook, ItemOverrides, StdHost, Value, verdict::verdict,
+};
 
 const PROBE: &str = include_str!("fixtures/fastutil_iteration_order/demo/Probe.java");
 const JAVA25: &str = include_str!("fixtures/fastutil_iteration_order/java25.txt");
@@ -69,12 +71,15 @@ fn check(fixture: &javac_fixture::Fixture) {
         if row.is_some() && calls.is_empty() {
             failures.push(format!("{name}: not counted, answered {answer:?}"));
         }
-        // An order read is listed and nothing else: embedders void a whole
-        // shape, menu or item use when this count moves.
-        if row.is_some_and(|(_, mark)| mark == "exact")
-            && (host.unknown_host_call_count() != 0 || !host.answered_host_calls().is_empty())
-        {
-            failures.push(format!("{name}: the order read moved the count"));
+        // An order read is a counted call, but no neutral answer: the values
+        // behind it stay what they were.
+        if row.is_some() && verdict(1, 0, host.unknown_host_call_count()) != "ran-hollow" {
+            failures.push(format!("{name}: the verdict did not move"));
+        }
+        if row.is_some_and(|(_, mark)| mark == "exact") && host.neutral_answers() != 0 {
+            failures.push(format!(
+                "{name}: the order read is taken as a neutral answer"
+            ));
         }
         if row.is_none_or(|(_, mark)| mark == "exact") && !answers
             || row.is_none() && !calls.is_empty()
@@ -123,4 +128,151 @@ fn showing_the_order_of_a_real_fastutil_collection_is_counted() {
         &[("demo/Probe.java", PROBE)],
         javac_fixture::required_real_jar(&["FASTUTIL_JAR"]),
     ));
+}
+
+/// Stand-ins for the game and library types of the probe below.
+const GAME_STUBS: [(&str, &str); 4] = [
+    (
+        "net/minecraft/world/item/ItemStack.java",
+        "package net.minecraft.world.item; public class ItemStack {}",
+    ),
+    (
+        "com/google/gson/Gson.java",
+        "package com.google.gson; public class Gson { public String toJson(Object o) { return null; } }",
+    ),
+    (
+        "net/minecraft/network/codec/StreamCodec.java",
+        "package net.minecraft.network.codec; public interface StreamCodec<B, V> { \
+         interface CodecOperation<B, S, T> { StreamCodec<B, T> apply(StreamCodec<B, S> codec); } \
+         default <O> StreamCodec<B, O> apply(CodecOperation<B, V, O> op) { throw new AssertionError(); } }",
+    ),
+    (
+        "net/minecraft/network/codec/ByteBufCodecs.java",
+        "package net.minecraft.network.codec; public interface ByteBufCodecs { \
+         StreamCodec<Object, String> STRING_UTF8 = null; \
+         static <B, V> StreamCodec.CodecOperation<B, V, java.util.List<V>> list() { throw new AssertionError(); } }",
+    ),
+];
+
+const VERDICTS: &str = r#"package demo;
+
+import com.google.gson.Gson;
+import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.world.item.ItemStack;
+
+public class Probe {
+    static Set<String> fill(Set<String> set) {
+        set.add("bb");
+        set.add("a");
+        return set;
+    }
+
+    static class Config {
+        final Set<String> names;
+
+        Config(Set<String> names) {
+            this.names = names;
+        }
+    }
+
+    public int getBarWidth(ItemStack stack) {
+        return fill(new ObjectOpenHashSet<>()).iterator().next().length();
+    }
+
+    public static Object make() {
+        return new Probe();
+    }
+
+    public static String openJson() {
+        return new Gson().toJson(new Config(fill(new ObjectOpenHashSet<>())));
+    }
+
+    public static String linkedJson() {
+        return new Gson().toJson(new Config(fill(new ObjectLinkedOpenHashSet<>())));
+    }
+
+    public static Object codec() {
+        return ByteBufCodecs.STRING_UTF8.apply(ByteBufCodecs.list()).apply(ByteBufCodecs.list());
+    }
+
+    public static Object openNested() {
+        return List.of(fill(new ObjectOpenHashSet<>()));
+    }
+
+    public static Object linkedNested() {
+        return List.of(fill(new ObjectLinkedOpenHashSet<>()));
+    }
+}
+"#;
+
+/// An item bar is not exact after an order read. A collection nested in what
+/// `Gson` or a stream codec writes is named by no call of the jar's, and is
+/// counted too.
+#[test]
+fn an_order_read_moves_reports_and_nested_writes() {
+    let mut sources = vec![("demo/Probe.java", VERDICTS)];
+    sources.extend(STUBS);
+    sources.extend(GAME_STUBS);
+    let fixture = javac_fixture::Fixture::build("fastutil-order-verdicts", &sources);
+    let call = |name: &str, descriptor: &str, host: &mut StdHost| {
+        fixture
+            .jar
+            .invoke_method_with_args("demo/Probe", name, descriptor, None, &[], host)
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    let fresh = || fixture.jar.seed_host(StdHost::new());
+
+    let mut host = fresh();
+    let item = call("make", "()Ljava/lang/Object;", &mut host);
+    let overrides = ItemOverrides {
+        owners: [(ItemHook::BarWidth, "demo/Probe".to_owned())].into(),
+        vanilla_base: None,
+    };
+    let bar = fixture
+        .jar
+        .item_bar(
+            &mut host,
+            &item,
+            &overrides,
+            &StdHost::empty_item_stack(),
+            true,
+            &ExecutionBudget::UNBOUNDED,
+        )
+        .expect("bar");
+    assert!(bar.width.is_some(), "{bar:?}");
+    assert_eq!(bar.report.unknown_host_call_count, 1, "{bar:?}");
+    assert!(!bar.report.exact());
+
+    for (name, counted) in [("openJson", 1), ("linkedJson", 0)] {
+        let mut host = fresh();
+        let text = call(name, "()Ljava/lang/String;", &mut host);
+        assert_eq!(
+            text,
+            Value::Ref(Some(r#"{"names":["bb","a"]}"#.into())),
+            "{name}"
+        );
+        assert_eq!(host.unknown_host_call_count(), counted, "{name}");
+        assert_eq!(host.neutral_answers(), 0, "{name}");
+    }
+
+    for (name, exact) in [("openNested", false), ("linkedNested", true)] {
+        let mut host = fresh();
+        let codec = call("codec", "()Ljava/lang/Object;", &mut host);
+        let value = call(name, "()Ljava/lang/Object;", &mut host);
+        let bytes = fixture
+            .jar
+            .encode_stream_codec_bytes(&codec, &value, &mut host)
+            .expect("encode");
+        assert_eq!(
+            bytes.is_some(),
+            exact,
+            "{name}: {:?}",
+            host.unknown_host_calls()
+        );
+        assert_eq!(host.unknown_host_call_count() == 0, exact, "{name}");
+    }
 }

@@ -2383,6 +2383,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.counted_unknown_calls()
     }
 
+    fn neutral_answers(&self) -> usize {
+        self.inner.neutral_answers()
+    }
+
     fn counted_reference_call_since(&self, before: usize) -> Option<MethodRef> {
         self.inner.counted_reference_call_since(before)
     }

@@ -1412,7 +1412,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     ) -> Result<Value, NativeError> {
         match sam(interface) {
             Some((name, descriptor)) => {
-                let counted = self.host.counted_unknown_calls();
+                let counted = self.host.neutral_answers();
                 let answer = self.call_virtual(
                     crate::runtime::jdk_call::Site::Interface,
                     interface,
