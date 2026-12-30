@@ -88,8 +88,9 @@ const STUBS: [(&str, &str); 18] = [
 /// `Reference` collection, a tree set, elements with their own `equals`, a hash strategy, a subclass whose own
 /// `add` Java would call, a source an omitted class changed, a source that
 /// fills itself as it is read, a `null` source, and elements a collection of
-/// primitives cannot hold.
-const COUNTED: [&str; 19] = [
+/// primitives cannot hold, a source whose order no run repeats, and `Optional`s
+/// of such records.
+const COUNTED: [&str; 29] = [
     "listArray",
     "listArrayRange",
     "setArray",
@@ -109,6 +110,16 @@ const COUNTED: [&str; 19] = [
     "fromNull",
     "intFromNull",
     "intFromStrings",
+    "arraySetFromIdentitySet",
+    "linkedSetFromSetOf",
+    "arraySetFromObjects",
+    "setOptionalRecords",
+    "listOptionalRecords",
+    "listNestedOptionalRecords",
+    "arraySetFromKeySet",
+    "listFromKeySetView",
+    "arraySetFromCopyOf",
+    "listFromCopyOf",
 ];
 
 #[test]

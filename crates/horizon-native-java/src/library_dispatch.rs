@@ -1231,13 +1231,28 @@ impl<H: Host> Runtime<'_, H> {
         Ok(())
     }
 
+    /// Whether the host keeps the set `source` in an order Java does not walk
+    /// it in, with no table to tell: a `Set.copyOf` is as salted as a
+    /// `Set.of`, and a `newKeySet()` is held in insertion order.
+    fn order_not_javas(&mut self, source: &Value) -> bool {
+        // An unmodifiable or synchronized view walks the set behind it.
+        let root = self.root_map_of_view(source.clone()).0;
+        self.host.is_new_key_set(&root)
+            || matches!(
+                self.host_collection_class(&root).as_deref(),
+                Some(
+                    "java/util/ImmutableCollections$SetN" | "java/util/ImmutableCollections$Set12"
+                )
+            )
+    }
+
     /// The elements a fastutil set or list constructor is given. A source
     /// collection the host holds is copied as `addAll` (a list) or `add` (a
     /// set) takes it, so the copy answers as one filled that way does.
-    /// Counted: arrays that hold anything, iterators, a source a jar class made
-    /// (it may fill itself as it is read) or a counted call may have changed,
-    /// elements a collection of primitives cannot hold, and a copy that would
-    /// answer differently: elements with their own `equals`, a tree set (the
+    /// Counted: arrays that hold anything, iterators, a source whose order the
+    /// host does not know, a source a jar class made (it may fill itself as it
+    /// is read) or a counted call may have changed, elements a collection of
+    /// primitives cannot hold, and a copy that would answer differently: elements with their own `equals`, a tree set (the
     /// host does not sort it, and one made from a sorted set keeps its
     /// comparator), a `Reference` collection (it compares by identity), a big
     /// list, or a subclass, whose own `add` Java would call.
@@ -1280,6 +1295,7 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(());
         }
+        let mut unordered = false;
         let elements = if matches!(
             self.held_collection_kind(source),
             Some(
@@ -1289,7 +1305,14 @@ impl<H: Host> Runtime<'_, H> {
         ) && is_library_object(source)
             && !self.collection_uncertain(source)
         {
-            self.collection_elements(source).ok()
+            // A hash source is read in the order it iterates, which some runs
+            // do not repeat.
+            self.refresh_set_from_map(source)?;
+            unordered = self.order_arguments(std::slice::from_ref(source))?;
+            let elements = self.collection_elements(source).ok();
+            unordered |= elements.as_ref().is_some_and(|elements| elements.len() > 1)
+                && self.order_not_javas(source);
+            elements
         } else {
             None
         };
@@ -1316,6 +1339,10 @@ impl<H: Host> Runtime<'_, H> {
             self.count_and_continue(r)?;
             return Ok(());
         };
+        // The host's order may not be the one Java walks the source in.
+        if unordered {
+            self.count_and_continue(r)?;
+        }
         // A list takes the source whole; a set adds one element at a time, as
         // its `add` keeps each element once.
         let (owner, name, descriptor, calls) = if set {

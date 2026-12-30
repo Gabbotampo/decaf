@@ -16,14 +16,20 @@ import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import lib.Init;
 
 public class Copy {
@@ -316,6 +322,109 @@ public class Copy {
         } catch (ClassCastException e) {
             return "CCE";
         }
+    }
+
+    static class Bag extends ObjectOpenHashSet<String> {
+    }
+
+    private static List<String> words() {
+        return List.of("d", "b", "e", "a", "c");
+    }
+
+    private static Set<String> filled(Set<String> set) {
+        set.addAll(words());
+        return set;
+    }
+
+    public static String arraySetFromHashSet() {
+        return new ObjectArraySet<>(new HashSet<>(words())).toString();
+    }
+
+    public static String linkedSetFromHashSet() {
+        return new ObjectLinkedOpenHashSet<>(new HashSet<>(words())).toString();
+    }
+
+    public static String arraySetFromCollector() {
+        return new ObjectArraySet<>(words().stream().collect(Collectors.toSet())).toString();
+    }
+
+    public static String arraySetFromKeySet() {
+        return new ObjectArraySet<>(filled(ConcurrentHashMap.newKeySet())).size() + "";
+    }
+
+    public static String listFromKeySetView() {
+        return new ObjectArrayList<>(
+                Collections.unmodifiableSet(filled(ConcurrentHashMap.newKeySet()))).size() + "";
+    }
+
+    public static String arraySetFromCopyOf() {
+        return new ObjectArraySet<>(Set.copyOf(words())).size() + "";
+    }
+
+    public static String listFromCopyOf() {
+        return new ObjectArrayList<>(Set.copyOf(List.of("d", "b"))).size() + "";
+    }
+
+    public static String arraySetFromSmallKeySet() {
+        Set<String> source = ConcurrentHashMap.newKeySet();
+        source.add("a");
+        return new ObjectArraySet<>(source).toString();
+    }
+
+    public static String arraySetFromMapSet() {
+        return new ObjectArraySet<>(filled(Collections.newSetFromMap(new HashMap<>())))
+                .toString();
+    }
+
+    public static String arraySetFromIdentitySet() {
+        return new ObjectArraySet<>(filled(Collections.newSetFromMap(new IdentityHashMap<>())))
+                .size() + "";
+    }
+
+    public static String linkedSetFromSetOf() {
+        return new ObjectLinkedOpenHashSet<>(Set.of("d", "b", "a")).size() + "";
+    }
+
+    public static String arraySetFromObjects() {
+        Set<Object> source = new HashSet<>(List.of(new Object(), new Object(), new Object()));
+        return new ObjectArraySet<>(source).size() + "";
+    }
+
+    public static String setOptionalRecords() {
+        return new ObjectArraySet<>(List.of(Optional.of(new Key("a")), Optional.of(new Key("a"))))
+                .size() + "";
+    }
+
+    public static String listOptionalRecords() {
+        return new ObjectArrayList<>(List.of(Optional.of(new Key("a"))))
+                .indexOf(Optional.of(new Key("a"))) + "";
+    }
+
+    public static String listNestedOptionalRecords() {
+        return new ObjectArrayList<>(List.of(Optional.of(Optional.of(new Key("a")))))
+                .contains(Optional.of(Optional.of(new Key("a")))) + "";
+    }
+
+    public static String setOptionalStrings() {
+        return new ObjectArraySet<>(
+                List.of(Optional.of("a"), Optional.of("a"), Optional.<String>empty()))
+                .size() + "";
+    }
+
+    public static String subclassEmpty() {
+        return new Bag().toString();
+    }
+
+    public static String subclassFilled() {
+        Bag bag = new Bag();
+        bag.add("a");
+        return bag + " " + String.valueOf((Object) bag) + " " + new StringBuilder().append(bag);
+    }
+
+    public static String subclassNested() {
+        Bag bag = new Bag();
+        bag.add("a");
+        return List.of(bag) + " " + Collections.unmodifiableSet(bag);
     }
 
     public static void main(String[] args) throws Exception {
