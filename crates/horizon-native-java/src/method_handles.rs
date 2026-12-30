@@ -1484,6 +1484,7 @@ impl<H: Host> Runtime<'_, H> {
                 if jar_owned {
                     return self.invoke(owner, name, descriptor, None, &values);
                 }
+                self.count_fastutil_order(&member, None, &values)?;
                 if let Some(value) =
                     self.invoke_library_model(&member, None, &values, "method-handle", name)?
                 {
@@ -1533,6 +1534,7 @@ impl<H: Host> Runtime<'_, H> {
                 if jar_owned {
                     return self.invoke(owner, name, descriptor, Some(receiver.clone()), &values);
                 }
+                self.count_fastutil_order(&member, Some(receiver), &values)?;
                 if let Some(value) = self.invoke_library_model(
                     &member,
                     Some(receiver),

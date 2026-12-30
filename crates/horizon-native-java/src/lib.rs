@@ -109,6 +109,7 @@ mod facade_saved_data;
 mod facade_server;
 mod facade_text;
 mod facade_world;
+mod fastutil_order;
 mod fdlibm;
 mod field_access;
 mod field_get_set;
@@ -32314,6 +32315,17 @@ impl<H: Host> Runtime<'_, H> {
             // more value than the target declares is a receiver.
             let mut values = callback.captures.clone();
             values.extend_from_slice(args);
+            // The same count as for the call instruction (`fastutil_order.rs`):
+            // one value more than the target declares is a receiver.
+            let declared = descriptor_arguments(&callback.target.descriptor).len();
+            match values.split_first() {
+                Some((receiver, rest))
+                    if callback.target.name != "<init>" && values.len() > declared =>
+                {
+                    self.count_fastutil_order(&callback.target, Some(receiver), rest)?;
+                }
+                _ => self.count_fastutil_order(&callback.target, None, &values)?,
+            }
             // A constructor reference is guarded once its object exists (below).
             if callback.target.name != "<init>"
                 && let Some(value) = self.guard_operands(&callback.target, None, &values, false)?
@@ -44263,6 +44275,12 @@ impl<H: Host> Runtime<'_, H> {
             frame_id,
             at,
         );
+        // Before the baselines below: showing a fastutil collection's order
+        // leaves its operands as they were, so it must not taint them
+        // (`fastutil_order.rs`).
+        if anchor_replacement.is_none() {
+            invoke_or_catch!(at, self.count_fastutil_order(&r, receiver.as_ref(), &args));
+        }
         // This call's counter baselines. They are taken before
         // `mod_count_before`, which can itself count this very call: an
         // opaque callee handed a `subList` (or a view over a drifted root)
