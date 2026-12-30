@@ -11,10 +11,18 @@ as `java25.txt` (the count taints nothing). Every other method must answer as `j
     javac -d out -cp fastutil-8.5.18.jar demo/Probe.java
     java -cp out:fastutil-8.5.18.jar demo.Probe > java25.txt
 
+`demo/Picks.java` holds the calls whose answer is one element that the order
+picks (`first`, `firstKey`, `pollFirstEntry`, `findFirst`, ...). Such a call is
+answered as any other counted call, so it must not answer as `picks.txt`; a
+method named `same...` picks nothing and must. `picks.txt` is JDK 25's output,
+sorted:
+
+    java -cp out:fastutil-8.5.18.jar demo.Picks | sort > picks.txt
+
 `platform/` holds compile-time stand-ins for the default test. The ignored test
 compiles the same probe against the real jar (`FASTUTIL_JAR`), whose call
 descriptors are the ones a mod has.
 
-A second probe, inside the test file, checks that an order read makes an item bar
-inexact and that a collection nested in what Gson or a stream codec writes is
+A third probe, inside the test file, checks that a walk makes the item bar
+computed by it inexact and that a collection nested in what Gson or a stream codec writes is
 counted.

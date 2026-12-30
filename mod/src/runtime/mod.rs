@@ -32364,13 +32364,16 @@ impl<H: Host> Runtime<'_, H> {
             // The same count as for the call instruction (`fastutil_order.rs`):
             // one value more than the target declares is a receiver.
             let declared = descriptor_arguments(&callback.target.descriptor).len();
-            match values.split_first() {
+            let picked = match values.split_first() {
                 Some((receiver, rest))
                     if callback.target.name != "<init>" && values.len() > declared =>
                 {
-                    self.count_fastutil_order(&callback.target, Some(receiver), rest)?;
+                    self.count_fastutil_order(&callback.target, Some(receiver), rest)?
                 }
                 _ => self.count_fastutil_order(&callback.target, None, &values)?,
+            };
+            if picked.is_some() {
+                return Ok(picked);
             }
             // A constructor reference is guarded once its object exists (below).
             if callback.target.name != "<init>"
@@ -44321,11 +44324,6 @@ impl<H: Host> Runtime<'_, H> {
             frame_id,
             at,
         );
-        // Showing a fastutil collection's order is counted; the neutral-answer
-        // baselines below do not move on it (`fastutil_order.rs`).
-        if anchor_replacement.is_none() {
-            invoke_or_catch!(at, self.count_fastutil_order(&r, receiver.as_ref(), &args));
-        }
         // This call's counter baselines. They are taken before
         // `mod_count_before`, which can itself count this very call: an
         // opaque callee handed a `subList` (or a view over a drifted root)
@@ -44389,6 +44387,15 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
             };
+        }
+        // Showing a fastutil collection's order is counted. An order read moves no
+        // neutral-answer baseline and the call runs below; a pick of one element is
+        // answered here (`fastutil_order.rs`).
+        if anchor_replacement.is_none()
+            && let Some(value) =
+                invoke_or_catch!(at, self.count_fastutil_order(&r, receiver.as_ref(), &args))
+        {
+            dispatched = Some(value);
         }
         // An identity-backed `newSetFromMap` set handed to `removeAll`,
         // `retainAll`, `Collections.disjoint` or a view factory: counted,

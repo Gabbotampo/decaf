@@ -263,8 +263,9 @@ enum Terminal {
     Array(Value, usize),
     /// `forEach`: the consumer and its interface.
     Each(Value, String),
-    /// `findFirst`/`findAny`.
-    Find(Option<Value>),
+    /// `findFirst`/`findAny`, and whether a source that fed it has an order the
+    /// host does not keep (`fastutil_order.rs`).
+    Find(Option<Value>, bool),
     /// `anyMatch` (`Some(true)` stops), `allMatch`/`noneMatch` (`Some(false)`
     /// on the deciding element): the predicate, its interface, the kind and
     /// the answer once decided.
@@ -1707,7 +1708,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 | "()Ljava/util/OptionalInt;"
                 | "()Ljava/util/OptionalLong;"
                 | "()Ljava/util/OptionalDouble;",
-            ) => Terminal::Find(None),
+            ) => Terminal::Find(None, false),
             ("reduce", "(Ljava/util/function/BinaryOperator;)Ljava/util/Optional;")
             | (
                 "reduce",
@@ -1806,7 +1807,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 Value::Int(i32::from(decided.unwrap_or(kind != Match::Any)))
             }
             Terminal::Count(n) => Value::Long(n),
-            Terminal::Find(found) | Terminal::Reduce(_, _, found) => match found {
+            // The order picks which element was met first.
+            Terminal::Find(Some(_), true) => return self.counted_unknown(r).map(Some),
+            Terminal::Find(found, _) | Terminal::Reduce(_, _, found) => match found {
                 Some(Value::Ref(None)) => return Err(npe()),
                 Some(value) => match primitive_optional(&r.descriptor, value) {
                     Some(optional) => optional,
@@ -2079,7 +2082,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             || stages.iter().any(|stage| matches!(stage, Stage::Limit(_)))
             || match &terminal {
                 // `WrappingSpliterator` pulls one element at a time.
-                Terminal::Find(_) | Terminal::Match { .. } | Terminal::Wrap(..) => true,
+                Terminal::Find(..) | Terminal::Match { .. } | Terminal::Wrap(..) => true,
                 Terminal::Forward(outer, _) => self
                     .pipelines
                     .drives
@@ -2095,6 +2098,16 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         {
             self.bind_sources(marker)?;
         }
+        let mut terminal = terminal;
+        if let Source::Values(marker) = &source
+            && self
+                .streams
+                .get(marker)
+                .and_then(|entry| entry.origin.as_ref())
+                .is_some_and(|collection| self.fastutil_order_unknown(collection))
+        {
+            self.mark_unordered_find(&mut terminal);
+        }
         let id = self.pipelines.next_drive;
         self.pipelines.next_drive += 1;
         self.pipelines.drives.insert(
@@ -2107,6 +2120,23 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             },
         );
         Ok((source, id))
+    }
+
+    /// Tell the `findFirst`/`findAny` that `terminal` is, or forwards into, that
+    /// a source of unknown order feeds it.
+    fn mark_unordered_find(&mut self, terminal: &mut Terminal) {
+        let mut outer = match terminal {
+            Terminal::Find(_, unordered) => return *unordered = true,
+            Terminal::Forward(outer, _) | Terminal::Wrap(outer, ..) => *outer,
+            _ => return,
+        };
+        while let Some(drive) = self.pipelines.drives.get_mut(&outer) {
+            match &mut drive.terminal {
+                Terminal::Find(_, unordered) => return *unordered = true,
+                Terminal::Forward(next, _) | Terminal::Wrap(next, ..) => outer = *next,
+                _ => return,
+            }
+        }
     }
 
     /// The sink chain's `begin(spliterator.getExactSizeIfKnown())`
@@ -2458,7 +2488,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             }
         }
         match &drive.terminal {
-            Terminal::Find(found) => found.is_some(),
+            Terminal::Find(found, _) => found.is_some(),
             Terminal::Match { decided, .. } => decided.is_some(),
             Terminal::Forward(outer, next) => self.cancelled(*outer, *next),
             _ => false,
@@ -2728,7 +2758,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 let (consumer, interface) = (consumer.clone(), interface.clone());
                 self.call_sam(&interface, &consumer, &[value])?;
             }
-            Terminal::Find(found) => {
+            Terminal::Find(found, _) => {
                 if found.is_none() {
                     *found = Some(value);
                 }

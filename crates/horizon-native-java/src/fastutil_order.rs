@@ -6,9 +6,16 @@
 //! another order, so a call that shows its order is counted. The order is a
 //! function of the collection's runtime class alone: nothing is stored.
 //!
-//! The count is an order read (`Host::count_order_read`): an ordinary counted
-//! call for every verdict and report. The call still runs on real values, so it
-//! is no neutral answer (`Host::neutral_answers`) and taints nothing.
+//! A walk is counted as an order read (`Host::count_order_read`): an ordinary
+//! counted call for every verdict and report. The call still runs on real
+//! values, so it is no neutral answer (`Host::neutral_answers`) and taints
+//! nothing.
+//!
+//! A call whose answer is the one element the order picks has no real value to
+//! run on: it is answered as any other counted call. [`picks_by_order`] names
+//! the members; `findFirst`/`findAny` of a stream over such a collection are the
+//! same pick (`stream_pipeline.rs`). `iterator().next()` is a loop's call and
+//! stays with the walks.
 
 use crate::{
     MAX_SUPERCLASS_WALK, MethodRef, NativeError, Runtime, Value, callback_marker, expect_ref,
@@ -24,6 +31,30 @@ fn unordered_class(class: &str) -> bool {
     ) && !class.contains("Linked")
         && !class.ends_with("ArrayMap")
         && !class.ends_with("ArraySet")
+}
+
+/// Whether the member's answer is one element, key or entry that the iteration
+/// order picks: `firstKey`, `lastInt`, `getFirst`, `pollFirstEntry`, ...
+fn picks_by_order(name: &str) -> bool {
+    let rest = ["get", "poll", "remove"]
+        .iter()
+        .find_map(|verb| name.strip_prefix(verb))
+        .unwrap_or(name);
+    let Some(rest) = ["First", "Last", "first", "last"]
+        .iter()
+        .find_map(|end| rest.strip_prefix(end))
+    else {
+        return false;
+    };
+    // fastutil's primitive forms, then the map's key or entry.
+    let primitive = rest
+        .strip_suffix("Key")
+        .or_else(|| rest.strip_suffix("Entry"))
+        .unwrap_or(rest);
+    matches!(
+        primitive,
+        "" | "Boolean" | "Byte" | "Short" | "Char" | "Int" | "Long" | "Float" | "Double"
+    )
 }
 
 /// Whether a member of an unordered collection answers the same in every
@@ -200,13 +231,22 @@ impl<H: crate::Host> Runtime<'_, H> {
     }
 
     /// Count `r` where it shows the order of an unordered fastutil collection:
-    /// a member of one, or a library call given one.
+    /// a member of one, or a library call given one. A member that answers the
+    /// element the order picks ([`picks_by_order`]) is not run: its counted answer
+    /// is returned.
     pub(crate) fn count_fastutil_order(
         &mut self,
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
-    ) -> Result<(), NativeError> {
+    ) -> Result<Option<Value>, NativeError> {
+        if let Some(receiver) = receiver
+            && picks_by_order(&r.name)
+            && self.fastutil_order_unknown(receiver)
+            && !self.runs_jar_method(r, Some(receiver))
+        {
+            return self.counted_unknown(r).map(Some);
+        }
         let reads_receiver = r.name != "<init>" && !order_free_member(&r.name);
         let reads_arguments = !keeps_argument(r)
             // A lambda or method reference only hands its arguments on: the
@@ -230,6 +270,6 @@ impl<H: crate::Host> Runtime<'_, H> {
         {
             self.host.count_order_read(r)?;
         }
-        Ok(())
+        Ok(None)
     }
 }

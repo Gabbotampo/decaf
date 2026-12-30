@@ -11,6 +11,8 @@ use horizon_native_java::{
 const PROBE: &str = include_str!("fixtures/fastutil_iteration_order/demo/Probe.java");
 const JAVA25: &str = include_str!("fixtures/fastutil_iteration_order/java25.txt");
 const COUNTED: &str = include_str!("fixtures/fastutil_iteration_order/counted.txt");
+const PICKS: &str = include_str!("fixtures/fastutil_iteration_order/demo/Picks.java");
+const PICKS_JAVA25: &str = include_str!("fixtures/fastutil_iteration_order/picks.txt");
 
 macro_rules! stub {
     ($path:literal, $file:literal) => {
@@ -25,7 +27,7 @@ macro_rules! stub {
     };
 }
 
-const STUBS: [(&str, &str); 10] = [
+const STUBS: [(&str, &str); 12] = [
     stub!(
         "objects/Object2ObjectOpenHashMap",
         "Object2ObjectOpenHashMap"
@@ -45,6 +47,8 @@ const STUBS: [(&str, &str); 10] = [
     stub!("objects/ObjectArraySet", "ObjectArraySet"),
     stub!("objects/ObjectRBTreeSet", "ObjectRBTreeSet"),
     stub!("ints/IntOpenHashSet", "IntOpenHashSet"),
+    stub!("ints/IntRBTreeSet", "IntRBTreeSet"),
+    stub!("ints/Int2ObjectAVLTreeMap", "Int2ObjectAVLTreeMap"),
 ];
 
 /// Each row is either counted, or answers as Java does with no count. A counted
@@ -92,6 +96,40 @@ fn check(fixture: &javac_fixture::Fixture) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A pick of one element by the order is answered as any other counted call:
+/// Java's answer is never built on. A `same` row takes no pick and answers as
+/// Java does.
+fn check_picks(fixture: &javac_fixture::Fixture) {
+    let mut failures = Vec::new();
+    for (name, expected) in PICKS_JAVA25
+        .lines()
+        .map(|line| line.split_once('=').unwrap())
+    {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let answer = fixture.jar.invoke_method_with_args(
+            "demo/Picks",
+            name,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        let answers = matches!(&answer, Ok(Value::Ref(Some(text))) if text == expected);
+        let as_expected = if name.starts_with("same") {
+            answers && host.neutral_answers() == 0
+        } else {
+            !answers && host.neutral_answers() > 0
+        };
+        if !as_expected {
+            failures.push(format!(
+                "{name}: {answer:?}, Java {expected}; {:?}",
+                host.unknown_host_calls()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A strict host refuses an order read as it does any counted call.
 fn check_strict(fixture: &javac_fixture::Fixture) {
     for name in ["keySet", "toText", "insideCompute"] {
@@ -113,21 +151,24 @@ fn check_strict(fixture: &javac_fixture::Fixture) {
 
 #[test]
 fn showing_the_order_of_an_unordered_fastutil_collection_is_counted() {
-    let mut sources = vec![("demo/Probe.java", PROBE)];
+    let mut sources = vec![("demo/Probe.java", PROBE), ("demo/Picks.java", PICKS)];
     sources.extend(STUBS);
     let fixture = javac_fixture::Fixture::build("fastutil-iteration-order", &sources);
     check(&fixture);
     check_strict(&fixture);
+    check_picks(&fixture);
 }
 
 #[test]
 #[ignore = "requires the real fastutil 8.5.18 jar in FASTUTIL_JAR"]
 fn showing_the_order_of_a_real_fastutil_collection_is_counted() {
-    check(&javac_fixture::Fixture::build_with_classpath(
+    let fixture = javac_fixture::Fixture::build_with_classpath(
         "fastutil-iteration-order-real",
-        &[("demo/Probe.java", PROBE)],
+        &[("demo/Probe.java", PROBE), ("demo/Picks.java", PICKS)],
         javac_fixture::required_real_jar(&["FASTUTIL_JAR"]),
-    ));
+    );
+    check(&fixture);
+    check_picks(&fixture);
 }
 
 /// Stand-ins for the game and library types of the probe below.
@@ -180,7 +221,25 @@ public class Probe {
     }
 
     public int getBarWidth(ItemStack stack) {
-        return fill(new ObjectOpenHashSet<>()).iterator().next().length();
+        int width = 0;
+        for (String name : fill(new ObjectOpenHashSet<>())) {
+            width += name.length();
+        }
+        return width;
+    }
+
+    public static class Linked {
+        public int getBarWidth(ItemStack stack) {
+            int width = 0;
+            for (String name : fill(new ObjectLinkedOpenHashSet<>())) {
+                width += name.length();
+            }
+            return width;
+        }
+    }
+
+    public static Object makeLinked() {
+        return new Linked();
     }
 
     public static Object make() {
@@ -209,7 +268,8 @@ public class Probe {
 }
 "#;
 
-/// An item bar is not exact after an order read. A collection nested in what
+/// An item bar computed by a walk is not exact, and the next result on the same
+/// host, which walks a linked set, still is. A collection nested in what
 /// `Gson` or a stream codec writes is named by no call of the jar's, and is
 /// counted too.
 #[test]
@@ -227,25 +287,31 @@ fn an_order_read_moves_reports_and_nested_writes() {
     let fresh = || fixture.jar.seed_host(StdHost::new());
 
     let mut host = fresh();
-    let item = call("make", "()Ljava/lang/Object;", &mut host);
-    let overrides = ItemOverrides {
-        owners: [(ItemHook::BarWidth, "demo/Probe".to_owned())].into(),
-        vanilla_base: None,
-    };
-    let bar = fixture
-        .jar
-        .item_bar(
-            &mut host,
-            &item,
-            &overrides,
-            &StdHost::empty_item_stack(),
-            true,
-            &ExecutionBudget::UNBOUNDED,
-        )
-        .expect("bar");
-    assert!(bar.width.is_some(), "{bar:?}");
-    assert_eq!(bar.report.unknown_host_call_count, 1, "{bar:?}");
-    assert!(!bar.report.exact());
+    for (make, owner, counted) in [
+        ("make", "demo/Probe", 1),
+        ("makeLinked", "demo/Probe$Linked", 0),
+    ] {
+        let item = call(make, "()Ljava/lang/Object;", &mut host);
+        let overrides = ItemOverrides {
+            owners: [(ItemHook::BarWidth, owner.to_owned())].into(),
+            vanilla_base: None,
+        };
+        let bar = fixture
+            .jar
+            .item_bar(
+                &mut host,
+                &item,
+                &overrides,
+                &StdHost::empty_item_stack(),
+                true,
+                &ExecutionBudget::UNBOUNDED,
+            )
+            .expect("bar");
+        assert!(bar.width.is_some(), "{bar:?}");
+        assert_eq!(bar.report.unknown_host_call_count, counted, "{bar:?}");
+        assert_eq!(bar.report.exact(), counted == 0, "{bar:?}");
+        assert_eq!(host.neutral_answers(), 0, "{bar:?}");
+    }
 
     for (name, counted) in [("openJson", 1), ("linkedJson", 0)] {
         let mut host = fresh();
