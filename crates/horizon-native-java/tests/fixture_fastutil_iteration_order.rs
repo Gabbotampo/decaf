@@ -69,6 +69,11 @@ fn check(fixture: &javac_fixture::Fixture) {
         if row.is_some() && calls.is_empty() {
             failures.push(format!("{name}: not counted, answered {answer:?}"));
         }
+        // An order read is listed and nothing else: embedders void a whole
+        // shape, menu or item use when this count moves.
+        if row.is_some_and(|(_, mark)| mark == "exact") && host.unknown_host_call_count() != 0 {
+            failures.push(format!("{name}: the order read moved the count"));
+        }
         if row.is_none_or(|(_, mark)| mark == "exact") && !answers
             || row.is_none() && !calls.is_empty()
         {

@@ -3099,11 +3099,12 @@ pub trait Host {
         Err(NativeError::UnknownHostCall(r.clone()))
     }
 
-    /// Record in the counted calls that `r` showed an iteration order the host
-    /// does not keep (`fastutil_order.rs`). The call still runs and its
-    /// operands and answer are what they were, so
-    /// [`Self::counted_unknown_calls`] does not move. A strict host refuses, as
-    /// for any counted call, and so does a host that counts nothing.
+    /// Record that `r` showed an iteration order the host does not keep
+    /// (`fastutil_order.rs`). The call still runs and its operands and answer
+    /// are what they were, so it is kept apart from the calls a neutral value
+    /// answered: only the list of unknown calls shows it, and no count, baseline
+    /// or verdict moves. A strict host refuses, as for any counted call, and so
+    /// does a host that counts nothing.
     fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
         Err(NativeError::UnknownHostCall(r.clone()))
     }
@@ -4331,8 +4332,7 @@ pub trait Host {
 
     /// How many unknown host calls this host has counted (each answered with
     /// a neutral value), for a model that must not build a verdict on one.
-    /// Order reads ([`Self::count_order_read`]) answer no neutral value and are
-    /// left out.
+    /// Order reads ([`Self::count_order_read`]) are not among them.
     fn counted_unknown_calls(&self) -> usize {
         0
     }
@@ -4544,10 +4544,6 @@ const MAX_PERSISTENT_IO_BYTES: usize = 16 * 1024 * 1024;
 pub struct CountedCalls {
     calls: BTreeMap<String, usize>,
     total: usize,
-    /// The part of `calls` that only showed an iteration order
-    /// ([`Host::count_order_read`]): no baseline or taint reads it.
-    order_reads: BTreeMap<String, usize>,
-    order_total: usize,
 }
 
 impl CountedCalls {
@@ -4561,24 +4557,6 @@ impl CountedCalls {
     /// The sum of every counted call, without walking the table.
     pub fn total(&self) -> usize {
         self.total
-    }
-
-    /// [`Self::count`] a call that only showed an iteration order.
-    pub(crate) fn count_order_read(&mut self, key: String) {
-        *self.order_reads.entry(key.clone()).or_default() += 1;
-        self.order_total += 1;
-        self.count(key);
-    }
-
-    /// [`Self::total`] without the order reads.
-    fn answered_total(&self) -> usize {
-        self.total - self.order_total
-    }
-
-    /// The calls counted under `key`, without the order reads.
-    fn answered(&self, key: &str) -> usize {
-        let order_reads = self.order_reads.get(key).copied().unwrap_or(0);
-        self.calls.get(key).map_or(0, |count| count - order_reads)
     }
 }
 
@@ -4595,6 +4573,7 @@ impl Deref for CountedCalls {
 #[derive(Clone, Debug)]
 pub struct UnknownCallsMark {
     counted: CountedCalls,
+    order_reads: CountedCalls,
     last_counted: Option<(MethodRef, usize)>,
     erroneous: std::collections::BTreeSet<String>,
 }
@@ -5015,6 +4994,8 @@ pub struct StdHost {
     suppress_call_log_depth: usize,
     /// Bounded diagnostics for calls outside the modeled host surface.
     unknown_host_calls: CountedCalls,
+    /// Calls that showed an iteration order ([`Host::count_order_read`]).
+    order_reads: CountedCalls,
     /// Runtime outcomes whose Java answer is inherently per-process or order-dependent.
     nondeterministic: BTreeSet<String>,
     /// The threads the jar made and started (`parked_threads.rs`).
@@ -5428,6 +5409,7 @@ impl StdHost {
             collections_paused: false,
             suppress_call_log_depth: 0,
             unknown_host_calls: CountedCalls::default(),
+            order_reads: CountedCalls::default(),
             nondeterministic: BTreeSet::new(),
             threads: parked_threads::ThreadTable::default(),
             strict_unknown_host_calls: false,
@@ -5529,6 +5511,7 @@ impl StdHost {
         self.strict_unknown_host_calls = strict;
     }
 
+    /// Every counted call by name, the order reads included.
     pub fn unknown_host_calls(&self) -> Vec<(String, usize)> {
         let stack_overflow = self
             .unknown_host_calls
@@ -5539,7 +5522,12 @@ impl StdHost {
             .filter(|(method, _)| {
                 !(stack_overflow && *method == "java/util/ArrayList#equals(Ljava/lang/Object;)Z")
             })
-            .map(|(method, count)| (method.clone(), *count))
+            .chain(self.order_reads.iter())
+            .fold(BTreeMap::new(), |mut all, (method, count)| {
+                *all.entry(method.clone()).or_default() += count;
+                all
+            })
+            .into_iter()
             .collect()
     }
 
@@ -5563,6 +5551,7 @@ impl StdHost {
     pub fn unknown_calls_mark(&self) -> UnknownCallsMark {
         UnknownCallsMark {
             counted: self.unknown_host_calls.clone(),
+            order_reads: self.order_reads.clone(),
             last_counted: self.last_unknown_reference_call.clone(),
             erroneous: self.erroneous_class_records(),
         }
@@ -5571,6 +5560,7 @@ impl StdHost {
     /// Put the counted-call record back to `mark` ([`Self::unknown_calls_mark`]).
     pub fn rewind_unknown_calls(&mut self, mark: UnknownCallsMark) {
         self.unknown_host_calls = mark.counted;
+        self.order_reads = mark.order_reads;
         debug_assert_eq!(
             self.unknown_host_calls.total(),
             self.unknown_host_calls.values().sum::<usize>()
@@ -5839,9 +5829,7 @@ impl StdHost {
         self.unknown_host_calls.count(key);
         if result_descriptor(&r.descriptor).starts_with(['L', '[']) {
             self.has_unknown_values = true;
-            // The ordinal `counted_reference_call_since` compares with a baseline.
-            let ordinal = self.unknown_host_calls.answered_total();
-            self.last_unknown_reference_call = Some((r.clone(), ordinal));
+            self.last_unknown_reference_call = Some((r.clone(), self.unknown_host_call_count()));
         }
     }
 
@@ -9914,7 +9902,7 @@ impl Host for StdHost {
     }
 
     fn unknown_call_count(&self) -> usize {
-        self.unknown_host_calls.answered_total()
+        self.unknown_host_call_count()
     }
 
     fn take_menu_action(&mut self) -> Option<menu_models::MenuAction> {
@@ -10069,7 +10057,7 @@ impl Host for StdHost {
 
     fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
         let key = format!("{}#{}{}", r.owner, r.name, r.descriptor);
-        self.unknown_host_calls.count_order_read(key);
+        self.order_reads.count(key);
         if self.strict_unknown_host_calls {
             return Err(NativeError::UnknownHostCall(r.clone()));
         }
@@ -10102,7 +10090,7 @@ impl Host for StdHost {
     }
 
     fn counted_unknown_calls(&self) -> usize {
-        self.unknown_host_calls.answered_total()
+        self.unknown_host_call_count()
     }
 
     fn counted_reference_call_since(&self, before: usize) -> Option<MethodRef> {
@@ -10116,7 +10104,7 @@ impl Host for StdHost {
             return 0;
         }
         let key = format!("{}#{}{}", r.owner, r.name, r.descriptor);
-        self.unknown_host_calls.answered(&key)
+        self.unknown_host_calls.get(&key).copied().unwrap_or(0)
     }
 
     fn supports_recipe_sync(&self) -> bool {
