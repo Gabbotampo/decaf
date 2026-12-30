@@ -363,6 +363,13 @@ struct ActiveInterfaceMixin {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MixinClassMeta {
     targets: Vec<String>,
+    /// Targets the class is actually applied to (config, side and plugin gate
+    /// passed): the targets its methods are merged into at runtime.
+    applied_targets: BTreeSet<String>,
+    /// Targets the config gate passes to a class this interpreter cannot model
+    /// as applied (interface-injection `@Mixin` with an unrunnable initializer):
+    /// real Mixin merges the class there, so a lookup caller made in it is unknown.
+    unknown_targets: BTreeSet<String>,
     active_interface_targets: BTreeSet<String>,
     added_instance_fields: BTreeSet<(String, String)>,
     shadow_fields: BTreeSet<(String, String)>,
@@ -3088,6 +3095,72 @@ impl<H: Host> Runtime<'_, H> {
             .unwrap_or_default()
     }
 
+    /// The class a `MethodHandles.lookup()` call in `frame_class` records as its
+    /// caller.
+    ///
+    /// Mixin merges a `@Mixin` class's methods into its target, so code in an
+    /// applied mixin frame runs inside the target class: the caller is the
+    /// mixin's target, never the mixin's own binary name. A mixin whose target
+    /// is not one class (no target, several targets, or a class real Mixin
+    /// rejects) leaves the caller unknown (`None`). A mixin the config, side
+    /// or plugin gate keeps off its target is an ordinary class: it is its own
+    /// caller when the runtime holds it.
+    pub(crate) fn lookup_caller_class(&self, frame_class: &str) -> Option<String> {
+        // Inside a config plugin session class loads pass through and a plugin
+        // can run a source `@Mixin` class's static method: the executing class
+        // is the source, never its target.
+        if crate::mixin_plugins::running_config_plugins() {
+            return self.class(frame_class).map(|_| frame_class.to_owned());
+        }
+        let index = self.runtime_mixin_index();
+        if let Some(meta) = index.meta.get(frame_class) {
+            if meta.invalid.is_some() {
+                return None;
+            }
+            return match meta.targets.as_slice() {
+                [target] if meta.applied_targets.contains(target) => Some(target.clone()),
+                [target] if meta.unknown_targets.contains(target) => None,
+                [_] => self.class(frame_class).map(|_| frame_class.to_owned()),
+                _ => None,
+            };
+        }
+        // A nested class of an applied `@Mixin` class (`M$Helper`) is relocated
+        // by Mixin's `innerClasses` transformation, so its runtime class name is
+        // not the source name: leave the caller unknown. An unapplied mixin's
+        // nested class is not relocated and stays its own caller.
+        let mut enclosing = frame_class;
+        while let Some((outer, _)) = enclosing.rsplit_once('$') {
+            if let Some(meta) = index.meta.get(outer) {
+                if meta.invalid.is_some() || !matches!(meta.targets.as_slice(), [_]) {
+                    return None;
+                }
+                if !meta.applied_targets.is_empty() || !meta.unknown_targets.is_empty() {
+                    return None;
+                }
+                break;
+            }
+            enclosing = outer;
+        }
+        self.class(frame_class).map(|_| frame_class.to_owned())
+    }
+
+    /// The applied target of `@Mixin` class `mixin` when a `MethodHandles.lookup()`
+    /// made in that target (its recorded lookup class is `caller`) names the mixin's
+    /// own class literal: Mixin rewrites `Mixin.class` in merged code to its target,
+    /// so a lookup of the mixin's own member is a lookup on the merged target.
+    pub(crate) fn merged_mixin_target(&self, mixin: &str, caller: &str) -> Option<String> {
+        let meta = self.runtime_mixin_index().meta.get(mixin)?;
+        if meta.invalid.is_some() {
+            return None;
+        }
+        match meta.targets.as_slice() {
+            [target] if target == caller && meta.applied_targets.contains(target) => {
+                Some(target.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// Never run a static `@Shadow` method's placeholder body: a frame about to run one
     /// (reached through a method reference, a handle, or an unresolved call site) calls
     /// the target instead, or counts the call when there is no exact target.
@@ -3532,6 +3605,8 @@ impl RuntimeMixinIndex {
             return;
         };
         let is_interface_injection = !details.is_interface && !details.interfaces.is_empty();
+        let mut applied_targets = BTreeSet::new();
+        let mut unknown_targets = BTreeSet::new();
         let mut active_interface_targets = BTreeSet::new();
         // A class real Mixin rejects (`InvalidMixinException`) is applied to no target:
         // it adds no interface, takes no part in type checks or dispatch, and appends no
@@ -3545,12 +3620,26 @@ impl RuntimeMixinIndex {
             let is_external_host_game_target =
                 !is_jar_local(target) && is_host_modelled_game_target(target);
             let config_active = config_active_for_target(target);
+            // A target the class is actually applied to: the config, side and
+            // plugin gate passed. A non-interface-injection Mixin is applied even
+            // when this interpreter cannot run its initialiser (real Mixin merges
+            // it and its game-hook callbacks fire), so only interface-injection
+            // Mixins require a runnable no-arg initialiser. This is narrower than
+            // the legacy `by_target` probe scan below, which also keeps jar-local
+            // and config-less host-game mixins discoverable.
+            let applied =
+                config_active && !(is_interface_injection && details.unrunnable_initializer);
+            // Real Mixin applies an interface-injection Mixin this interpreter
+            // cannot model (unrunnable initializer), so a `MethodHandles.lookup()`
+            // made in its frames has no exact caller.
+            if config_active && is_interface_injection && details.unrunnable_initializer {
+                unknown_targets.insert(target.clone());
+            }
             let (include_in_by_target, include_in_interface_dispatch) = if reg.is_primary {
                 if is_external_host_game_target && is_interface_injection {
                     // Host-game-object interface-injection Mixins are always strictly
                     // config-, side-, and plugin-gated and require a runnable no-arg initialiser.
-                    let active = config_active && !details.unrunnable_initializer;
-                    (active, active)
+                    (applied, applied)
                 } else if is_external_host_game_target {
                     // Accessor/invoker interfaces on host-modelled game targets keep the
                     // config-less probe scan when the jar has no Mixin configs, and obey
@@ -3564,13 +3653,15 @@ impl RuntimeMixinIndex {
                 }
             } else {
                 // Linked-jar Mixins are always config- and plugin-gated.
-                let active = config_active && !details.unrunnable_initializer;
                 (
-                    active,
-                    active && is_external_host_game_target && is_interface_injection,
+                    applied,
+                    applied && is_external_host_game_target && is_interface_injection,
                 )
             };
 
+            if applied {
+                applied_targets.insert(target.clone());
+            }
             if include_in_by_target {
                 let mixins = self.by_target.entry(target.clone()).or_default();
                 if !mixins.contains(&details.mixin) {
@@ -3593,6 +3684,8 @@ impl RuntimeMixinIndex {
             details.mixin,
             MIXIN_META.intern(MixinClassMeta {
                 targets: details.targets,
+                applied_targets,
+                unknown_targets,
                 active_interface_targets,
                 added_instance_fields: details.added_instance_fields,
                 shadow_fields: details.shadow_fields,
