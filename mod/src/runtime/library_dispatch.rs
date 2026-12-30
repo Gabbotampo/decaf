@@ -1147,7 +1147,8 @@ impl<H: Host> Runtime<'_, H> {
     /// as `putAll` copies it, so the copy answers as a map filled that way
     /// does. Counted: arrays that hold anything, a source that is not a map the
     /// host holds, and a copy that would answer differently: from a sorted map
-    /// (its comparator goes with it), with a hash strategy, into a `Reference`
+    /// (its comparator goes with it, even when it is empty, unless it is a
+    /// `TreeMap` known to have none), with a hash strategy, into a `Reference`
     /// map (it compares by identity) or into a subclass, whose own `put` Java
     /// would call.
     fn fill_fastutil_map(
@@ -1160,14 +1161,18 @@ impl<H: Host> Runtime<'_, H> {
         let (Some(first), Some(source)) = (parameters.first(), args.first()) else {
             return Ok(());
         };
+        // A hash strategy stays with the map, however few entries it is given.
+        let strategy = parameters
+            .iter()
+            .any(|parameter| parameter.ends_with("Hash$Strategy;"));
         if first.starts_with('[') {
             let source = self.materialize_host_array(source.clone());
             // `ArrayMap(keys, values, size)` may use none of the arrays.
-            if !matches!(args.get(2), Some(Value::Int(0)))
-                && !self
+            let unused = matches!(args.get(2), Some(Value::Int(0)))
+                || self
                     .owned_array(&source)
-                    .is_some_and(|keys| keys.is_empty())
-            {
+                    .is_some_and(|keys| keys.is_empty());
+            if strategy || !unused {
                 self.count_and_continue(r)?;
             }
             return Ok(());
@@ -1182,7 +1187,9 @@ impl<H: Host> Runtime<'_, H> {
                 .and_then(fastutil_kind)
                 == Some("map")
                 && self.host.holds_collection(source);
-        // Nothing to copy, whatever else the constructor takes. A jar's own
+        // So does the comparator of a sorted source.
+        let comparator = first.ends_with("SortedMap;") && !self.is_naturally_ordered_map(source);
+        // Otherwise there is nothing to copy from an empty source. A jar's own
         // map may fill itself as it is read, so only a library one is trusted
         // to be as empty as the host holds it.
         let library_source = crate::runtime::expect_ref(source)
@@ -1190,6 +1197,8 @@ impl<H: Host> Runtime<'_, H> {
             .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"));
         if is_map
             && library_source
+            && !strategy
+            && !comparator
             && !self.collection_uncertain(source)
             && self.collection_elements(source)?.is_empty()
         {

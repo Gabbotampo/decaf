@@ -9,7 +9,15 @@ const COPY: &str = include_str!("fixtures/fastutil_map_copy/Copy.java");
 const INIT: &str = include_str!("fixtures/fastutil_map_copy/Init.java");
 const JAVA25: &str = include_str!("fixtures/fastutil_map_copy/java25.txt");
 
-const STUBS: [(&str, &str); 8] = [
+const STUBS: [(&str, &str); 10] = [
+    (
+        "it/unimi/dsi/fastutil/Hash.java",
+        include_str!("fixtures/fastutil_map_copy/platform/Hash.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/Object2ObjectOpenCustomHashMap.java",
+        include_str!("fixtures/fastutil_map_copy/platform/Object2ObjectOpenCustomHashMap.java"),
+    ),
     (
         "it/unimi/dsi/fastutil/objects/Object2ObjectMap.java",
         include_str!("fixtures/fastutil_map_copy/platform/Object2ObjectMap.java"),
@@ -46,9 +54,13 @@ const STUBS: [(&str, &str); 8] = [
 
 /// Rows the runtime does not answer: a map built from two arrays, a `null`
 /// map, a map an omitted class changed or a sorted map, a `Reference` map, a
-/// subclass whose own `put` Java would call, and a source that fills itself
-/// as it is read.
-const COUNTED: [&str; 7] = [
+/// subclass whose own `put` Java would call, a source that fills itself as it
+/// is read, and an empty source whose comparator or hash strategy would stay.
+const COUNTED: [&str; 11] = [
+    "emptyComparatorSource",
+    "emptySkipListSource",
+    "emptyStrategySource",
+    "emptyStrategyArrays",
     "arrays",
     "fromNull",
     "changedSource",
