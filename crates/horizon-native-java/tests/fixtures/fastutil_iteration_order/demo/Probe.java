@@ -15,6 +15,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
+import java.util.stream.StreamSupport;
 
 /**
  * Each method answers one string. {@code java25.txt} is what JDK 25 prints for
@@ -157,6 +158,14 @@ public class Probe {
         return openSet().iterator().next();
     }
 
+    public static String reduceFirst() {
+        return openSet().stream().reduce((x, y) -> x).get();
+    }
+
+    public static String spliteratorFirst() {
+        return StreamSupport.stream(openSet().spliterator(), false).findFirst().get();
+    }
+
     public static String rbTreeSet() {
         return walk(fill(new ObjectRBTreeSet<String>()));
     }
@@ -165,6 +174,7 @@ public class Probe {
         return walk(fill(new Object2ObjectAVLTreeMap<String, Integer>()).keySet());
     }
 
+    // Identity hashes: Java's order differs from run to run. Only counted.
     public static String referenceMap() {
         return walk(fill(new Reference2ObjectOpenHashMap<String, Integer>()).keySet());
     }
@@ -285,6 +295,8 @@ public class Probe {
         System.out.println("boundAddAll=" + boundAddAll());
         System.out.println("set=" + set());
         System.out.println("setIterator=" + setIterator());
+        System.out.println("reduceFirst=" + reduceFirst());
+        System.out.println("spliteratorFirst=" + spliteratorFirst());
         System.out.println("rbTreeSet=" + rbTreeSet());
         System.out.println("avlTreeMap=" + avlTreeMap());
         System.out.println("referenceMap=" + referenceMap());

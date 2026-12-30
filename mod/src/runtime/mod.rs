@@ -3109,6 +3109,18 @@ pub trait Host {
         Err(NativeError::UnknownHostCall(r.clone()))
     }
 
+    /// The key of the order read this host carries
+    /// ([`Self::carry_order_read`]), for a value that leaves it.
+    fn order_read(&self) -> Option<String> {
+        None
+    }
+
+    /// Count an order read this host allowed earlier once more, as a jar
+    /// execution starts: what the walk handed out may be anywhere in the jar's
+    /// state, so every later result carries it. `from` is the key of another
+    /// host a value came from, which this host carries from now on.
+    fn carry_order_read(&mut self, _from: Option<&str>) {}
+
     /// Count `r` and answer a value that refuses every use, a primitive result
     /// included: for an answer whose neutral stand-in would be a plausible one.
     fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
@@ -5007,6 +5019,10 @@ pub struct StdHost {
     /// How many of each name in `unknown_host_calls` were order reads
     /// ([`Host::count_order_read`]); the rest were answered neutrally.
     order_reads: CountedCalls,
+    /// The key under which every result after this jar's first allowed order
+    /// read counts it ([`Host::carry_order_read`]). No rewind of the counters
+    /// takes it back.
+    order_read: Option<String>,
     /// Runtime outcomes whose Java answer is inherently per-process or order-dependent.
     nondeterministic: BTreeSet<String>,
     /// The threads the jar made and started (`parked_threads.rs`).
@@ -5421,6 +5437,7 @@ impl StdHost {
             suppress_call_log_depth: 0,
             unknown_host_calls: CountedCalls::default(),
             order_reads: CountedCalls::default(),
+            order_read: None,
             nondeterministic: BTreeSet::new(),
             threads: parked_threads::ThreadTable::default(),
             strict_unknown_host_calls: false,
@@ -10063,11 +10080,28 @@ impl Host for StdHost {
     fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
         let key = format!("{}#{}{}", r.owner, r.name, r.descriptor);
         self.unknown_host_calls.count(key.clone());
-        self.order_reads.count(key);
+        self.order_reads.count(key.clone());
         if self.strict_unknown_host_calls {
+            // Refused: the walk doesn't run and hands nothing out.
             return Err(NativeError::UnknownHostCall(r.clone()));
         }
+        self.order_read
+            .get_or_insert_with(|| format!("order read earlier: {key}"));
         Ok(())
+    }
+
+    fn order_read(&self) -> Option<String> {
+        self.order_read.clone()
+    }
+
+    fn carry_order_read(&mut self, from: Option<&str>) {
+        if let Some(from) = from {
+            self.order_read.get_or_insert_with(|| from.to_owned());
+        }
+        if let Some(key) = &self.order_read {
+            self.unknown_host_calls.count(key.clone());
+            self.order_reads.count(key.clone());
+        }
     }
 
     fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
@@ -43091,6 +43125,7 @@ impl<H: Host> Runtime<'_, H> {
         // An execution's first frame: no earlier throw can be caught in it.
         if self.depth == 0 {
             jar_throwables::start_execution();
+            self.host.carry_order_read(None);
         }
         let frame_id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.wrapping_add(1);
@@ -44388,22 +44423,18 @@ impl<H: Host> Runtime<'_, H> {
                 }
             };
         }
-        // Showing a fastutil collection's order is counted. An order read moves no
-        // neutral-answer baseline and the call runs below; a pick of one element is
-        // answered here (`fastutil_order.rs`).
-        if anchor_replacement.is_none()
-            && let Some(value) =
-                invoke_or_catch!(at, self.count_fastutil_order(&r, receiver.as_ref(), &args))
-        {
-            dispatched = Some(value);
-        }
-        // An identity-backed `newSetFromMap` set handed to `removeAll`,
-        // `retainAll`, `Collections.disjoint` or a view factory: counted,
-        // never looked up by value (`count_identity_set_operand`).
+        // Calls counted for an order they show: a fastutil collection's, or an
+        // identity set's (`fastutil_order.rs`). One step for both: every arm here
+        // grows this frame, which a deep jar call still needs stack for.
         if dispatched.is_none()
             && let Some(value) = invoke_or_catch!(
                 at,
-                self.count_identity_set_operand(&r, receiver.as_ref(), &args)
+                self.count_order_operands(
+                    &r,
+                    receiver.as_ref(),
+                    &args,
+                    anchor_replacement.is_some()
+                )
             )
         {
             dispatched = Some(value);

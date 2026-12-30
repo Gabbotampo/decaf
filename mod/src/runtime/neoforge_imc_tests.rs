@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use super::ImcBus;
 use crate::runtime::neoforge_lifecycle::LoadingStage;
-use crate::runtime::{ExecutionBudget, NativeJar, StdHost};
+use crate::runtime::{ExecutionBudget, Host, NativeJar, StdHost};
 
 /// `oracle.jsonl`, case `two-jars`: everything both mods printed, `== <step>` before each step.
 const ORACLE: &[&str] = &[
@@ -138,7 +138,7 @@ pub(crate) fn jar_bytes() -> &'static (Vec<u8>, Vec<u8>) {
 /// Both jars through every step, as `mod/src/content.rs` runs them. Answers each step's printed
 /// lines (the sender's, then the receiver's: a host keeps its own output), the failures, and the
 /// two hosts.
-fn load() -> (Vec<String>, Vec<String>, StdHost, StdHost) {
+fn load(sender_order_read: Option<&str>) -> (Vec<String>, Vec<String>, StdHost, StdHost) {
     let (send, receive) = jar_bytes();
     let budget = ExecutionBudget::within(Duration::from_secs(20));
     let bus = ImcBus::new();
@@ -160,6 +160,9 @@ fn load() -> (Vec<String>, Vec<String>, StdHost, StdHost) {
                 .with_environment_type("SERVER"),
         );
         bus.join(key, jar, &mut host);
+        if index == 0 {
+            host.order_read = sender_order_read.map(str::to_owned);
+        }
         for (kind, entry) in jar.role_entrypoints(false) {
             jar.execute_with_budget(&entry.class, None, kind, &mut host, &budget)
                 .unwrap_or_else(|error| panic!("{}: {error}", entry.class));
@@ -208,7 +211,7 @@ fn oracle_of(prefix: &str) -> Vec<String> {
 
 #[test]
 fn messages_cross_jars_in_fmls_order_and_suppliers_run_when_the_receiver_calls_them() {
-    let (lines, failures, sender, receiver) = load();
+    let (lines, failures, sender, receiver) = load(None);
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].contains("unknown value from counted host call java/util/function/Supplier#get()Ljava/lang/Object;"), "{failures:?}");
     // Each host's own output, step by step, is the oracle's lines of that jar in that step: the
@@ -240,5 +243,27 @@ fn messages_cross_jars_in_fmls_order_and_suppliers_run_when_the_receiver_calls_t
                 .to_owned(),
             1
         )]
+    );
+}
+
+/// What the receiver reads from another jar's messages and suppliers comes from
+/// that jar's state, so an order read it carries crosses with it.
+#[test]
+fn an_order_read_of_the_sender_is_carried_by_the_receiver() {
+    let key = "order read earlier: demo/Sender#walk()V";
+    let (_, _, sender, receiver) = load(Some(key));
+    for host in [&sender, &receiver] {
+        assert_eq!(host.order_read.as_deref(), Some(key));
+        assert!(
+            host.unknown_host_calls()
+                .iter()
+                .any(|(name, _)| name == key)
+        );
+    }
+    // No answer was replaced by it: the one neutral answer is the `object`
+    // supplier's, as without it.
+    assert_eq!(
+        (sender.neutral_answers(), receiver.neutral_answers()),
+        (0, 1)
     );
 }

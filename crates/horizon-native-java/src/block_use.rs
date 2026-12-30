@@ -2565,6 +2565,14 @@ pub(crate) fn unknown_calls_since(
             total += delta;
         }
     }
+    // A result that ran no jar code still reads the jar's state, where the value
+    // of an earlier order read may be.
+    if total == 0
+        && let Some(key) = &host.order_read
+    {
+        calls.insert(key.clone(), 1);
+        total = 1;
+    }
     (calls, total)
 }
 

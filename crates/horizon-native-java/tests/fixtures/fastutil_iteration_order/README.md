@@ -19,10 +19,15 @@ sorted:
 
     java -cp out:fastutil-8.5.18.jar demo.Picks | sort > picks.txt
 
+Two rows are not deterministic in Java: `referenceMap` (identity hashes order
+it, run by run) and `parallelFindAny` (any element may be found). Their
+recorded values are one run's; the tests only require that they are counted.
+
 `platform/` holds compile-time stand-ins for the default test. The ignored test
 compiles the same probe against the real jar (`FASTUTIL_JAR`), whose call
 descriptors are the ones a mod has.
 
 A third probe, inside the test file, checks that a walk makes the item bar
-computed by it inexact and that a collection nested in what Gson or a stream codec writes is
-counted.
+computed by it inexact, as is every later result of the same host (the value it
+read may be kept anywhere in the jar's state), and that a collection nested in
+what Gson or a stream codec writes is counted.

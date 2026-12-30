@@ -24,6 +24,8 @@ boundForEach
 boundAddAll
 set
 setIterator
+reduceFirst
+spliteratorFirst
 rbTreeSet
 avlTreeMap
 referenceMap

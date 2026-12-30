@@ -9,7 +9,10 @@
 //! A walk is counted as an order read (`Host::count_order_read`): an ordinary
 //! counted call for every verdict and report. The call still runs on real
 //! values, so it is no neutral answer (`Host::neutral_answers`) and taints
-//! nothing.
+//! nothing. What the walk hands out can be kept anywhere in the jar's state, so
+//! every result of that host after it carries the count too: it is counted again
+//! as each jar execution starts (`Host::carry_order_read`), and a result that
+//! runs no jar code counts it as well (`block_use::unknown_calls_since`).
 //!
 //! A call whose answer is the one element the order picks has no real value to
 //! run on: it is answered as any other counted call. [`picks_by_order`] names
@@ -230,6 +233,24 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
                 }))
     }
 
+    /// The calls counted for an order their operands show: a fastutil
+    /// collection's, unless an anchor already replaced the call, then an
+    /// identity set's (`count_identity_set_operand`). Out of line, so the
+    /// recursive call instruction holds one step for both.
+    #[inline(never)]
+    pub(crate) fn count_order_operands(
+        &mut self,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+        replaced: bool,
+    ) -> Result<Option<Value>, NativeError> {
+        if !replaced && let Some(value) = self.count_fastutil_order(r, receiver, args)? {
+            return Ok(Some(value));
+        }
+        self.count_identity_set_operand(r, receiver, args)
+    }
+
     /// Count `r` where it shows the order of an unordered fastutil collection:
     /// a member of one, or a library call given one. A member that answers the
     /// element the order picks ([`picks_by_order`]) is not run: its counted answer
@@ -240,10 +261,18 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         receiver: Option<&Value>,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        if let Some(receiver) = receiver
-            && picks_by_order(&r.name)
-            && self.fastutil_order_unknown(receiver)
-            && !self.runs_jar_method(r, Some(receiver))
+        // The values before the names: most calls are given no such collection.
+        let own = receiver.and_then(|value| self.unordered_fastutil(value));
+        let given: Vec<(Value, usize)> = args
+            .iter()
+            .filter_map(|value| self.unordered_fastutil(value))
+            .collect();
+        if own.is_none() && given.is_empty() {
+            return Ok(None);
+        }
+        if picks_by_order(&r.name)
+            && own.as_ref().is_some_and(|own| self.has_an_order(own))
+            && !self.runs_jar_method(r, receiver)
         {
             return self.counted_unknown(r).map(Some);
         }
@@ -257,11 +286,10 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
                 && receiver
                     .and_then(|value| self.fastutil_class(value))
                     .is_some_and(|class| unordered_class(&class)));
-        let read: Vec<(Value, usize)> = receiver
+        let read: Vec<(Value, usize)> = own
             .filter(|_| reads_receiver)
             .into_iter()
-            .chain(args.iter().filter(|_| reads_arguments))
-            .filter_map(|value| self.unordered_fastutil(value))
+            .chain(given.into_iter().filter(|_| reads_arguments))
             .collect();
         // The classes and the method before the contents.
         if !read.is_empty()

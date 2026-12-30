@@ -3457,6 +3457,7 @@ mod tests {
             "dfu_codec_refusals",
             "unknown_host_calls",
             "order_reads",
+            "order_read",
             "nondeterministic",
             "strict_unknown_host_calls",
             "emit_unknown_value_markers",
