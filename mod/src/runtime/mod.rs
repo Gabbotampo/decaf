@@ -3099,6 +3099,15 @@ pub trait Host {
         Err(NativeError::UnknownHostCall(r.clone()))
     }
 
+    /// Record in the counted calls that `r` showed an iteration order the host
+    /// does not keep (`fastutil_order.rs`). The call still runs and its
+    /// operands and answer are what they were, so
+    /// [`Self::counted_unknown_calls`] does not move. A strict host refuses, as
+    /// for any counted call, and so does a host that counts nothing.
+    fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
+        Err(NativeError::UnknownHostCall(r.clone()))
+    }
+
     /// Count `r` and answer a value that refuses every use, a primitive result
     /// included: for an answer whose neutral stand-in would be a plausible one.
     fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
@@ -4322,6 +4331,8 @@ pub trait Host {
 
     /// How many unknown host calls this host has counted (each answered with
     /// a neutral value), for a model that must not build a verdict on one.
+    /// Order reads ([`Self::count_order_read`]) answer no neutral value and are
+    /// left out.
     fn counted_unknown_calls(&self) -> usize {
         0
     }
@@ -4533,6 +4544,10 @@ const MAX_PERSISTENT_IO_BYTES: usize = 16 * 1024 * 1024;
 pub struct CountedCalls {
     calls: BTreeMap<String, usize>,
     total: usize,
+    /// The part of `calls` that only showed an iteration order
+    /// ([`Host::count_order_read`]): no baseline or taint reads it.
+    order_reads: BTreeMap<String, usize>,
+    order_total: usize,
 }
 
 impl CountedCalls {
@@ -4546,6 +4561,24 @@ impl CountedCalls {
     /// The sum of every counted call, without walking the table.
     pub fn total(&self) -> usize {
         self.total
+    }
+
+    /// [`Self::count`] a call that only showed an iteration order.
+    pub(crate) fn count_order_read(&mut self, key: String) {
+        *self.order_reads.entry(key.clone()).or_default() += 1;
+        self.order_total += 1;
+        self.count(key);
+    }
+
+    /// [`Self::total`] without the order reads.
+    fn answered_total(&self) -> usize {
+        self.total - self.order_total
+    }
+
+    /// The calls counted under `key`, without the order reads.
+    fn answered(&self, key: &str) -> usize {
+        let order_reads = self.order_reads.get(key).copied().unwrap_or(0);
+        self.calls.get(key).map_or(0, |count| count - order_reads)
     }
 }
 
@@ -5806,7 +5839,9 @@ impl StdHost {
         self.unknown_host_calls.count(key);
         if result_descriptor(&r.descriptor).starts_with(['L', '[']) {
             self.has_unknown_values = true;
-            self.last_unknown_reference_call = Some((r.clone(), self.unknown_host_call_count()));
+            // The ordinal `counted_reference_call_since` compares with a baseline.
+            let ordinal = self.unknown_host_calls.answered_total();
+            self.last_unknown_reference_call = Some((r.clone(), ordinal));
         }
     }
 
@@ -9879,7 +9914,7 @@ impl Host for StdHost {
     }
 
     fn unknown_call_count(&self) -> usize {
-        self.unknown_host_call_count()
+        self.unknown_host_calls.answered_total()
     }
 
     fn take_menu_action(&mut self) -> Option<menu_models::MenuAction> {
@@ -10032,6 +10067,15 @@ impl Host for StdHost {
         self.unknown_host_call(r)
     }
 
+    fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
+        let key = format!("{}#{}{}", r.owner, r.name, r.descriptor);
+        self.unknown_host_calls.count_order_read(key);
+        if self.strict_unknown_host_calls {
+            return Err(NativeError::UnknownHostCall(r.clone()));
+        }
+        Ok(())
+    }
+
     fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
         self.missing_launch_value(r)
     }
@@ -10058,7 +10102,7 @@ impl Host for StdHost {
     }
 
     fn counted_unknown_calls(&self) -> usize {
-        self.unknown_host_call_count()
+        self.unknown_host_calls.answered_total()
     }
 
     fn counted_reference_call_since(&self, before: usize) -> Option<MethodRef> {
@@ -10072,7 +10116,7 @@ impl Host for StdHost {
             return 0;
         }
         let key = format!("{}#{}{}", r.owner, r.name, r.descriptor);
-        self.unknown_host_calls.get(&key).copied().unwrap_or(0)
+        self.unknown_host_calls.answered(&key)
     }
 
     fn supports_recipe_sync(&self) -> bool {
@@ -44278,9 +44322,8 @@ impl<H: Host> Runtime<'_, H> {
             frame_id,
             at,
         );
-        // Before the baselines below: showing a fastutil collection's order
-        // leaves its operands as they were, so it must not taint them
-        // (`fastutil_order.rs`).
+        // Showing a fastutil collection's order is recorded and moves no
+        // baseline below (`fastutil_order.rs`).
         if anchor_replacement.is_none() {
             invoke_or_catch!(at, self.count_fastutil_order(&r, receiver.as_ref(), &args));
         }

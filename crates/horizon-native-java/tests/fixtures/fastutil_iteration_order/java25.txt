@@ -1,3 +1,8 @@
+afterCallback=5 true
+afterConstructorReference=5 5 true
+insideCompute=8 true 8 5
+behindInterface=5 5 5 0
+storedOrLookedUp=5 5 0 0
 keySet=a,mm,q,bb,zz,
 values=1,2,1,2,2,
 entrySet=a,mm,q,bb,zz,

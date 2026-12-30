@@ -5,8 +5,14 @@
 //! AVL) or `Reference` open-hash collection of two or more entries iterates in
 //! another order, so a call that shows its order is counted. The order is a
 //! function of the collection's runtime class alone: nothing is stored.
+//!
+//! The count is an order read (`Host::count_order_read`): the call runs as it
+//! did, so it moves no counted-call baseline and taints nothing.
 
-use crate::{MAX_SUPERCLASS_WALK, MethodRef, NativeError, Runtime, Value, expect_ref, jar_object};
+use crate::{
+    MAX_SUPERCLASS_WALK, MethodRef, NativeError, Runtime, Value, callback_marker, expect_ref,
+    jar_object,
+};
 
 /// Whether `class` is a fastutil set or map that iterates in an order other than
 /// insertion order.
@@ -100,6 +106,12 @@ fn keeps_argument(r: &MethodRef) -> bool {
             | "requireNonNullElse"
             | "isNull"
             | "nonNull"
+            // `Optional.orElse`, `Map.replace`, `List.indexOf`: stored or
+            // compared with `equals`.
+            | "orElse"
+            | "replace"
+            | "indexOf"
+            | "lastIndexOf"
             | "accept"
             | "apply"
             | "test"
@@ -134,11 +146,12 @@ impl<H: crate::Host> Runtime<'_, H> {
         None
     }
 
-    /// Whether `value` is an unordered fastutil collection, or a view or wrapper
-    /// of one, holding two or more entries.
-    pub(crate) fn fastutil_order_unknown(&self, value: &Value) -> bool {
+    /// The unordered fastutil collection `value` is, or is a view or wrapper
+    /// of, with the number of values the host keeps for each of its entries.
+    /// Only classes are looked at, not the contents.
+    fn unordered_fastutil(&self, value: &Value) -> Option<(Value, usize)> {
         if !matches!(value, Value::Host(_)) {
-            return false;
+            return None;
         }
         let (mut root, _) = self.root_map_of_view(value.clone());
         if let Some(source) =
@@ -146,19 +159,43 @@ impl<H: crate::Host> Runtime<'_, H> {
         {
             root = self.root_map_of_view(jar_object::stored_value(&source)).0;
         }
-        let Some(class) = self
+        let class = self
             .fastutil_class(&root)
-            .filter(|class| unordered_class(class))
-        else {
-            return false;
-        };
+            .filter(|class| unordered_class(class))?;
         // A map's entries are its keys and values.
         let width = match crate::library_dispatch::fastutil_kind(&class) {
             Some("map") => 2,
             _ => 1,
         };
-        self.collection_elements(&root)
-            .is_ok_and(|elements| elements.len() >= 2 * width)
+        Some((root, width))
+    }
+
+    /// Whether a collection of [`Self::unordered_fastutil`] holds two or more
+    /// entries, so that it has an order. Its length is read, not its elements.
+    fn has_an_order(&self, (root, width): &(Value, usize)) -> bool {
+        self.host
+            .collection_len(root)
+            .is_some_and(|len| len >= 2 * width)
+    }
+
+    /// [`Self::unordered_fastutil`] of two or more entries.
+    pub(crate) fn fastutil_order_unknown(&self, value: &Value) -> bool {
+        self.unordered_fastutil(value)
+            .is_some_and(|collection| self.has_an_order(&collection))
+    }
+
+    /// Whether the call runs a jar's own method, whose calls are looked at.
+    fn runs_jar_method(&self, r: &MethodRef, receiver: Option<&Value>) -> bool {
+        self.jar_method_owner(&r.owner, &r.name, &r.descriptor)
+            .is_some_and(|owner| !owner.starts_with("it/unimi/"))
+            // A jar object behind `ToIntFunction`, `Comparator`, ...
+            || (crate::is_jdk_functional_method(r)
+                && receiver.is_some_and(|value| {
+                    matches!(
+                        self.jvm_selected_jar_body(r, 0xb9, Some(value)),
+                        Ok(Some(_))
+                    )
+                }))
     }
 
     /// Count `r` where it shows the order of an unordered fastutil collection:
@@ -169,24 +206,28 @@ impl<H: crate::Host> Runtime<'_, H> {
         receiver: Option<&Value>,
         args: &[Value],
     ) -> Result<(), NativeError> {
-        let member = r.name != "<init>"
-            && !order_free_member(&r.name)
-            && receiver.is_some_and(|value| self.fastutil_order_unknown(value));
-        let argument = !member
-            && !keeps_argument(r)
+        let reads_receiver = r.name != "<init>" && !order_free_member(&r.name);
+        let reads_arguments = !keeps_argument(r)
+            // A lambda or method reference only hands its arguments on: the
+            // target's call is looked at when it runs (`invoke_callback_body`).
+            && receiver.and_then(callback_marker::callback_text).is_none()
             // Filling an unordered collection: its own reads are counted.
             && !(matches!(r.name.as_str(), "putAll" | "addAll")
                 && receiver
                     .and_then(|value| self.fastutil_class(value))
-                    .is_some_and(|class| unordered_class(&class)))
-            && args.iter().any(|value| self.fastutil_order_unknown(value));
-        // A jar's own method is run, and the calls in it are looked at.
-        if (member || argument)
-            && self
-                .jar_method_owner(&r.owner, &r.name, &r.descriptor)
-                .is_none_or(|owner| owner.starts_with("it/unimi/"))
+                    .is_some_and(|class| unordered_class(&class)));
+        let read: Vec<(Value, usize)> = receiver
+            .filter(|_| reads_receiver)
+            .into_iter()
+            .chain(args.iter().filter(|_| reads_arguments))
+            .filter_map(|value| self.unordered_fastutil(value))
+            .collect();
+        // The classes and the method before the contents.
+        if !read.is_empty()
+            && !self.runs_jar_method(r, receiver)
+            && read.iter().any(|collection| self.has_an_order(collection))
         {
-            self.host.unknown_operand_call(r)?;
+            self.host.count_order_read(r)?;
         }
         Ok(())
     }

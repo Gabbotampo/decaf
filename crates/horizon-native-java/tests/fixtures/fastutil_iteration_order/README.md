@@ -2,8 +2,9 @@
 
 Open-hash, tree and `Reference` open-hash fastutil collections do not iterate in
 insertion order, which is the order the host keeps. `counted.txt` names the
-methods of `demo/Probe.java` that show that order and must be counted; every
-other method must answer as `java25.txt` with no count.
+methods of `demo/Probe.java` that show that order and must be counted; one
+marked `exact` reads the order without depending on it, so it must also answer
+as `java25.txt` (the count taints nothing). Every other method must answer as `java25.txt` with no count.
 
 `java25.txt` is the raw output of JDK 25 with fastutil 8.5.18 (Apache-2.0):
 

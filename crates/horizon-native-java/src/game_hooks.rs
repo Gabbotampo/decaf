@@ -1331,6 +1331,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.unknown_operand_call(r)
     }
 
+    fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
+        self.inner.count_order_read(r)
+    }
+
     fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
         self.inner.refused_call(r)
     }

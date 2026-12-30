@@ -13,6 +13,8 @@ import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 
 /**
  * Each method answers one string. {@code java25.txt} is what JDK 25 prints for
@@ -223,7 +225,40 @@ public class Probe {
         Set<String> s = fill(new ObjectArraySet<String>()); return walk(s) + new ArrayList<>(s);
     }
 
+    // An order read in a callback leaves the values around it as they were.
+    public static String afterCallback() {
+        List<String> list = new ArrayList<>(); Consumer<Collection<String>> add = list::addAll; add.accept(openSet()); return list.size() + " " + list.contains("a");
+    }
+
+    public static String afterConstructorReference() {
+        Function<Collection<String>, List<String>> copy = ArrayList::new; int size = 5; List<String> list = copy.apply(openSet()); return list.size() + " " + size + " " + list.contains("zz");
+    }
+
+    public static String insideCompute() {
+        Set<String> s = openSet(); Map<String, Integer> totals = new HashMap<>(); int total = totals.computeIfAbsent("k", k -> { int sum = 0; for (String item : s) { sum += item.length(); } return sum; }); return total + " " + totals.containsKey("k") + " " + totals.get("k") + " " + s.size();
+    }
+
+    static final class Sizer implements ToIntFunction<Set<String>> {
+        public int applyAsInt(Set<String> s) {
+            return s.size();
+        }
+    }
+
+    // The target behind the interface is a jar method, or reads no order.
+    public static String behindInterface() {
+        ToIntFunction<Set<String>> lambda = s -> s.size(); ToIntFunction<Set<String>> object = new Sizer(); ToIntFunction<Set<String>> reference = Set::size; Comparator<Set<String>> bySize = (a, b) -> Integer.compare(a.size(), b.size()); return lambda.applyAsInt(openSet()) + " " + object.applyAsInt(openSet()) + " " + reference.applyAsInt(openSet()) + " " + bySize.compare(openSet(), openSet());
+    }
+
+    public static String storedOrLookedUp() {
+        Set<String> s = openSet(); Set<String> other = Optional.<Set<String>>empty().orElse(s); Map<String, Set<String>> m = new HashMap<>(); m.put("k", other); m.replace("k", s); List<Set<String>> l = new ArrayList<>(); l.add(s); return other.size() + " " + m.get("k").size() + " " + l.indexOf(s) + " " + l.lastIndexOf(s);
+    }
+
     public static void main(String[] args) throws Exception {
+        System.out.println("afterCallback=" + afterCallback());
+        System.out.println("afterConstructorReference=" + afterConstructorReference());
+        System.out.println("insideCompute=" + insideCompute());
+        System.out.println("behindInterface=" + behindInterface());
+        System.out.println("storedOrLookedUp=" + storedOrLookedUp());
         System.out.println("keySet=" + keySet());
         System.out.println("values=" + values());
         System.out.println("entrySet=" + entrySet());

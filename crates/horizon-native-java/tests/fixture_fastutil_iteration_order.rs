@@ -45,7 +45,8 @@ const STUBS: [(&str, &str); 10] = [
     stub!("ints/IntOpenHashSet", "IntOpenHashSet"),
 ];
 
-/// Each row is either counted, or answers as Java does with no count.
+/// Each row is either counted, or answers as Java does with no count. A counted
+/// row marked `exact` answers as Java does as well.
 fn check(fixture: &javac_fixture::Fixture) {
     let counted: Vec<&str> = COUNTED.lines().collect();
     let mut failures = Vec::new();
@@ -60,12 +61,16 @@ fn check(fixture: &javac_fixture::Fixture) {
             &mut host,
         );
         let calls = host.unknown_host_calls();
-        if counted.contains(&name) {
-            if calls.is_empty() {
-                failures.push(format!("{name}: not counted, answered {answer:?}"));
-            }
-        } else if !calls.is_empty()
-            || !matches!(&answer, Ok(Value::Ref(Some(text))) if text == expected)
+        let row = counted
+            .iter()
+            .map(|line| line.split_once(' ').unwrap_or((line, "")))
+            .find(|(counted, _)| *counted == name);
+        let answers = matches!(&answer, Ok(Value::Ref(Some(text))) if text == expected);
+        if row.is_some() && calls.is_empty() {
+            failures.push(format!("{name}: not counted, answered {answer:?}"));
+        }
+        if row.is_none_or(|(_, mark)| mark == "exact") && !answers
+            || row.is_none() && !calls.is_empty()
         {
             failures.push(format!(
                 "{name}: {answer:?}, expected {expected}; {calls:?}"
@@ -75,14 +80,32 @@ fn check(fixture: &javac_fixture::Fixture) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A strict host refuses an order read as it does any counted call.
+fn check_strict(fixture: &javac_fixture::Fixture) {
+    for name in ["keySet", "toText", "insideCompute"] {
+        let mut host = fixture
+            .jar
+            .seed_host(StdHost::new().with_strict_unknown_host_calls());
+        let answer = fixture.jar.invoke_method_with_args(
+            "demo/Probe",
+            name,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        assert!(answer.is_err(), "{name}: {answer:?}");
+        assert!(!host.unknown_host_calls().is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn showing_the_order_of_an_unordered_fastutil_collection_is_counted() {
     let mut sources = vec![("demo/Probe.java", PROBE)];
     sources.extend(STUBS);
-    check(&javac_fixture::Fixture::build(
-        "fastutil-iteration-order",
-        &sources,
-    ));
+    let fixture = javac_fixture::Fixture::build("fastutil-iteration-order", &sources);
+    check(&fixture);
+    check_strict(&fixture);
 }
 
 #[test]

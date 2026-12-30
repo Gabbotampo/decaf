@@ -333,7 +333,7 @@ impl<H: Host> Runtime<'_, H> {
         // Also a collection that is concatenated or nested in another, which no
         // call names (`fastutil_order.rs`).
         if self.fastutil_order_unknown(value) {
-            self.host.unknown_operand_call(&object_to_string())?;
+            self.host.count_order_read(&object_to_string())?;
         }
         if self
             .uncertain_reachable(value, &object_to_string())

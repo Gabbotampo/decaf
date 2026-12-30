@@ -30,3 +30,6 @@ referenceMap
 intSet
 twoEntries
 sorted
+afterCallback exact
+afterConstructorReference exact
+insideCompute exact
