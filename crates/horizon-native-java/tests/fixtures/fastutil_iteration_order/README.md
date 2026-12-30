@@ -14,7 +14,8 @@ as `java25.txt` (the count taints nothing). Every other method must answer as `j
 `demo/Picks.java` holds the calls whose answer is one element that the order
 picks (`first`, `firstKey`, `pollFirstEntry`, `findFirst`, ...). Such a call is
 answered as any other counted call, so it must not answer as `picks.txt`; a
-method named `same...` picks nothing and must. `picks.txt` is JDK 25's output,
+method named `same...` picks nothing and must, as must the first and last keys
+of a natural-order tree (`NATURAL_TREE_PICKS`). `picks.txt` is JDK 25's output,
 sorted:
 
     java -cp out:fastutil-8.5.18.jar demo.Picks | sort > picks.txt

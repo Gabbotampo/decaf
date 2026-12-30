@@ -1259,6 +1259,7 @@ impl<H: Host> Runtime<'_, H> {
                     r.owner == LINKED_OBJECT2BOOLEAN_MAP && r.descriptor == "()V",
                 );
             }
+            self.note_natural_tree(r, &receiver, args);
             // A comparator or a hash strategy stays with the collection, however
             // few entries it is given, and neither is modelled. A `null`
             // comparator is natural order.
@@ -2708,7 +2709,7 @@ fn java_map_entry_set() -> MethodRef {
 
 /// One boxed answer unboxed to `descriptor`, with fastutil's default return
 /// value (zero, `false`) for null.
-fn unbox_primitive(descriptor: &str, value: &Value) -> Value {
+pub(crate) fn unbox_primitive(descriptor: &str, value: &Value) -> Value {
     match descriptor {
         "J" => Value::Long(boxed_long(value).unwrap_or(0)),
         "D" | "F" => Value::Float(boxed_float(value).unwrap_or(0.0)),
