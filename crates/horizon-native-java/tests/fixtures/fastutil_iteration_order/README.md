@@ -17,6 +17,12 @@ changes, with elements whose `equals` and `hashCode` record their calls; they
 are only counted. `unchangedStream`, `emptyTreeStream`, `unequalSizes`,
 `linkedWalk` and `pureWalks` are their exact neighbours.
 
+A stream's `iterator()` of an unchanged set answers as Java does, also in a
+later call (a row `a>b` calls `a`, then `b` on the same host); one whose set
+changes afterwards is counted. A walker whose code is the JDK's
+(`jdkComparatorWalk`, `plainSubclassWalk`) shows no order; the `loud...Walk`
+rows, whose comparator, `contains` or `compareTo` is the jar's, are counted.
+
 `demo/Picks.java` holds the calls whose answer is one element that the order
 picks (`first`, `firstKey`, `pollFirstEntry`, `findFirst`, ...). Such a call is
 answered as any other counted call, so it must not answer as `picks.txt`; a

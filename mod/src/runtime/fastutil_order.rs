@@ -234,22 +234,77 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
             })
     }
 
-    /// Whether walking every `step`th value of `collection` runs code that can
-    /// see the order: an element's own `equals` or `hashCode`, or the `walker`'s,
-    /// a jar collection or a sorted one with a comparator.
-    fn walk_is_observed(&self, walker: Option<&Value>, collection: &Value, step: usize) -> bool {
-        walker.is_some_and(|walker| {
-            self.interpreted_object_class(walker).is_some()
-                || expect_ref(walker)
-                    .is_some_and(|marker| self.host.collection_comparator(marker).is_some())
-        }) || self
-            .collection_elements(collection)
-            .map_or(true, |elements| {
-                elements
-                    .iter()
-                    .step_by(step)
-                    .any(|element| !self.silent_equality(element, 0))
-            })
+    /// Whether `member`, walking every `step`th value of `collection`, runs
+    /// code that can see the order: the `walker`'s own member, the comparisons
+    /// of a sorted one, else the elements' `equals` and `hashCode`.
+    fn walk_is_observed(
+        &self,
+        member: &str,
+        walker: Option<&Value>,
+        collection: &Value,
+        step: usize,
+    ) -> bool {
+        let Ok(elements) = self.collection_elements(collection) else {
+            return true;
+        };
+        let walked = || elements.iter().step_by(step);
+        if let Some(walker) = walker {
+            if self.walker_runs_jar_member(walker, member) {
+                return true;
+            }
+            let (sorted, comparator) = self.walker_order(walker);
+            let loud = || {
+                walked().any(|element| !self.comparison_only_answers(comparator.as_ref(), element))
+            };
+            // A sorted walker only compares.
+            if sorted {
+                return loud();
+            }
+            // A priority queue, or a sorted collection not known as one.
+            if comparator.is_some() && loud() {
+                return true;
+            }
+        }
+        walked().any(|element| !self.silent_equality(element, 0))
+    }
+
+    /// Whether the walk calls a member that `walker`'s jar class overrides, or,
+    /// over no concrete JDK collection, has to implement.
+    fn walker_runs_jar_member(&self, walker: &Value, member: &str) -> bool {
+        // `AbstractSet.removeAll` calls `remove`; `containsAll` and `equals`
+        // come down to `contains`.
+        let called: &[&str] = match member {
+            "removeAll" => &["remove"],
+            _ => &["contains", "containsAll"],
+        };
+        self.interpreted_object_class(walker).is_some()
+            && self
+                .concrete_subclass_hooks(walker)
+                .is_none_or(|(_, hooks)| hooks.iter().any(|hook| called.contains(&hook.as_str())))
+    }
+
+    /// Whether `walker` finds by comparing, and the comparator it holds.
+    fn walker_order(&self, walker: &Value) -> (bool, Option<Value>) {
+        let Some(marker) = expect_ref(walker) else {
+            return (false, None);
+        };
+        let keys = self
+            .sorted_view(marker)
+            .filter(|(_, kind)| kind == "keySet");
+        let (sorted, inner) = match keys {
+            Some((map, _)) => (true, map),
+            None => {
+                let inner = jar_object::stored_value(&self.behind_unmodifiable(marker));
+                let sorted = self.finds_by_order(walker)
+                    || self.fastutil_class(&inner).is_some_and(|class| {
+                        class.ends_with("TreeSet") || class.ends_with("TreeMap")
+                    });
+                (sorted, inner)
+            }
+        };
+        let comparator =
+            expect_ref(&inner).and_then(|inner| self.host.collection_comparator(inner));
+        (sorted, comparator)
     }
 
     /// Whether a member of [`keeps_argument`], or a fill of an unordered
@@ -307,7 +362,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
             name: "equals".into(),
             descriptor: "(Ljava/lang/Object;)Z".into(),
         };
-        if self.walks_argument(&r, Some(a), b) && self.walk_is_observed(Some(a), b, 1) {
+        if self.walks_argument(&r, Some(a), b) && self.walk_is_observed(&r.name, Some(a), b, 1) {
             self.host.count_order_read(&r)?;
         }
         Ok(())
@@ -391,7 +446,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         let own_walked = own.as_ref().is_some_and(|(value, own)| {
             matches!(r.name.as_str(), "removeAll" | "retainAll")
                 && self.has_an_order(own)
-                && self.walk_is_observed(None, value, 1)
+                && self.walk_is_observed(&r.name, None, value, 1)
         });
         let shown = own
             .as_ref()
@@ -420,7 +475,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
                     };
                     self.has_an_order(given)
                         && self.walks_argument(r, receiver, value)
-                        && self.walk_is_observed(receiver, value, step)
+                        && self.walk_is_observed(&r.name, receiver, value, step)
                 })
         };
         if (shown || own_walked || walked()) && !self.runs_jar_method(r, receiver) {

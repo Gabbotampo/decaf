@@ -352,16 +352,19 @@ struct ArraySource {
 /// A stream over a map view's copy, over a skip list set or over an unordered
 /// fastutil collection: what the map (or the set) was when it was made.
 #[derive(Clone, Debug)]
-struct ViewOrigin {
+pub struct ViewOrigin {
     /// The elements are a skip list set's, or the `keySet()` of a map that
     /// keeps its keys sorted.
     sorted_keys: bool,
     /// A fastutil collection, not a view: a pulled iterator reads the copy and
     /// checks it as a push does.
     fastutil: bool,
-    map: Value,
+    pub(crate) map: Value,
     stamp: crate::runtime::mod_count::ModStamp,
-    entries: Vec<Value>,
+    /// The host's generation of `map`'s list then: while it stands, nothing
+    /// was written and the entries need not be compared.
+    generation: Option<u64>,
+    pub(crate) entries: Vec<Value>,
 }
 
 /// The JDK collections whose spliterators bind late and check `modCount`.
@@ -1005,6 +1008,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                     && self.is_sorted_collection(&sorted),
                 fastutil: false,
                 stamp: self.capture_mod_count(&map),
+                generation: self.copy_generation(&map),
                 entries: crate::runtime::runtime_collection_values(self.host, &map).unwrap_or_default(),
                 map,
             };
@@ -1018,6 +1022,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 sorted_keys: true,
                 fastutil: false,
                 stamp: self.capture_mod_count(collection),
+                generation: self.copy_generation(collection),
                 entries: crate::runtime::runtime_collection_values(self.host, collection)
                     .unwrap_or_default(),
                 map: collection.clone(),
@@ -1032,6 +1037,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 sorted_keys: false,
                 fastutil: true,
                 stamp: self.capture_mod_count(collection),
+                generation: self.copy_generation(collection),
                 entries: crate::runtime::runtime_collection_values(self.host, collection)
                     .unwrap_or_default(),
                 map: collection.clone(),
@@ -2274,9 +2280,48 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     /// stream was made: the JDK's view would have seen the change (and its
     /// iterator failed fast), the copy did not. Counted.
     pub(crate) fn check_view_origin(&mut self, marker: &str) -> Result<(), NativeError> {
-        let Some(origin) = self.pipelines.view_origins.get(marker).cloned() else {
-            return Ok(());
+        match self.pipelines.view_origins.get(marker).cloned() {
+            Some(origin) => self.check_copy(&origin),
+            None => Ok(()),
+        }
+    }
+
+    fn copy_generation(&self, map: &Value) -> Option<u64> {
+        self.host.collection_generation(expect_ref(map)?)
+    }
+
+    /// The stream iterator `key` hands out the host's copy of a fastutil
+    /// collection, which Java reads live, also in a later invocation: a change
+    /// since the stream was made is counted at each read.
+    pub(crate) fn check_iterator_copy(&mut self, key: &str) -> Result<(), NativeError> {
+        match self.host.iterator_view_origin(key) {
+            Some(origin)
+                if origin.generation.is_none()
+                    || self.copy_generation(&origin.map) != origin.generation =>
+            {
+                self.check_copy(&origin)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Record on the host iterator `key` the fastutil copy that `stream`, a
+    /// bare source, hands out.
+    pub(crate) fn keep_iterator_copy(&mut self, key: &str, stream: &Value) {
+        let Some(Ok((Source::Values(marker), _))) =
+            expect_ref(stream).map(|stream| self.chain(stream))
+        else {
+            return;
         };
+        if let Some(origin) = self.pipelines.view_origins.get(&marker)
+            && origin.fastutil
+        {
+            let origin = Arc::new(origin.clone());
+            self.host.set_iterator_view_origin(key, origin);
+        }
+    }
+
+    fn check_copy(&mut self, origin: &ViewOrigin) -> Result<(), NativeError> {
         let entries = crate::runtime::runtime_collection_values(self.host, &origin.map)?;
         if self.capture_mod_count(&origin.map) != origin.stamp
             || !crate::runtime::same_items(&entries, &origin.entries)

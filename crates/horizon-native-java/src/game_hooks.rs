@@ -1728,6 +1728,21 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.host_iterator_origin(marker)
     }
 
+    fn iterator_view_origin(
+        &self,
+        marker: &str,
+    ) -> Option<std::sync::Arc<crate::stream_pipeline::ViewOrigin>> {
+        self.inner.iterator_view_origin(marker)
+    }
+
+    fn set_iterator_view_origin(
+        &mut self,
+        marker: &str,
+        origin: std::sync::Arc<crate::stream_pipeline::ViewOrigin>,
+    ) {
+        self.inner.set_iterator_view_origin(marker, origin)
+    }
+
     fn set_host_iterator_origin(&mut self, marker: &str, origin: Value) {
         self.inner.set_host_iterator_origin(marker, origin)
     }

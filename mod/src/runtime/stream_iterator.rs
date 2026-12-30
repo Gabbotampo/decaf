@@ -185,10 +185,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         // lambda and binds to no collection: nothing tells pulling from
         // handing out the list, which the host's iterator does (and holds
         // between runs).
-        if stages.is_empty()
-            && !self.pipelines.origins.contains_key(&marker)
-            && !self.pipelines.view_origins.contains_key(&marker)
-        {
+        if stages.is_empty() && !self.pipelines.origins.contains_key(&marker) {
             return Ok(None);
         }
         self.consume(stream)?;

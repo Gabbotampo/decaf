@@ -310,6 +310,12 @@ impl<H: Host> Runtime<'_, H> {
         };
         if matches!(
             (r.name.as_str(), r.descriptor.as_str()),
+            ("hasNext", "()Z") | ("next", "()Ljava/lang/Object;")
+        ) {
+            self.check_iterator_copy(&marker)?;
+        }
+        if matches!(
+            (r.name.as_str(), r.descriptor.as_str()),
             ("hasNext", "()Z") | ("next", "()Ljava/lang/Object;") | ("remove", "()V")
         ) && let Some(guard) = self.host.iterator_guard(&marker)
             && guard.fastutil

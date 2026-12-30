@@ -442,6 +442,95 @@ public class Probe {
         Set<String> s = openSet(); List<String> list = new ArrayList<>(List.of("bb", "a", "zz", "q", "mm")); Map<String, Set<String>> mine = new HashMap<>(), theirs = new HashMap<>(); mine.put("k", new HashSet<>(list)); theirs.put("k", openSet()); return s.equals(openSet()) + " " + list.containsAll(s) + " " + mine.equals(theirs) + " " + s.retainAll(list) + " " + s.removeAll(List.of("a", "mm")) + " " + s.size();
     }
 
+    // A stream's iterator hands out what the set holds.
+    public static String iteratorForEach() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); StringBuilder out = new StringBuilder(); s.stream().iterator().forEachRemaining(out::append); return out.toString();
+    }
+
+    public static String iteratorSpliterator() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); StringBuilder out = new StringBuilder(); Spliterators.spliteratorUnknownSize(s.stream().iterator(), 0).forEachRemaining(out::append); return out.toString();
+    }
+
+    static Set<String> heldSet;
+    static Iterator<String> heldKeys;
+
+    public static String keepIterator() {
+        heldSet = new ObjectOpenHashSet<>(); heldSet.add("q"); heldKeys = heldSet.stream().iterator(); return "";
+    }
+
+    public static String keepChangedIterator() {
+        keepIterator(); heldSet.add("a"); heldSet.remove("q"); return "";
+    }
+
+    public static String useKept() {
+        return heldKeys.hasNext() ? heldKeys.next() : "-";
+    }
+
+    public static String forEachKept() {
+        StringBuilder out = new StringBuilder(); heldKeys.forEachRemaining(out::append); return out.toString();
+    }
+
+    public static String changeThenUseKept() {
+        heldSet.remove("q"); heldSet.add("a"); return useKept();
+    }
+
+    public static String iteratorOfEmpty() {
+        Set<String> s = emptied(new ObjectOpenHashSet<>()); Iterator<String> keys = s.stream().iterator(); s.add("q"); return keys.hasNext() ? keys.next() : "-";
+    }
+
+    public static String iteratorChangedInAction() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); StringBuilder out = new StringBuilder(); s.stream().iterator().forEachRemaining(key -> { out.append(key); s.add("a"); }); return out.toString();
+    }
+
+    static Set<String> strings() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("bb"); s.add("a"); s.add("zz"); s.add("q"); s.add("mm"); return s;
+    }
+
+    static final class PlainSet extends HashSet<String> {
+    }
+
+    // A walker whose own code is the JDK's: no order shows.
+    public static String jdkComparatorWalk() {
+        Set<String> reverse = new TreeSet<>(Collections.reverseOrder()), folded = new TreeSet<>(String.CASE_INSENSITIVE_ORDER), natural = new TreeSet<>(); reverse.addAll(List.of("bb", "a", "zz", "q", "mm", "x")); folded.addAll(reverse); natural.addAll(reverse); return "" + reverse.containsAll(strings()) + folded.containsAll(strings()) + reverse.removeAll(strings()) + folded.removeAll(strings()) + natural.removeAll(strings()) + reverse + folded + natural;
+    }
+
+    public static String plainSubclassWalk() {
+        Set<String> mine = new PlainSet(); mine.addAll(List.of("bb", "a", "zz", "q", "mm", "x")); return "" + mine.containsAll(strings()) + mine.removeAll(strings()) + mine;
+    }
+
+    static final class LoudSet extends HashSet<String> {
+        @Override
+        public boolean contains(Object value) {
+            calls.append(value).append(' '); return super.contains(value);
+        }
+    }
+
+    public static String loudSubclassWalk() {
+        Set<String> mine = new LoudSet(); mine.addAll(List.of("bb", "a", "zz", "q", "mm")); calls.setLength(0); return called(mine.containsAll(strings()));
+    }
+
+    public static String loudComparatorWalk() {
+        Set<String> mine = new TreeSet<>((a, b) -> { calls.append(a).append(' '); return a.compareTo(b); }); mine.addAll(List.of("bb", "a", "zz", "q", "mm")); calls.setLength(0); return called(mine.containsAll(strings()));
+    }
+
+    // Its compareTo shows the order it is called in, its equals nothing.
+    static final class Ranked implements Comparable<Ranked> {
+        final String name;
+
+        Ranked(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public int compareTo(Ranked other) {
+            calls.append(name).append(' '); return name.compareTo(other.name);
+        }
+    }
+
+    public static String loudCompareToWalk() {
+        List<Ranked> all = List.of(new Ranked("bb"), new Ranked("a"), new Ranked("zz"), new Ranked("q"), new Ranked("mm")); Set<Ranked> mine = new TreeSet<>(all), theirs = new ObjectOpenHashSet<>(); theirs.addAll(all); calls.setLength(0); return called(mine.containsAll(theirs));
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println("afterCallback=" + afterCallback());
         System.out.println("afterConstructorReference=" + afterConstructorReference());
@@ -524,5 +613,19 @@ public class Probe {
         System.out.println("unequalSizes=" + unequalSizes());
         System.out.println("linkedWalk=" + linkedWalk());
         System.out.println("pureWalks=" + pureWalks());
+        System.out.println("iteratorForEach=" + iteratorForEach());
+        System.out.println("iteratorSpliterator=" + iteratorSpliterator());
+        System.out.println("iteratorOfEmpty=" + iteratorOfEmpty());
+        System.out.println("iteratorChangedInAction=" + iteratorChangedInAction());
+        System.out.println("jdkComparatorWalk=" + jdkComparatorWalk());
+        System.out.println("plainSubclassWalk=" + plainSubclassWalk());
+        System.out.println("loudSubclassWalk=" + loudSubclassWalk());
+        System.out.println("loudComparatorWalk=" + loudComparatorWalk());
+        System.out.println("loudCompareToWalk=" + loudCompareToWalk());
+        // `a>b`: two calls, the second's answer.
+        keepIterator(); System.out.println("keepIterator>useKept=" + useKept());
+        keepIterator(); System.out.println("keepIterator>forEachKept=" + forEachKept());
+        keepChangedIterator(); System.out.println("keepChangedIterator>useKept=" + useKept());
+        keepIterator(); System.out.println("keepIterator>changeThenUseKept=" + changeThenUseKept());
     }
 }

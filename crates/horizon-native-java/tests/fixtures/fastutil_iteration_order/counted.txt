@@ -61,3 +61,10 @@ keySetEqualsWalk
 nestedEqualsWalk
 objectsEqualsWalk
 boundEqualsWalk
+iteratorOfEmpty
+iteratorChangedInAction
+loudSubclassWalk
+loudComparatorWalk
+loudCompareToWalk
+keepChangedIterator>useKept
+keepIterator>changeThenUseKept

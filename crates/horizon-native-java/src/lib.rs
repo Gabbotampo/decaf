@@ -3845,6 +3845,18 @@ pub trait Host {
     /// Attach an originating collection or stream root handle to host iterator `marker`.
     fn set_host_iterator_origin(&mut self, _marker: &str, _origin: Value) {}
 
+    /// The copy a stream iterator hands out (`stream_pipeline.rs`).
+    fn iterator_view_origin(&self, _marker: &str) -> Option<Arc<stream_pipeline::ViewOrigin>> {
+        None
+    }
+
+    fn set_iterator_view_origin(
+        &mut self,
+        _marker: &str,
+        _origin: Arc<stream_pipeline::ViewOrigin>,
+    ) {
+    }
+
     /// The provider classes explicitly seeded for one `ServiceLoader` key.
     /// An unseeded service answers an empty list, never a classpath scan.
     fn service_providers(&self, _service: &str) -> Vec<String> {
@@ -11182,6 +11194,16 @@ impl Host for StdHost {
     fn set_host_iterator_origin(&mut self, marker: &str, origin: Value) {
         if let Some(entry) = self.iterators.get_mut(marker) {
             entry.origin = Some(origin);
+        }
+    }
+
+    fn iterator_view_origin(&self, marker: &str) -> Option<Arc<stream_pipeline::ViewOrigin>> {
+        self.iterators.get(marker)?.copy_of.clone()
+    }
+
+    fn set_iterator_view_origin(&mut self, marker: &str, origin: Arc<stream_pipeline::ViewOrigin>) {
+        if let Some(entry) = self.iterators.get_mut(marker) {
+            entry.copy_of = Some(origin);
         }
     }
 
@@ -30546,14 +30568,26 @@ pub(crate) struct HostIterator {
     pub(crate) values: Vec<Value>,
     pub(crate) index: usize,
     pub(crate) origin: Option<Value>,
+    /// Set on a stream iterator whose values are a copy Java would not take.
+    pub(crate) copy_of: Option<Arc<stream_pipeline::ViewOrigin>>,
 }
 
 impl HostIterator {
+    /// Every value this iterator keeps alive.
+    pub(crate) fn held(&self) -> impl Iterator<Item = &Value> {
+        self.values.iter().chain(self.origin.iter()).chain(
+            self.copy_of
+                .iter()
+                .flat_map(|copy| std::iter::once(&copy.map).chain(&copy.entries)),
+        )
+    }
+
     fn new(values: Vec<Value>, origin: Option<Value>) -> Self {
         Self {
             values,
             index: 0,
             origin,
+            copy_of: None,
         }
     }
 }

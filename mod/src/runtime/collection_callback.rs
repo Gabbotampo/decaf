@@ -210,6 +210,7 @@ impl<H: Host> Runtime<'_, H> {
                 frame: None,
             });
         }
+        self.check_iterator_copy(&marker)?;
         // A fail-fast iterator checks `modCount` as its JDK class does
         // (`iteration_guard.rs`).
         if let Some(answer) = self.guarded_for_each_remaining(r, it, &action)? {
@@ -243,6 +244,8 @@ impl<H: Host> Runtime<'_, H> {
                 self.host.unknown_operand_call(r)?;
             }
         }
+        // A change the action made shows in Java's walk of the live set.
+        self.check_iterator_copy(&marker)?;
         Ok(Some(Value::Void))
     }
 

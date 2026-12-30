@@ -58,14 +58,21 @@ fn check(fixture: &javac_fixture::Fixture) {
     let mut failures = Vec::new();
     for (name, expected) in JAVA25.lines().map(|line| line.split_once('=').unwrap()) {
         let mut host = fixture.jar.seed_host(StdHost::new());
-        let answer = fixture.jar.invoke_method_with_args(
-            "demo/Probe",
-            name,
-            "()Ljava/lang/String;",
-            None,
-            &[],
-            &mut host,
-        );
+        // `a>b` calls `a`, then `b` on the same host.
+        let answer = name
+            .split('>')
+            .map(|method| {
+                fixture.jar.invoke_method_with_args(
+                    "demo/Probe",
+                    method,
+                    "()Ljava/lang/String;",
+                    None,
+                    &[],
+                    &mut host,
+                )
+            })
+            .last()
+            .unwrap();
         let calls = host.unknown_host_calls();
         let row = counted
             .iter()
