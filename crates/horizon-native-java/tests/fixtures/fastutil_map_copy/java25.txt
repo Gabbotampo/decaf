@@ -1,3 +1,8 @@
+comparatorArrays=1
+comparatorOnly=1
+nullComparator=null
+strategyOnly=1
+strategySet=true
 emptyComparatorSource=1
 emptySkipListSource=1
 emptyComparatorAsMap=null

@@ -8,6 +8,7 @@ import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenCustomHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectRBTreeMap;
+import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -376,7 +377,52 @@ public class Copy {
         }
     }
 
+    public static String comparatorArrays() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<>(new String[0], new Integer[0], String.CASE_INSENSITIVE_ORDER));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String comparatorOnly() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<String, Integer>(String.CASE_INSENSITIVE_ORDER));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String nullComparator() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<String, Integer>((Comparator<String>) null));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String strategyOnly() {
+        try {
+            return putAndGet(new Object2ObjectOpenCustomHashMap<String, Integer>(IGNORE_CASE));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String strategySet() {
+        try {
+            Set<String> s = new ObjectOpenCustomHashSet<>(IGNORE_CASE); s.add("A"); return "" + s.contains("a");
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
     public static void main(String[] args) {
+        System.out.println("comparatorArrays=" + comparatorArrays());
+        System.out.println("comparatorOnly=" + comparatorOnly());
+        System.out.println("nullComparator=" + nullComparator());
+        System.out.println("strategyOnly=" + strategyOnly());
+        System.out.println("strategySet=" + strategySet());
         System.out.println("emptyComparatorSource=" + emptyComparatorSource());
         System.out.println("emptySkipListSource=" + emptySkipListSource());
         System.out.println("emptyComparatorAsMap=" + emptyComparatorAsMap());

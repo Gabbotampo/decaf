@@ -1148,7 +1148,7 @@ impl<H: Host> Runtime<'_, H> {
     /// does. Counted: arrays that hold anything, a source that is not a map the
     /// host holds, and a copy that would answer differently: from a sorted map
     /// (its comparator goes with it, even when it is empty, unless it is a
-    /// `TreeMap` known to have none), with a hash strategy, into a `Reference`
+    /// `TreeMap` known to have none), into a `Reference`
     /// map (it compares by identity) or into a subclass, whose own `put` Java
     /// would call.
     fn fill_fastutil_map(
@@ -1161,10 +1161,6 @@ impl<H: Host> Runtime<'_, H> {
         let (Some(first), Some(source)) = (parameters.first(), args.first()) else {
             return Ok(());
         };
-        // A hash strategy stays with the map, however few entries it is given.
-        let strategy = parameters
-            .iter()
-            .any(|parameter| parameter.ends_with("Hash$Strategy;"));
         if first.starts_with('[') {
             let source = self.materialize_host_array(source.clone());
             // `ArrayMap(keys, values, size)` may use none of the arrays.
@@ -1172,7 +1168,7 @@ impl<H: Host> Runtime<'_, H> {
                 || self
                     .owned_array(&source)
                     .is_some_and(|keys| keys.is_empty());
-            if strategy || !unused {
+            if !unused {
                 self.count_and_continue(r)?;
             }
             return Ok(());
@@ -1197,7 +1193,6 @@ impl<H: Host> Runtime<'_, H> {
             .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"));
         if is_map
             && library_source
-            && !strategy
             && !comparator
             && !self.collection_uncertain(source)
             && self.collection_elements(source)?.is_empty()
@@ -1264,7 +1259,18 @@ impl<H: Host> Runtime<'_, H> {
                     r.owner == LINKED_OBJECT2BOOLEAN_MAP && r.descriptor == "()V",
                 );
             }
-            if kind == "map" {
+            // A comparator or a hash strategy stays with the collection, however
+            // few entries it is given, and neither is modelled. A `null`
+            // comparator is natural order.
+            let keeps = descriptor_arguments(&r.descriptor).iter().zip(args).any(
+                |(parameter, argument)| {
+                    (parameter.ends_with("Comparator;") || parameter.ends_with("Strategy;"))
+                        && *argument != Value::Ref(None)
+                },
+            );
+            if keeps {
+                self.count_and_continue(r)?;
+            } else if kind == "map" {
                 self.fill_fastutil_map(r, &receiver, args)?;
             }
             return Ok(Some(Value::Void));
