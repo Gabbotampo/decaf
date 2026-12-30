@@ -51,20 +51,46 @@ lateConcat
 lateIterator
 lateWrapped
 lateSwapped
-containsAllWalk
-listContainsAllWalk
-removeAllWalk
-ownRemoveAllWalk
-ownRetainAllWalk
-putAllWalk
-keySetEqualsWalk
-nestedEqualsWalk
-objectsEqualsWalk
-boundEqualsWalk
+containsAllWalk containsAll
+listContainsAllWalk containsAll
+removeAllWalk removeAll
+ownRemoveAllWalk removeAll
+ownRetainAllWalk retainAll
+putAllWalk putAll
+keySetEqualsWalk equals
+nestedEqualsWalk equals
+objectsEqualsWalk equals
+boundEqualsWalk equals
 iteratorOfEmpty
 iteratorChangedInAction
-loudSubclassWalk
-loudComparatorWalk
-loudCompareToWalk
+loudSubclassWalk containsAll
+loudComparatorWalk containsAll
+loudCompareToWalk containsAll
 keepChangedIterator>useKept
 keepIterator>changeThenUseKept
+unequalSizes -equals
+lateViewKeys spliterator
+lateViewValues spliterator
+lateViewEntries spliterator
+lateViewFromEmpty spliterator
+hashWalk hashCode
+objectsHashWalk hashCode
+listHashWalk hashCode
+arraysHashWalk hashCode
+mapHashWalk hashCode
+listNullWalk containsAll
+setNullWalk containsAll
+valuesContainsWalk contains
+containsValueWalk containsValue
+loudKeyLookupWalk contains
+rankedLookupWalk contains
+loudRemoveAllWalk removeAll
+loudRetainAllWalk retainAll
+loudKeySetContainsAllWalk containsAll
+loudKeySetEqualsWalk equals
+loudListContainsAllWalk containsAll
+mixedSortedWalk containsAll
+ciRemoveAll removeAll
+lateDirectIterator spliterator
+lateViewDirectIterator spliterator
+wrappedValuesContainsWalk contains

@@ -1,27 +1,38 @@
 # fastutil iteration order
 
 Open-hash, tree and `Reference` open-hash fastutil collections do not iterate in
-insertion order, which is the order the host keeps. `counted.txt` names the
-methods of `demo/Probe.java` that show that order and must be counted; one
-marked `exact` reads the order without depending on it, so it must also answer
-as `java25.txt` (the count taints nothing). Every other method must answer as `java25.txt` with no count.
+insertion order, which is the order the host keeps. A call on one, or given one,
+is counted unless it is free of the order: it does not read the elements, or it
+only looks up, compares, hashes or walks them for an answer no order changes,
+running nothing of the jar's and meeting nothing a walker rejects.
+
+`counted.txt` names the methods of `demo/Probe.java` that must be counted. A
+second word is either `exact` (the method reads the order without depending on
+it, so it must also answer as `java25.txt`; the count taints nothing), a member
+that must be among the counted calls, or `-member`, one that must not. Every
+other method must answer as `java25.txt` with no count.
 
 `java25.txt` is the raw output of JDK 25 with fastutil 8.5.18 (Apache-2.0):
 
     javac -d out -cp fastutil-8.5.18.jar demo/Probe.java
     java -cp out:fastutil-8.5.18.jar demo.Probe > java25.txt
 
-The `late...` rows take a stream and then change the set: Java reads the set at
-the terminal. The `...Walk` rows walk a set in a way whose answer no order
-changes, with elements whose `equals` and `hashCode` record their calls; they
-are only counted. `unchangedStream`, `emptyTreeStream`, `unequalSizes`,
-`linkedWalk` and `pureWalks` are their exact neighbours.
+The `late...` rows take a stream or an iterator and then change the collection:
+Java reads it at the terminal or at each step. The `...Walk` rows look up,
+compare, hash or walk in a way the order can show: elements whose `equals`,
+`hashCode` or `compareTo` record their calls, a `null` or a value of another
+class that a walker rejects, or a jar walker. They are only counted.
+`unchangedStream`, `unchangedViewIterator`, `unchangedDirectIterator`,
+`emptyTreeStream`, `linkedWalk`, `pureHash`, `pureFill` and `pureWalks` are
+their exact neighbours. `unequalSizes` is counted where it builds a set of loud
+keys and not for the `equals`, which walks nothing.
 
 A stream's `iterator()` of an unchanged set answers as Java does, also in a
 later call (a row `a>b` calls `a`, then `b` on the same host); one whose set
 changes afterwards is counted. A walker whose code is the JDK's
-(`jdkComparatorWalk`, `plainSubclassWalk`) shows no order; the `loud...Walk`
-rows, whose comparator, `contains` or `compareTo` is the jar's, are counted.
+(`jdkComparatorWalk`, `plainSubclassWalk`) shows no order. `ciRemoveAll` is the
+exception: fastutil's `removeAll` asks the argument for every element, the host
+runs `AbstractSet`'s, so a walker with a comparator is counted there.
 
 `demo/Picks.java` holds the calls whose answer is one element that the order
 picks (`first`, `firstKey`, `pollFirstEntry`, `findFirst`, ...). Such a call is

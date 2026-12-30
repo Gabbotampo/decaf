@@ -195,7 +195,7 @@ impl<H: Host> Runtime<'_, H> {
     /// Whether `value`'s `equals` and `hashCode` can run at any time and in
     /// any order without being seen: no jar code, or jar code that only reads
     /// its fields and calls the JDK's value methods on them.
-    fn silent_key(&self, value: &Value, depth: usize) -> bool {
+    pub(crate) fn silent_key(&self, value: &Value, depth: usize) -> bool {
         match self.equality_of(value) {
             Equality::Null | Equality::Platform | Equality::Identity => true,
             Equality::Jar { .. } => self.pure_equality(value) || self.silent_object(value, depth),

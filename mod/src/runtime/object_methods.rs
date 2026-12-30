@@ -398,6 +398,7 @@ impl<H: Host> Runtime<'_, H> {
         // One level of a nested `hashCode` (#250): a list holding itself recurses on the JVM
         // too, and ends in a `StackOverflowError` the jar can catch.
         let _level = crate::runtime::host_recursion::enter()?;
+        self.count_fastutil_hash(value)?;
         // A Gson tree element hashes as `JsonElement.hashCode` (`gson_tree::element_hash`,
         // Gson 2.14's bytecode: an integral `JsonPrimitive` by its `long`, any other number by
         // `doubleToLongBits`), consistent with the `equals` `java_equals` answers for it: equal

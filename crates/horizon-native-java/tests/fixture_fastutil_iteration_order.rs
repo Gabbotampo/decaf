@@ -92,6 +92,18 @@ fn check(fixture: &javac_fixture::Fixture) {
                 "{name}: the order read is taken as a neutral answer"
             ));
         }
+        // Any other mark names the member that must be counted, or with `-`
+        // one that must not be.
+        if let Some((_, mark)) = row.filter(|(_, mark)| !matches!(*mark, "" | "exact")) {
+            let (member, wanted) = match mark.strip_prefix('-') {
+                Some(member) => (member, false),
+                None => (mark, true),
+            };
+            let member = format!("#{member}(");
+            if calls.iter().any(|(call, _)| call.contains(&member)) != wanted {
+                failures.push(format!("{name}: {mark}: {calls:?}"));
+            }
+        }
         if row.is_none_or(|(_, mark)| mark == "exact") && !answers
             || row.is_none() && !calls.is_empty()
         {

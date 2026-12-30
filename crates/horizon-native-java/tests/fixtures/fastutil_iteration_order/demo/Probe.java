@@ -521,6 +521,12 @@ public class Probe {
             this.name = name;
         }
 
+        // Fixes the order the open-hash set of them is walked in.
+        @Override
+        public int hashCode() {
+            return name.hashCode();
+        }
+
         @Override
         public int compareTo(Ranked other) {
             calls.append(name).append(' '); return name.compareTo(other.name);
@@ -528,7 +534,174 @@ public class Probe {
     }
 
     public static String loudCompareToWalk() {
-        List<Ranked> all = List.of(new Ranked("bb"), new Ranked("a"), new Ranked("zz"), new Ranked("q"), new Ranked("mm")); Set<Ranked> mine = new TreeSet<>(all), theirs = new ObjectOpenHashSet<>(); theirs.addAll(all); calls.setLength(0); return called(mine.containsAll(theirs));
+        List<Ranked> all = List.of(new Ranked("bb"), new Ranked("a"), new Ranked("zz"), new Ranked("q"), new Ranked("mm")); Set<Ranked> mine = new TreeSet<>(all), theirs = new ObjectOpenHashSet<>(); for (Ranked item : all) theirs.add(item); calls.setLength(0); return called(mine.containsAll(theirs));
+    }
+
+    // A map view's stream iterator, over a map written after it was made.
+    static <T> String drain(Iterator<T> items) {
+        StringBuilder text = new StringBuilder(); while (items.hasNext()) { text.append(items.next()).append(','); } return text.toString();
+    }
+
+    static String lateView(Function<Map<String, Integer>, Collection<?>> view, String... before) {
+        Map<String, Integer> m = new Object2ObjectOpenHashMap<>(); for (String key : before) m.put(key, 1); Iterator<?> items = view.apply(m).stream().iterator(); m.put("q", 1); m.put("a", 2); return drain(items);
+    }
+
+    public static String lateViewKeys() {
+        return lateView(m -> m.keySet(), "q");
+    }
+
+    public static String lateViewValues() {
+        return lateView(m -> m.values(), "q");
+    }
+
+    public static String lateViewEntries() {
+        return lateView(m -> m.entrySet(), "q");
+    }
+
+    public static String lateViewFromEmpty() {
+        return lateView(m -> m.keySet());
+    }
+
+    public static String unchangedViewIterator() {
+        Map<String, Integer> m = new Object2ObjectOpenHashMap<>(); m.put("q", 1); Iterator<String> keys = m.keySet().stream().iterator(); return drain(keys) + drain(m.values().stream().iterator());
+    }
+
+    // A hash is walked in the set's order: its elements' hashCode records it.
+    public static String hashWalk() {
+        Set<Key> s = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(s.hashCode());
+    }
+
+    public static String objectsHashWalk() {
+        Set<Key> s = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(Objects.hashCode(s));
+    }
+
+    public static String listHashWalk() {
+        Set<Key> s = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(List.of(s).hashCode());
+    }
+
+    public static String arraysHashWalk() {
+        Set<Key> s = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(Arrays.hashCode(new Object[] {s}));
+    }
+
+    public static String mapHashWalk() {
+        Map<Key, Integer> m = itemMap(new Object2ObjectOpenHashMap<>()); calls.setLength(0); return called(m.hashCode());
+    }
+
+    public static String pureHash() {
+        return openSet().hashCode() + " " + open().keySet().hashCode();
+    }
+
+    // A walker that rejects null throws where the walk meets it.
+    static String nullWalked(Collection<String> walker) {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("missing"); s.add(null);
+        try {
+            return String.valueOf(walker.containsAll(s));
+        } catch (NullPointerException e) {
+            return "NPE";
+        }
+    }
+
+    public static String listNullWalk() {
+        return nullWalked(List.of("a"));
+    }
+
+    public static String setNullWalk() {
+        return nullWalked(Set.of("a"));
+    }
+
+    static Map<String, Key> keyed() {
+        Map<String, Key> m = new Object2ObjectOpenHashMap<>(); for (Key key : ITEMS) m.put(key.name, key); calls.setLength(0); return m;
+    }
+
+    public static String valuesContainsWalk() {
+        return called(keyed().values().contains(new Key("zz")));
+    }
+
+    public static String wrappedValuesContainsWalk() {
+        return called(Collections.unmodifiableCollection(keyed().values()).contains(new Key("zz")));
+    }
+
+    public static String containsValueWalk() {
+        return called(keyed().containsValue(new Key("zz")));
+    }
+
+    // A lookup compares a jar key with what it probes, in the table's layout.
+    public static String loudKeyLookupWalk() {
+        Set<String> s = openSet(); calls.setLength(0); return called(s.contains(new Key("zz")));
+    }
+
+    public static String rankedLookupWalk() {
+        Set<Ranked> s = new ObjectRBTreeSet<>(); for (String key : KEYS) s.add(new Ranked(key)); calls.setLength(0); return called(s.contains(new Ranked("q")));
+    }
+
+    static Set<String> loudSorted() {
+        Set<String> walker = new TreeSet<>((a, b) -> { calls.append(a).append(' '); return a.compareTo(b); }); walker.addAll(List.of("a", "q", "x", "y", "z", "w", "v")); calls.setLength(0); return walker;
+    }
+
+    public static String loudRemoveAllWalk() {
+        Set<String> s = openSet(), walker = loudSorted(); return called(s.removeAll(walker));
+    }
+
+    public static String loudRetainAllWalk() {
+        Set<String> s = openSet(), walker = loudSorted(); return called(s.retainAll(walker));
+    }
+
+    public static String ciRemoveAll() {
+        Set<String> s = openSet(), walker = new TreeSet<>(String.CASE_INSENSITIVE_ORDER); walker.add("A"); walker.add("Q"); return s.removeAll(walker) + " " + s.size() + s.contains("a") + s.contains("bb");
+    }
+
+    static final class LoudMap extends HashMap<String, Integer> {
+        @Override
+        public boolean containsKey(Object key) {
+            calls.append(key).append(' '); return super.containsKey(key);
+        }
+    }
+
+    public static String loudKeySetContainsAllWalk() {
+        Map<String, Integer> m = fill(new LoudMap()); Set<String> s = openSet(); calls.setLength(0); return called(m.keySet().containsAll(s));
+    }
+
+    public static String loudKeySetEqualsWalk() {
+        Map<String, Integer> m = fill(new LoudMap()); Set<String> s = openSet(); calls.setLength(0); return called(m.keySet().equals(s));
+    }
+
+    static final class LoudList extends ArrayList<String> {
+        @Override
+        public int indexOf(Object value) {
+            calls.append(value).append(' '); return super.indexOf(value);
+        }
+    }
+
+    public static String loudListContainsAllWalk() {
+        List<String> list = new LoudList(); list.addAll(List.of("bb", "a", "zz", "q", "mm")); Set<String> s = openSet(); calls.setLength(0); return called(list.containsAll(s));
+    }
+
+    // A sorted walker throws at the first element it cannot compare.
+    public static String mixedSortedWalk() {
+        Set<Object> s = new ObjectOpenHashSet<>(); s.add("b"); s.add(1); s.add(2); s.add(3);
+        try {
+            return String.valueOf(new TreeSet<Object>(List.of("a")).containsAll(s));
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    // Silent elements: fills, keyed calls and walks run nothing that can tell.
+    public static String pureFill() {
+        Set<String> set = openSet(); Map<String, Integer> map = open(); map.putAll(open()); map.put("x", 2); return set.size() + " " + set.containsAll(openSet()) + " " + map.get("x") + " " + map.size() + " " + map.values().contains(2);
+    }
+
+    // fastutil's iterator reads the set it was made over.
+    public static String lateDirectIterator() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); Iterator<String> keys = s.iterator(); s.add("a"); return drain(keys);
+    }
+
+    public static String lateViewDirectIterator() {
+        Map<String, Integer> m = new Object2ObjectOpenHashMap<>(); m.put("q", 1); Iterator<String> keys = m.keySet().iterator(); m.put("a", 2); return drain(keys);
+    }
+
+    public static String unchangedDirectIterator() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); Map<String, Integer> m = new Object2ObjectOpenHashMap<>(); m.put("k", 1); Iterator<String> keys = s.iterator(); Iterator<Integer> values = m.values().iterator(); return drain(keys) + drain(values);
     }
 
     public static void main(String[] args) throws Exception {
@@ -623,6 +796,35 @@ public class Probe {
         System.out.println("loudComparatorWalk=" + loudComparatorWalk());
         System.out.println("loudCompareToWalk=" + loudCompareToWalk());
         // `a>b`: two calls, the second's answer.
+        System.out.println("lateViewKeys=" + lateViewKeys());
+        System.out.println("lateViewValues=" + lateViewValues());
+        System.out.println("lateViewEntries=" + lateViewEntries());
+        System.out.println("lateViewFromEmpty=" + lateViewFromEmpty());
+        System.out.println("unchangedViewIterator=" + unchangedViewIterator());
+        System.out.println("hashWalk=" + hashWalk());
+        System.out.println("objectsHashWalk=" + objectsHashWalk());
+        System.out.println("listHashWalk=" + listHashWalk());
+        System.out.println("arraysHashWalk=" + arraysHashWalk());
+        System.out.println("mapHashWalk=" + mapHashWalk());
+        System.out.println("pureHash=" + pureHash());
+        System.out.println("listNullWalk=" + listNullWalk());
+        System.out.println("setNullWalk=" + setNullWalk());
+        System.out.println("valuesContainsWalk=" + valuesContainsWalk());
+        System.out.println("containsValueWalk=" + containsValueWalk());
+        System.out.println("loudKeyLookupWalk=" + loudKeyLookupWalk());
+        System.out.println("rankedLookupWalk=" + rankedLookupWalk());
+        System.out.println("loudRemoveAllWalk=" + loudRemoveAllWalk());
+        System.out.println("loudRetainAllWalk=" + loudRetainAllWalk());
+        System.out.println("ciRemoveAll=" + ciRemoveAll());
+        System.out.println("loudKeySetContainsAllWalk=" + loudKeySetContainsAllWalk());
+        System.out.println("loudKeySetEqualsWalk=" + loudKeySetEqualsWalk());
+        System.out.println("loudListContainsAllWalk=" + loudListContainsAllWalk());
+        System.out.println("mixedSortedWalk=" + mixedSortedWalk());
+        System.out.println("pureFill=" + pureFill());
+        System.out.println("lateDirectIterator=" + lateDirectIterator());
+        System.out.println("lateViewDirectIterator=" + lateViewDirectIterator());
+        System.out.println("unchangedDirectIterator=" + unchangedDirectIterator());
+        System.out.println("wrappedValuesContainsWalk=" + wrappedValuesContainsWalk());
         keepIterator(); System.out.println("keepIterator>useKept=" + useKept());
         keepIterator(); System.out.println("keepIterator>forEachKept=" + forEachKept());
         keepChangedIterator(); System.out.println("keepChangedIterator>useKept=" + useKept());
