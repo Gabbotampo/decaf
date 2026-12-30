@@ -433,9 +433,9 @@ impl<H: Host> Runtime<'_, H> {
         let Some(stored) = table.stored_hash(&item) else {
             return Ok(Some(item));
         };
-        let counted = self.host.counted_unknown_calls();
+        let counted = self.host.neutral_answers();
         let walked = self.table_lookup(table, key, Some(stored))?;
-        if self.host.counted_unknown_calls() > counted {
+        if self.host.neutral_answers() > counted {
             return Ok(None);
         }
         Ok(Some(match walked {
@@ -724,11 +724,11 @@ impl<H: Host> Runtime<'_, H> {
                 return self.count_and_continue(r);
             }
             // The maps and sets that are no `HashMap` (`value_keys.rs`).
-            let counted = self.host.counted_unknown_calls();
+            let counted = self.host.neutral_answers();
             if let Some(answer) = self.value_keyed_call(r, opcode, receiver, args)? {
                 return Ok(Some(answer));
             }
-            if self.host.counted_unknown_calls() > counted {
+            if self.host.neutral_answers() > counted {
                 return Ok(None);
             }
             return self.snapshot_set_contains(r, opcode, receiver, args);

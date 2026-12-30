@@ -3456,6 +3456,7 @@ mod tests {
             "dfu_codec_callback_roots",
             "dfu_codec_refusals",
             "unknown_host_calls",
+            "order_reads",
             "nondeterministic",
             "strict_unknown_host_calls",
             "emit_unknown_value_markers",

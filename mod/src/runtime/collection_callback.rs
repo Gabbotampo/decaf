@@ -295,7 +295,7 @@ impl<H: Host> Runtime<'_, H> {
         counted_before: usize,
     ) -> Result<(), NativeError> {
         if crate::runtime::host_jdk_constant::predicate_text(callback).is_some()
-            && self.host.counted_unknown_calls() > counted_before
+            && self.host.neutral_answers() > counted_before
         {
             return Err(NativeError::Metadata(crate::runtime::jdk_call::ABANDONED.into()));
         }
@@ -322,7 +322,7 @@ impl<H: Host> Runtime<'_, H> {
         // answer (an input with a supplementary character) goes to the host as
         // the `test` call it is, so it is counted rather than read as "false".
         if crate::runtime::host_jdk_constant::predicate_text(callback).is_some() {
-            let counted = self.host.counted_unknown_calls();
+            let counted = self.host.neutral_answers();
             let answer =
                 match self.invoke_regex(&call, Some(callback), std::slice::from_ref(value))? {
                     Some(answer) => answer,

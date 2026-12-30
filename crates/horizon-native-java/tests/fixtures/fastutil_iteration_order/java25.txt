@@ -1,0 +1,48 @@
+afterCallback=5 true
+afterConstructorReference=5 5 true
+insideCompute=8 true 8 5
+behindInterface=5 5 5 0
+storedOrLookedUp=5 5 0 0
+keySet=a,mm,q,bb,zz,
+values=1,2,1,2,2,
+entrySet=a,mm,q,bb,zz,
+concreteKeySet=a,mm,q,bb,zz,
+forEach=ammqbbzz
+keyForEach=ammqbbzz
+toText={a=>1, mm=>2, q=>1, bb=>2, zz=>2}
+concat={a=>1, mm=>2, q=>1, bb=>2, zz=>2}
+concatKeys={a, mm, q, bb, zz}
+valueOf={a=>1, mm=>2, q=>1, bb=>2, zz=>2}
+nestedText=[{a, mm, q, bb, zz}]
+stream=zz,bb,q,mm,a
+toArray=[a, mm, q, bb, zz]
+arrayList=[a, mm, q, bb, zz]
+linkedCopy={a=1, mm=2, q=1, bb=2, zz=2}
+copyOf=[a, mm, q, bb, zz]
+addAll=[a, mm, q, bb, zz]
+putAll=a,mm,q,bb,zz,
+joined=a,mm,q,bb,zz
+removeIf=ammqbbzz
+unmodifiable=a,mm,q,bb,zz,
+wrappedSet=a,mm,q,bb,zz,
+boundForEach=ammqbbzz
+boundAddAll=[a, mm, q, bb, zz]
+set=a,mm,q,bb,zz,
+setIterator=a
+rbTreeSet=a,bb,mm,q,zz,
+avlTreeMap=a,bb,mm,q,zz,
+referenceMap=a,mm,q,zz,bb,
+intSet=1000,3,7,40,
+twoEntries=q,zz,
+reads=5 1 true 7 true false
+writes=6 1 2
+membership=true true true false true 4
+held=1 5 5
+keyMembership=true 5 5
+sorted=[a, bb, mm, q, zz]
+oneEntry=q,k,
+empty=[]
+linkedMap=bb,a,zz,q,mm,2,1,2,1,2,[bb, a, zz, q, mm]
+arrayMap=bb,a,zz,q,mm,2,1,2,1,2,
+linkedSet=bb,a,zz,q,mm,[bb, a, zz, q, mm]
+arraySet=bb,a,zz,q,mm,[bb, a, zz, q, mm]

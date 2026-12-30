@@ -374,13 +374,13 @@ impl<H: Host> Runtime<'_, H> {
         let mut values = Vec::with_capacity(args.len() + 1);
         values.push(receiver.clone());
         values.extend_from_slice(args);
-        let counted = self.host.counted_unknown_calls();
+        let counted = self.host.neutral_answers();
         let value = self.run_site(kind, &r, &values)?;
         // A counted, neutral `null` where the JDK body goes on to use the
         // answer (an iterator, a view): the body stops rather than throw an
         // NPE Java never would into the jar.
         if value == Value::Ref(None)
-            && self.host.counted_unknown_calls() > counted
+            && self.host.neutral_answers() > counted
             && return_desc(descriptor).starts_with("Ljava/util/")
         {
             return Err(NativeError::Metadata(ABANDONED.into()));
