@@ -378,16 +378,27 @@ impl<H: Host> Runtime<'_, H> {
             }));
         }
         // A copy of the queue: the predicate is jar code, and may send.
-        let queued: Vec<(usize, Option<String>)> = {
+        // What another jar chose by a walk (a method name, which messages it
+        // sent, in which order) reaches this one with any message it looks at,
+        // taken or not: the predicate is jar code and may keep what it sees.
+        let (queued, carried): (Vec<(usize, Option<String>)>, Option<String>) = {
             let state = lock(&bus);
             let Some(queue) = state.queues.get(&receiver) else {
                 return Ok(self.new_stream(class, method, Vec::new()));
             };
-            queue
+            let queued = queue
                 .iter()
                 .map(|&id| (id, state.messages[id].method.clone()))
-                .collect()
+                .collect();
+            let carried = queue.iter().find_map(|&id| {
+                let message = &state.messages[id];
+                message.order_read.clone().filter(|_| message.origin != own)
+            });
+            (queued, carried)
         };
+        if let Some(key) = &carried {
+            self.host.carry_order_read(Some(key));
+        }
         let mut taken = Vec::new();
         for (id, name) in queued {
             if let Some(predicate) = predicate {
@@ -414,16 +425,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(queue) = state.queues.get_mut(&receiver) {
             queue.retain(|id| !taken.contains(id));
         }
-        // What another jar chose by a walk (a method name, which messages it
-        // sent, in which order) reaches this one here.
-        let carried = taken.iter().find_map(|&id| {
-            let message = &state.messages[id];
-            message.order_read.clone().filter(|_| message.origin != own)
-        });
         drop(state);
-        if let Some(key) = &carried {
-            self.host.carry_order_read(Some(key));
-        }
         let values = taken
             .into_iter()
             .map(crate::host_events::imc_message)
