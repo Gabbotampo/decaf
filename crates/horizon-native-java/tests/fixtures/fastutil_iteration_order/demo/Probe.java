@@ -263,6 +263,185 @@ public class Probe {
         Set<String> s = openSet(); Set<String> other = Optional.<Set<String>>empty().orElse(s); Map<String, Set<String>> m = new HashMap<>(); m.put("k", other); m.replace("k", s); List<Set<String>> l = new ArrayList<>(); l.add(s); return other.size() + " " + m.get("k").size() + " " + l.indexOf(s) + " " + l.lastIndexOf(s);
     }
 
+    // A set never written to is not a collection to the host yet.
+    static Set<String> emptied(Set<String> set) {
+        set.add("seed"); set.remove("seed"); return set;
+    }
+
+    // A stream taken early reads the set as it is at the terminal.
+    static String late(java.util.function.Function<java.util.stream.Stream<String>, Object> terminal, String... before) {
+        Set<String> s = emptied(new ObjectOpenHashSet<>()); for (String key : before) s.add(key); java.util.stream.Stream<String> stream = s.stream(); fill(s); return String.valueOf(terminal.apply(stream));
+    }
+
+    public static String lateToList() {
+        return late(stream -> stream.toList());
+    }
+
+    public static String lateOneToList() {
+        return late(stream -> stream.toList(), "q");
+    }
+
+    public static String lateForEach() {
+        StringBuilder text = new StringBuilder(); late(stream -> { stream.forEach(text::append); return ""; }, "q"); return text.toString();
+    }
+
+    public static String lateCollect() {
+        return late(stream -> stream.collect(java.util.stream.Collectors.joining(",")));
+    }
+
+    public static String lateReduce() {
+        return late(stream -> stream.reduce("", String::concat), "q");
+    }
+
+    public static String lateToArray() {
+        return late(stream -> Arrays.toString(stream.toArray()));
+    }
+
+    public static String lateMapped() {
+        return late(stream -> stream.map(key -> key + "!").toList(), "q");
+    }
+
+    public static String lateFindFirst() {
+        return late(stream -> stream.findFirst().isPresent());
+    }
+
+    public static String lateFindAny() {
+        return late(stream -> stream.findAny().isPresent());
+    }
+
+    public static String lateCount() {
+        return late(stream -> stream.count(), "q");
+    }
+
+    public static String lateAnyMatch() {
+        return late(stream -> stream.anyMatch("zz"::equals), "q");
+    }
+
+    public static String lateSorted() {
+        return late(stream -> stream.sorted().toList());
+    }
+
+    public static String lateConcat() {
+        return late(stream -> java.util.stream.Stream.concat(stream, java.util.stream.Stream.of("x")).count());
+    }
+
+    public static String lateIterator() {
+        Set<String> s = emptied(new ObjectOpenHashSet<>()); Iterator<String> keys = s.stream().iterator(); s.add("q"); return keys.hasNext() ? keys.next() : "-";
+    }
+
+    public static String lateWrapped() {
+        Set<String> s = emptied(new ObjectOpenHashSet<>()); java.util.stream.Stream<String> stream = Collections.unmodifiableSet(s).stream(); s.add("q"); return stream.toList().toString();
+    }
+
+    public static String lateSwapped() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); java.util.stream.Stream<String> stream = s.stream(); s.remove("q"); s.add("a"); return stream.toList().toString();
+    }
+
+    public static String unchangedStream() {
+        Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); java.util.stream.Stream<String> stream = s.stream(); Iterator<String> keys = s.stream().iterator(); return stream.toList() + keys.next() + keys.hasNext() + emptied(new ObjectOpenHashSet<>()).stream().findFirst().isPresent();
+    }
+
+    // A tree set's stream binds its iterator early: one of an empty set stays empty.
+    public static String emptyTreeStream() {
+        Set<String> s = emptied(new ObjectRBTreeSet<>()); java.util.stream.Stream<String> stream = s.stream(); s.add("q"); s.add("a"); return stream.toList().toString();
+    }
+
+    static StringBuilder calls = new StringBuilder();
+
+    // Its equals and hashCode show the order they are called in.
+    static final class Key {
+        final String name;
+
+        Key(String name) {
+            this.name = name;
+        }
+
+        @Override
+        public int hashCode() {
+            calls.append('h').append(name).append(' '); return name.hashCode();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            calls.append('e').append(name).append(' '); return other instanceof Key key && key.name.equals(name);
+        }
+    }
+
+    static final Key[] ITEMS = {new Key("bb"), new Key("a"), new Key("zz"), new Key("q"), new Key("mm")};
+
+    static <S extends Set<Key>> S items(S into) {
+        for (Key key : ITEMS) {
+            into.add(key);
+        }
+        return into;
+    }
+
+    static <M extends Map<Key, Integer>> M itemMap(M into) {
+        for (Key key : ITEMS) {
+            into.put(key, 1);
+        }
+        return into;
+    }
+
+    static String called(Object answer) {
+        String text = answer + " " + calls; calls.setLength(0); return text;
+    }
+
+    public static String containsAllWalk() {
+        Set<Key> mine = items(new HashSet<>()), theirs = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(mine.containsAll(theirs));
+    }
+
+    public static String listContainsAllWalk() {
+        List<Key> mine = new ArrayList<>(Arrays.asList(ITEMS)); Set<Key> theirs = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(mine.containsAll(theirs));
+    }
+
+    public static String removeAllWalk() {
+        Set<Key> mine = items(new HashSet<>()), theirs = items(new ObjectOpenHashSet<>()); mine.add(new Key("x")); calls.setLength(0); return called(mine.removeAll(theirs));
+    }
+
+    public static String ownRemoveAllWalk() {
+        Set<Key> mine = items(new ObjectOpenHashSet<>()); Set<Key> theirs = items(new HashSet<>()); calls.setLength(0); return called(mine.removeAll(theirs));
+    }
+
+    public static String ownRetainAllWalk() {
+        Set<Key> mine = items(new ObjectOpenHashSet<>()); Set<Key> theirs = items(new HashSet<>()); calls.setLength(0); return called(mine.retainAll(theirs));
+    }
+
+    public static String putAllWalk() {
+        Map<Key, Integer> mine = new Object2ObjectOpenHashMap<>(), theirs = itemMap(new Object2ObjectOpenHashMap<>()); calls.setLength(0); mine.putAll(theirs); return called(mine.size());
+    }
+
+    public static String keySetEqualsWalk() {
+        Set<Key> mine = items(new HashSet<>()); Map<Key, Integer> theirs = itemMap(new Object2ObjectOpenHashMap<>()); calls.setLength(0); return called(mine.equals(theirs.keySet()));
+    }
+
+    public static String nestedEqualsWalk() {
+        Map<String, Set<Key>> mine = new HashMap<>(), theirs = new HashMap<>(); mine.put("k", items(new HashSet<>())); theirs.put("k", items(new ObjectOpenHashSet<>())); calls.setLength(0); return called(mine.equals(theirs));
+    }
+
+    public static String objectsEqualsWalk() {
+        Set<Key> mine = items(new HashSet<>()), theirs = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(Objects.equals(mine, theirs));
+    }
+
+    public static String boundEqualsWalk() {
+        Set<Key> mine = items(new HashSet<>()), theirs = items(new ObjectOpenHashSet<>()); Function<Object, Boolean> same = mine::equals; calls.setLength(0); return called(same.apply(theirs));
+    }
+
+    // Nothing is walked: the sizes settle it.
+    public static String unequalSizes() {
+        Set<Key> mine = items(new HashSet<>()), theirs = items(new ObjectOpenHashSet<>()); mine.add(new Key("x")); return String.valueOf(Objects.equals(mine, theirs));
+    }
+
+    // A linked set is walked in the host's order.
+    public static String linkedWalk() {
+        List<Key> mine = new ArrayList<>(Arrays.asList(ITEMS)); Set<Key> theirs = items(new ObjectLinkedOpenHashSet<>()); return String.valueOf(mine.containsAll(theirs));
+    }
+
+    // Strings run no code: every order gives the same answer.
+    public static String pureWalks() {
+        Set<String> s = openSet(); List<String> list = new ArrayList<>(List.of("bb", "a", "zz", "q", "mm")); Map<String, Set<String>> mine = new HashMap<>(), theirs = new HashMap<>(); mine.put("k", new HashSet<>(list)); theirs.put("k", openSet()); return s.equals(openSet()) + " " + list.containsAll(s) + " " + mine.equals(theirs) + " " + s.retainAll(list) + " " + s.removeAll(List.of("a", "mm")) + " " + s.size();
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println("afterCallback=" + afterCallback());
         System.out.println("afterConstructorReference=" + afterConstructorReference());
@@ -314,5 +493,36 @@ public class Probe {
         System.out.println("arrayMap=" + arrayMap());
         System.out.println("linkedSet=" + linkedSet());
         System.out.println("arraySet=" + arraySet());
+        System.out.println("lateToList=" + lateToList());
+        System.out.println("lateOneToList=" + lateOneToList());
+        System.out.println("lateForEach=" + lateForEach());
+        System.out.println("lateCollect=" + lateCollect());
+        System.out.println("lateReduce=" + lateReduce());
+        System.out.println("lateToArray=" + lateToArray());
+        System.out.println("lateMapped=" + lateMapped());
+        System.out.println("lateFindFirst=" + lateFindFirst());
+        System.out.println("lateFindAny=" + lateFindAny());
+        System.out.println("lateCount=" + lateCount());
+        System.out.println("lateAnyMatch=" + lateAnyMatch());
+        System.out.println("lateSorted=" + lateSorted());
+        System.out.println("lateConcat=" + lateConcat());
+        System.out.println("lateIterator=" + lateIterator());
+        System.out.println("lateWrapped=" + lateWrapped());
+        System.out.println("lateSwapped=" + lateSwapped());
+        System.out.println("unchangedStream=" + unchangedStream());
+        System.out.println("emptyTreeStream=" + emptyTreeStream());
+        System.out.println("containsAllWalk=" + containsAllWalk());
+        System.out.println("listContainsAllWalk=" + listContainsAllWalk());
+        System.out.println("removeAllWalk=" + removeAllWalk());
+        System.out.println("ownRemoveAllWalk=" + ownRemoveAllWalk());
+        System.out.println("ownRetainAllWalk=" + ownRetainAllWalk());
+        System.out.println("putAllWalk=" + putAllWalk());
+        System.out.println("keySetEqualsWalk=" + keySetEqualsWalk());
+        System.out.println("nestedEqualsWalk=" + nestedEqualsWalk());
+        System.out.println("objectsEqualsWalk=" + objectsEqualsWalk());
+        System.out.println("boundEqualsWalk=" + boundEqualsWalk());
+        System.out.println("unequalSizes=" + unequalSizes());
+        System.out.println("linkedWalk=" + linkedWalk());
+        System.out.println("pureWalks=" + pureWalks());
     }
 }

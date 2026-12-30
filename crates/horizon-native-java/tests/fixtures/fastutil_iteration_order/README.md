@@ -11,6 +11,12 @@ as `java25.txt` (the count taints nothing). Every other method must answer as `j
     javac -d out -cp fastutil-8.5.18.jar demo/Probe.java
     java -cp out:fastutil-8.5.18.jar demo.Probe > java25.txt
 
+The `late...` rows take a stream and then change the set: Java reads the set at
+the terminal. The `...Walk` rows walk a set in a way whose answer no order
+changes, with elements whose `equals` and `hashCode` record their calls; they
+are only counted. `unchangedStream`, `emptyTreeStream`, `unequalSizes`,
+`linkedWalk` and `pureWalks` are their exact neighbours.
+
 `demo/Picks.java` holds the calls whose answer is one element that the order
 picks (`first`, `firstKey`, `pollFirstEntry`, `findFirst`, ...). Such a call is
 answered as any other counted call, so it must not answer as `picks.txt`; a

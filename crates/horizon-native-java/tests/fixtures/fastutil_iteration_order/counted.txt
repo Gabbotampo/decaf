@@ -35,3 +35,29 @@ sorted
 afterCallback exact
 afterConstructorReference exact
 insideCompute exact
+lateToList
+lateOneToList
+lateForEach
+lateCollect
+lateReduce
+lateToArray
+lateMapped
+lateFindFirst
+lateFindAny
+lateCount
+lateAnyMatch
+lateSorted
+lateConcat
+lateIterator
+lateWrapped
+lateSwapped
+containsAllWalk
+listContainsAllWalk
+removeAllWalk
+ownRemoveAllWalk
+ownRetainAllWalk
+putAllWalk
+keySetEqualsWalk
+nestedEqualsWalk
+objectsEqualsWalk
+boundEqualsWalk

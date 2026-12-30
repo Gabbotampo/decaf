@@ -19,7 +19,15 @@
 //! the members; `findFirst`/`findAny` of a stream over such a collection are the
 //! same pick (`stream_pipeline.rs`). `iterator().next()` is a loop's call and
 //! stays with the walks.
+//!
+//! Some walks hand out the same answer in every order and show the order only
+//! through the elements' own code (`containsAll`, `equals`, `removeAll`, a
+//! fill): those count where that code exists ([`Runtime::walk_is_observed`]).
+//!
+//! A stream reads the collection at its terminal, the host's copy at the call:
+//! a change in between is counted (`stream_pipeline.rs`).
 
+use crate::runtime::object_methods::CollectionKind;
 use crate::runtime::{
     MAX_SUPERCLASS_WALK, MethodRef, NativeError, Runtime, Value, callback_marker, expect_ref,
     jar_object,
@@ -213,6 +221,98 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
             .is_some_and(|len| len >= 2 * width)
     }
 
+    /// Whether a stream made over `collection` may read other elements at its
+    /// terminal than the host copied now: any unordered fastutil collection,
+    /// but an empty tree set, whose stream binds an iterator that has none.
+    pub(crate) fn fastutil_stream_can_change(&self, collection: &Value) -> bool {
+        self.unordered_fastutil(collection)
+            .is_some_and(|(root, _)| {
+                !(self.host.collection_len(&root) == Some(0)
+                    && self
+                        .fastutil_class(&root)
+                        .is_some_and(|class| class.ends_with("TreeSet")))
+            })
+    }
+
+    /// Whether walking every `step`th value of `collection` runs code that can
+    /// see the order: an element's own `equals` or `hashCode`, or the `walker`'s,
+    /// a jar collection or a sorted one with a comparator.
+    fn walk_is_observed(&self, walker: Option<&Value>, collection: &Value, step: usize) -> bool {
+        walker.is_some_and(|walker| {
+            self.interpreted_object_class(walker).is_some()
+                || expect_ref(walker)
+                    .is_some_and(|marker| self.host.collection_comparator(marker).is_some())
+        }) || self
+            .collection_elements(collection)
+            .map_or(true, |elements| {
+                elements
+                    .iter()
+                    .step_by(step)
+                    .any(|element| !self.silent_equality(element, 0))
+            })
+    }
+
+    /// Whether a member of [`keeps_argument`], or a fill of an unordered
+    /// collection, walks `given` element by element, as JDK 25 and fastutil
+    /// 8.5.18 run it.
+    fn walks_argument(&self, r: &MethodRef, receiver: Option<&Value>, given: &Value) -> bool {
+        let sizes = |receiver: &Value| {
+            Some((
+                self.host.collection_len(receiver)?,
+                self.host.collection_len(given)?,
+            ))
+        };
+        match r.name.as_str() {
+            "containsAll" | "addAll" | "putAll" => true,
+            "<init>" => unordered_class(&r.owner),
+            // `AbstractSet.equals` and fastutil's map `equals` walk the other
+            // side, once the sizes agree; a JDK map walks itself.
+            "equals" => receiver.is_some_and(|receiver| {
+                (self.host_collection_kind(receiver) == Some(CollectionKind::Set)
+                    || self.fastutil_class(receiver).is_some_and(|class| {
+                        matches!(
+                            crate::runtime::library_dispatch::fastutil_kind(&class),
+                            Some("map" | "set")
+                        )
+                    }))
+                    && sizes(receiver).is_some_and(|(mine, theirs)| mine == theirs)
+            }),
+            // A JDK set walks the argument when it is the smaller one, a
+            // concurrent one always; fastutil's sets walk themselves.
+            "removeAll" => receiver.is_some_and(|receiver| {
+                self.host_collection_kind(receiver) == Some(CollectionKind::Set)
+                    && self.fastutil_class(receiver).is_none()
+                    && (sizes(receiver).is_some_and(|(mine, theirs)| mine > theirs)
+                        || self
+                            .host_collection_class(receiver)
+                            .is_some_and(|class| class.contains("Concurrent")))
+            }),
+            _ => false,
+        }
+    }
+
+    /// Count `a.equals(b)` where it walks the unordered fastutil collection
+    /// `b` and no call of the jar's names the two: `Objects.equals`, the values
+    /// of two maps, the elements of two lists.
+    pub(crate) fn count_fastutil_equals(
+        &mut self,
+        a: &Value,
+        b: &Value,
+    ) -> Result<(), NativeError> {
+        if a == b || !self.fastutil_order_unknown(b) {
+            return Ok(());
+        }
+        let r = MethodRef {
+            owner: "java/util/Set".into(),
+            name: "equals".into(),
+            descriptor: "(Ljava/lang/Object;)Z".into(),
+        };
+        if self.walks_argument(&r, Some(a), b) && self.walk_is_observed(Some(a), b, 1) {
+            self.host.count_order_read(&r)?;
+        }
+        Ok(())
+    }
+
     /// [`Self::unordered_fastutil`] of two or more entries.
     pub(crate) fn fastutil_order_unknown(&self, value: &Value) -> bool {
         self.unordered_fastutil(value)
@@ -255,6 +355,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
     /// a member of one, or a library call given one. A member that answers the
     /// element the order picks ([`picks_by_order`]) is not run: its counted answer
     /// is returned.
+    #[inline(never)]
     pub(crate) fn count_fastutil_order(
         &mut self,
         r: &MethodRef,
@@ -262,40 +363,67 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
         // The values before the names: most calls are given no such collection.
-        let own = receiver.and_then(|value| self.unordered_fastutil(value));
-        let given: Vec<(Value, usize)> = args
+        let own = receiver.and_then(|value| Some((value, self.unordered_fastutil(value)?)));
+        let given: Vec<(&Value, (Value, usize))> = args
             .iter()
-            .filter_map(|value| self.unordered_fastutil(value))
+            .filter_map(|value| Some((value, self.unordered_fastutil(value)?)))
             .collect();
         if own.is_none() && given.is_empty() {
             return Ok(None);
         }
         if picks_by_order(&r.name)
-            && own.as_ref().is_some_and(|own| self.has_an_order(own))
+            && own.as_ref().is_some_and(|(_, own)| self.has_an_order(own))
             && !self.runs_jar_method(r, receiver)
         {
             return self.counted_unknown(r).map(Some);
         }
         let reads_receiver = r.name != "<init>" && !order_free_member(&r.name);
-        let reads_arguments = !keeps_argument(r)
-            // A lambda or method reference only hands its arguments on: the
-            // target's call is looked at when it runs (`invoke_callback_body`).
-            && receiver.and_then(callback_marker::callback_text).is_none()
-            // Filling an unordered collection: its own reads are counted.
-            && !(matches!(r.name.as_str(), "putAll" | "addAll")
-                && receiver
-                    .and_then(|value| self.fastutil_class(value))
-                    .is_some_and(|class| unordered_class(&class)));
-        let read: Vec<(Value, usize)> = own
-            .filter(|_| reads_receiver)
-            .into_iter()
-            .chain(given.into_iter().filter(|_| reads_arguments))
-            .collect();
+        // A lambda or method reference only hands its arguments on: the
+        // target's call is looked at when it runs (`invoke_callback_body`).
+        let handed_on = receiver.and_then(callback_marker::callback_text).is_some();
+        // Filling an unordered collection: its own reads are counted.
+        let fills_unordered = matches!(r.name.as_str(), "putAll" | "addAll")
+            && receiver
+                .and_then(|value| self.fastutil_class(value))
+                .is_some_and(|class| unordered_class(&class));
+        let reads_arguments = !keeps_argument(r) && !handed_on && !fills_unordered;
         // The classes and the method before the contents.
-        if !read.is_empty()
-            && !self.runs_jar_method(r, receiver)
-            && read.iter().any(|collection| self.has_an_order(collection))
-        {
+        let own_walked = own.as_ref().is_some_and(|(value, own)| {
+            matches!(r.name.as_str(), "removeAll" | "retainAll")
+                && self.has_an_order(own)
+                && self.walk_is_observed(None, value, 1)
+        });
+        let shown = own
+            .as_ref()
+            .filter(|_| reads_receiver)
+            .map(|(_, own)| own)
+            .into_iter()
+            .chain(
+                given
+                    .iter()
+                    .filter(|_| reads_arguments)
+                    .map(|(_, given)| given),
+            )
+            .any(|collection| self.has_an_order(collection));
+        // Else only the elements' own code may see the order.
+        let walked = || {
+            // A fill hashes a map's keys only.
+            let fill = matches!(r.name.as_str(), "putAll" | "addAll" | "<init>");
+            !reads_arguments
+                && !handed_on
+                && given.iter().any(|(value, given)| {
+                    // A map itself, not a view of one, lists keys and values.
+                    let step = if fill && **value == given.0 {
+                        given.1
+                    } else {
+                        1
+                    };
+                    self.has_an_order(given)
+                        && self.walks_argument(r, receiver, value)
+                        && self.walk_is_observed(receiver, value, step)
+                })
+        };
+        if (shown || own_walked || walked()) && !self.runs_jar_method(r, receiver) {
             self.host.count_order_read(r)?;
         }
         Ok(None)

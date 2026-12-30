@@ -349,13 +349,16 @@ struct ArraySource {
     from: usize,
 }
 
-/// A stream over a map view's copy, or over a skip list set: what the map (or
-/// the set) was when it was made.
+/// A stream over a map view's copy, over a skip list set or over an unordered
+/// fastutil collection: what the map (or the set) was when it was made.
 #[derive(Clone, Debug)]
 struct ViewOrigin {
     /// The elements are a skip list set's, or the `keySet()` of a map that
     /// keeps its keys sorted.
     sorted_keys: bool,
+    /// A fastutil collection, not a view: a pulled iterator reads the copy and
+    /// checks it as a push does.
+    fastutil: bool,
     map: Value,
     stamp: crate::runtime::mod_count::ModStamp,
     entries: Vec<Value>,
@@ -1000,6 +1003,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             let origin = ViewOrigin {
                 sorted_keys: self.host.view_copy_kind(source).as_deref() == Some("keySet")
                     && self.is_sorted_collection(&sorted),
+                fastutil: false,
                 stamp: self.capture_mod_count(&map),
                 entries: crate::runtime::runtime_collection_values(self.host, &map).unwrap_or_default(),
                 map,
@@ -1012,6 +1016,21 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         if self.is_skip_list(collection) {
             let origin = ViewOrigin {
                 sorted_keys: true,
+                fastutil: false,
+                stamp: self.capture_mod_count(collection),
+                entries: crate::runtime::runtime_collection_values(self.host, collection)
+                    .unwrap_or_default(),
+                map: collection.clone(),
+            };
+            self.pipelines.view_origins.insert(marker.clone(), origin);
+            return;
+        }
+        // An unordered fastutil collection's spliterator reads it as it is at
+        // the terminal, or fails there: a change before that is counted.
+        if self.fastutil_stream_can_change(collection) {
+            let origin = ViewOrigin {
+                sorted_keys: false,
+                fastutil: true,
                 stamp: self.capture_mod_count(collection),
                 entries: crate::runtime::runtime_collection_values(self.host, collection)
                     .unwrap_or_default(),
@@ -1182,6 +1201,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 {
                     entry.values = values;
                 }
+                // A copy that is not bound here: a change since it was made
+                // is counted, each side of a concatenation included.
+                self.check_view_origin(&marker)?;
                 if let Some(origin) = self.pipelines.origins.get(&marker).cloned() {
                     let values = self.origin_items(&origin)?;
                     if let Some(entry) = self.streams.get_mut(&marker) {
@@ -1695,8 +1717,6 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 self.consume(stream)?;
                 self.bind_sources(stream)?;
                 if let Some(size) = self.exact_size(stream)? {
-                    let root = self.root(stream);
-                    self.check_view_origin(&root)?;
                     self.count_parallel(stream)?;
                     return Ok(Some(Value::Long(size)));
                 }
@@ -1963,7 +1983,6 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         }
         self.bind_sources(&marker)?;
         if let Some(values) = self.streams.get(&marker).map(|entry| entry.values.clone()) {
-            self.check_view_origin(&marker)?;
             if let Some(origin) = self.pipelines.origins.get(&marker).cloned()
                 && let Some(expected) = origin.sub_list_expected
             {
@@ -2254,7 +2273,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     /// A stream over a map view's copy whose map was written to since the
     /// stream was made: the JDK's view would have seen the change (and its
     /// iterator failed fast), the copy did not. Counted.
-    fn check_view_origin(&mut self, marker: &str) -> Result<(), NativeError> {
+    pub(crate) fn check_view_origin(&mut self, marker: &str) -> Result<(), NativeError> {
         let Some(origin) = self.pipelines.view_origins.get(marker).cloned() else {
             return Ok(());
         };

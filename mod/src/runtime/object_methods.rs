@@ -654,6 +654,7 @@ impl<H: Host> Runtime<'_, H> {
             })?;
             return Ok(false);
         }
+        self.count_fastutil_equals(a, b)?;
         // One level of a nested `equals` (#250).
         let _level = crate::runtime::host_recursion::enter()?;
         // A stream is an identity object. Its marker is an internal capability,
