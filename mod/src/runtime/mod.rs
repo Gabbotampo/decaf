@@ -21654,6 +21654,9 @@ pub(crate) struct CollectionShape {
     marker: String,
     values: Vec<Value>,
     is_map: bool,
+    /// Printed between braces: a map, or a fastutil set (`AbstractObjectSet`
+    /// and its primitive kin).
+    braces: bool,
     checks_itself: bool,
 }
 
@@ -21697,11 +21700,13 @@ impl CollectionShape {
                     | "java/util/concurrent/LinkedTransferQueue"
             )
         });
+        let braces = is_map || class.and_then(library_dispatch::fastutil_kind) == Some("set");
         Ok(Self {
             receiver: value.clone(),
             marker,
             values,
             is_map,
+            braces,
             checks_itself,
         })
     }
@@ -21739,6 +21744,8 @@ impl CollectionShape {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("{{{pairs}}}")
+        } else if self.braces {
+            format!("{{{}}}", texts.join(", "))
         } else {
             format!("[{}]", texts.join(", "))
         }

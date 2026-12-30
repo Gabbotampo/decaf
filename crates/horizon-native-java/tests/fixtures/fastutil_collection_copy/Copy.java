@@ -1,0 +1,329 @@
+package demo;
+
+import it.unimi.dsi.fastutil.Hash;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectArraySet;
+import it.unimi.dsi.fastutil.objects.ObjectImmutableList;
+import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectRBTreeSet;
+import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import lib.Init;
+
+public class Copy {
+    record Key(String name) {
+    }
+
+    /** A collection that fills itself only as it is read. */
+    static class Lazy extends ArrayList<String> {
+        @Override
+        public Object[] toArray() {
+            return new Object[] {"late"};
+        }
+
+        @Override
+        public Iterator<String> iterator() {
+            return List.of("late").iterator();
+        }
+    }
+
+    /** A set whose own {@code add} the constructor calls. */
+    static class Rejecting extends ObjectOpenHashSet<String> {
+        Rejecting(Set<String> source) {
+            super(source);
+        }
+
+        @Override
+        public boolean add(String element) {
+            return false;
+        }
+    }
+
+    static class Plain extends ObjectArrayList<String> {
+        Plain(List<String> source) {
+            super(source);
+        }
+    }
+
+    public static String openSet() {
+        Set<String> copy = new ObjectOpenHashSet<>(List.of("a"));
+        return copy.contains("a") + " " + copy.contains("b") + " " + copy.size();
+    }
+
+    public static String openSetDuplicates() {
+        Set<String> copy = new ObjectOpenHashSet<>(List.of("a", "a", "b"));
+        return copy.contains("a") + " " + copy.contains("b") + " " + copy.size();
+    }
+
+    public static String openSetLoadFactor() {
+        Set<String> copy = new ObjectOpenHashSet<>(List.of("a"), 0.5f);
+        return copy.contains("a") + " " + copy.size();
+    }
+
+    public static String openSetAfter() {
+        List<String> source = new ArrayList<>(List.of("a"));
+        Set<String> copy = new ObjectOpenHashSet<>(source);
+        source.add("s");
+        boolean added = copy.add("a");
+        copy.add("b");
+        return added + " " + copy.contains("s") + " " + copy.size() + " " + source.size();
+    }
+
+    public static String linkedSetOrder() {
+        return new ArrayList<>(new ObjectLinkedOpenHashSet<>(List.of("c", "a", "c", "b"))).toString();
+    }
+
+    public static String arraySetOrder() {
+        return new ArrayList<>(new ObjectArraySet<>(List.of("c", "a", "c", "b"))).toString();
+    }
+
+    public static String listRecords() {
+        List<Key> copy = new ObjectArrayList<>(List.of(new Key("a"), new Key("b")));
+        return copy.indexOf(new Key("b")) + " " + copy.contains(new Key("a")) + " "
+                + copy.contains(new Key("c"));
+    }
+
+    public static String list() {
+        List<String> copy = new ObjectArrayList<>(List.of("a", "b", "a"));
+        return new ArrayList<>(copy) + " " + copy.size() + " " + copy.get(1) + " " + copy.indexOf("a") + " "
+                + copy.lastIndexOf("a") + " " + copy.contains("b");
+    }
+
+    public static String listAfter() {
+        List<String> source = new ArrayList<>(List.of("a"));
+        List<String> copy = new ObjectArrayList<>(source);
+        source.add("s");
+        copy.add("b");
+        return new ArrayList<>(copy) + " " + source;
+    }
+
+    public static String setText() {
+        Set<String> set = new ObjectLinkedOpenHashSet<>(List.of("b", "a"));
+        return set.toString() + new ObjectArraySet<>(List.of()).toString();
+    }
+
+    public static String listNull() {
+        return new ObjectArrayList<>(Arrays.asList("a", null)).toString();
+    }
+
+    public static String listFromHashSet() {
+        Set<String> source = new HashSet<>();
+        source.add("zebra");
+        source.add("b");
+        source.add("a");
+        return new ObjectArrayList<>(source).toString();
+    }
+
+    public static String listFromLinkedHashSet() {
+        return new ObjectArrayList<>(new LinkedHashSet<>(List.of("c", "a", "b"))).toString();
+    }
+
+    public static String listFromTreeSet() {
+        return new ObjectArrayList<>(new TreeSet<>(List.of("c", "a", "b"))).toString();
+    }
+
+    public static String listFromKeySet() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        map.put("c", 1);
+        map.put("a", 2);
+        return new ObjectArrayList<>(map.keySet()).toString();
+    }
+
+    public static String listFromWrappers() {
+        List<String> first = new ObjectArrayList<>(Collections.unmodifiableList(List.of("a")));
+        List<String> second = new ObjectArrayList<>(Arrays.asList("b", "c"));
+        return new ArrayList<>(first) + " " + new ArrayList<>(second);
+    }
+
+    public static String setFromFastutil() {
+        Set<String> copy = new ObjectLinkedOpenHashSet<>(new ObjectArrayList<>(List.of("b", "a", "b")));
+        return new ArrayList<>(new ObjectArrayList<>(copy)) + " " + copy.size();
+    }
+
+    public static String fromEmptyFastutil() {
+        List<String> list = new ObjectArrayList<>(new ObjectArrayList<String>());
+        Set<String> set = new ObjectOpenHashSet<>(new ObjectOpenHashSet<String>());
+        list.add("a");
+        return new ArrayList<>(list) + " " + set.size();
+    }
+
+    public static String emptySource() {
+        Set<String> set = new ObjectOpenHashSet<>(List.of());
+        Set<String> tree = new ObjectRBTreeSet<>(new ArrayList<String>());
+        set.add("a");
+        return set.size() + " " + tree.size();
+    }
+
+    public static String immutableList() {
+        List<String> copy = new ObjectImmutableList<>(List.of("a", "b"));
+        return new ArrayList<>(copy) + " " + copy.get(1) + " " + copy.size();
+    }
+
+    public static String intSet() {
+        IntOpenHashSet copy = new IntOpenHashSet(List.of(3, 1, 3));
+        return copy.contains(3) + " " + copy.contains(2) + " " + copy.size();
+    }
+
+    public static String intLinkedSet() {
+        return new ArrayList<>(new IntLinkedOpenHashSet(List.of(3, 1, 3))).toString();
+    }
+
+    public static String intList() {
+        IntArrayList copy = new IntArrayList(List.of(3, 1, 3));
+        return new ArrayList<>(copy) + " " + copy.getInt(1) + " " + copy.indexOf(3) + " " + copy.contains(1);
+    }
+
+    public static String intListFromFastutil() {
+        IntArrayList source = new IntArrayList();
+        source.add(5);
+        source.add(6);
+        IntArrayList copy = new IntArrayList(source);
+        return new ArrayList<>(copy) + " " + new IntOpenHashSet(source).contains(6);
+    }
+
+    public static String emptyArrays() {
+        List<String> list = new ObjectArrayList<>(new String[0]);
+        Set<String> set = new ObjectOpenHashSet<>(new String[0]);
+        return list.size() + " " + set.size();
+    }
+
+    public static String unusedArrays() {
+        String[] array = {"a"};
+        List<String> list = new ObjectArrayList<>(array, 0, 0);
+        Set<String> set = new ObjectOpenHashSet<>(array, 1, 0);
+        Set<String> arraySet = new ObjectArraySet<>(array, 0);
+        return list.size() + " " + set.size() + " " + arraySet.size();
+    }
+
+    public static String subclassEmptySource() {
+        List<String> copy = new Plain(List.of());
+        return copy.size() + "";
+    }
+
+    // Everything below is counted, not answered.
+
+    public static String listArray() {
+        return new ObjectArrayList<>(new String[] {"a"}).toString();
+    }
+
+    public static String listArrayRange() {
+        return new ObjectArrayList<>(new String[] {"a", "b"}, 1, 1).toString();
+    }
+
+    public static String setArray() {
+        return new ObjectArraySet<>(new String[] {"a"}).toString();
+    }
+
+    public static String intArray() {
+        return new IntArrayList(new int[] {1}).toString();
+    }
+
+    public static String setIterator() {
+        return new ObjectOpenHashSet<>(List.of("a").iterator()).toString();
+    }
+
+    public static String listIterator() {
+        return new ObjectArrayList<>(List.of("a").iterator()).toString();
+    }
+
+    public static String referenceSet() {
+        Set<String> copy = new ReferenceOpenHashSet<>(List.of("a"));
+        return copy.contains(new String("a")) + "";
+    }
+
+    public static String referenceList() {
+        List<String> copy = new ReferenceArrayList<>(List.of("a"));
+        return copy.contains(new String("a")) + "";
+    }
+
+    public static String treeSet() {
+        return new ObjectRBTreeSet<>(List.of("b", "a")).toString();
+    }
+
+    public static String treeSetFromSorted() {
+        TreeSet<String> source = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        return new ObjectRBTreeSet<>(source).add("a") + "";
+    }
+
+    public static String setRecords() {
+        Set<Key> copy = new ObjectLinkedOpenHashSet<>(List.of(new Key("a"), new Key("a")));
+        return copy.size() + " " + copy.contains(new Key("a"));
+    }
+
+    public static String strategySet() {
+        Hash.Strategy<String> strategy = new Hash.Strategy<String>() {
+            public int hashCode(String key) {
+                return 0;
+            }
+
+            public boolean equals(String a, String b) {
+                return true;
+            }
+        };
+        return new ObjectOpenCustomHashSet<>(List.of("a", "b"), strategy).size() + "";
+    }
+
+    public static String subclassAdd() {
+        return new Rejecting(Set.of("a")).size() + "";
+    }
+
+    public static String changedSource() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        Init.change(map);
+        return new ObjectArrayList<>(map.keySet()).toString();
+    }
+
+    public static String lazySource() {
+        return new ObjectArrayList<>(new Lazy()).toString();
+    }
+
+    public static String fromNull() {
+        try {
+            return new ObjectArrayList<>((List<String>) null).toString();
+        } catch (NullPointerException e) {
+            return "NPE";
+        }
+    }
+
+    public static String intFromNull() {
+        try {
+            return new IntArrayList(Arrays.asList(1, null)).toString();
+        } catch (NullPointerException e) {
+            return "NPE";
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static String intFromStrings() {
+        try {
+            return new IntOpenHashSet((List<Integer>) (List<?>) List.of("a")).size() + "";
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        for (var method : Copy.class.getDeclaredMethods()) {
+            if (method.getParameterCount() == 0 && method.getReturnType() == String.class
+                    && java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                System.out.println(method.getName() + "=" + method.invoke(null));
+            }
+        }
+    }
+}
