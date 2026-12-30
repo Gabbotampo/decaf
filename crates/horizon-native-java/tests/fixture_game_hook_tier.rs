@@ -1620,3 +1620,175 @@ fn a_random_made_in_a_game_hook_is_the_modelled_random() {
         .collect::<Vec<_>>();
     assert!(counted.is_empty(), "{counted:?}");
 }
+
+/// A configured, non-interface-injection `@Mixin` that extends its target's
+/// non-`Object` superclass and initialises an instance field cannot have its
+/// constructor run by this interpreter, but real Mixin still applies it and
+/// its game-hook callback still fires. `MethodHandles.lookup()` in that
+/// callback runs merged into the target, so it names the target, not the mixin.
+#[test]
+fn lookup_in_a_mixin_with_unrunnable_initializer_records_the_target() {
+    let fixture = Fixture::build_with(
+        "heir-field",
+        BTreeMap::from([
+            (
+                "net/minecraft/world/entity/player/Player.java",
+                PLAYER.to_owned(),
+            ),
+            (
+                "net/minecraft/server/level/ServerPlayer.java",
+                SERVER_PLAYER.to_owned(),
+            ),
+            (
+                "demo/HeirFieldMixin.java",
+                r#"package demo;
+import demoprobe.HookSink;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(ServerPlayer.class)
+public abstract class HeirFieldMixin extends Player {
+    private int field = 99;
+    @Inject(method = "tick", at = @At("TAIL"))
+    private static void afterTick(CallbackInfo ci) {
+        HookSink.mark(java.lang.invoke.MethodHandles.lookup().toString());
+    }
+}
+"#
+                .to_owned(),
+            ),
+        ]),
+        &["HeirFieldMixin"],
+        COMPILE_ONLY,
+    );
+    let jar = fixture.load();
+    let weave = jar.plan_load_time_weave_with_game_hooks(MixinSide::Server);
+    assert_eq!(
+        weave
+            .game_hooks
+            .iter()
+            .map(|plan| (plan.plan.callback.owner.as_str(), plan.hook))
+            .collect::<Vec<_>>(),
+        [("demo/HeirFieldMixin", "player_tick")],
+        "skipped: {:#?}",
+        weave.skipped
+    );
+    let registrations = jar.register_game_hooks(&weave).unwrap();
+    let mut host = StdHost::new();
+    jar.run_game_hook(
+        &registrations,
+        "player_tick",
+        Some(Value::Ref(Some("player/7".into()))),
+        &[],
+        &mut host,
+    )
+    .unwrap();
+    let marks = host
+        .invocations()
+        .iter()
+        .filter(|call| call.method.owner == "demoprobe/HookSink" && call.method.name == "mark")
+        .map(|call| call.args.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        marks,
+        [vec![Value::Ref(Some(
+            "net.minecraft.server.level.ServerPlayer".into()
+        ))]]
+    );
+}
+
+/// An interface-injection `@Mixin` with an unrunnable initializer is still
+/// applied to its target by real Mixin, so its game-hook callback runs merged
+/// into `ServerPlayer`. This interpreter cannot model the interface weave, so
+/// `MethodHandles.lookup()` there has no exact caller and stays counted
+/// instead of publishing either the source class or the target.
+#[test]
+fn lookup_in_an_interface_mixin_with_unrunnable_initializer_is_counted() {
+    let fixture = Fixture::build_with(
+        "heir-field-interface",
+        BTreeMap::from([
+            (
+                "net/minecraft/world/entity/player/Player.java",
+                PLAYER.to_owned(),
+            ),
+            (
+                "net/minecraft/server/level/ServerPlayer.java",
+                SERVER_PLAYER.to_owned(),
+            ),
+            (
+                "demo/HeirFieldMixin.java",
+                r#"package demo;
+import demoprobe.HookSink;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(ServerPlayer.class)
+public abstract class HeirFieldMixin extends Player implements Marker {
+    private int field = 99;
+    @Inject(method = "tick", at = @At("TAIL"))
+    private static void afterTick(CallbackInfo ci) {
+        HookSink.mark(java.lang.invoke.MethodHandles.lookup().toString());
+    }
+}
+interface Marker {}
+"#
+                .to_owned(),
+            ),
+        ]),
+        &["HeirFieldMixin"],
+        COMPILE_ONLY,
+    );
+    let jar = fixture.load();
+    let weave = jar.plan_load_time_weave_with_game_hooks(MixinSide::Server);
+    assert_eq!(
+        weave
+            .game_hooks
+            .iter()
+            .map(|plan| (plan.plan.callback.owner.as_str(), plan.hook))
+            .collect::<Vec<_>>(),
+        [("demo/HeirFieldMixin", "player_tick")],
+        "skipped: {:#?}",
+        weave.skipped
+    );
+    let registrations = jar.register_game_hooks(&weave).unwrap();
+    let mut host = StdHost::new();
+    jar.run_game_hook(
+        &registrations,
+        "player_tick",
+        Some(Value::Ref(Some("player/7".into()))),
+        &[],
+        &mut host,
+    )
+    .unwrap();
+    let marks = host
+        .invocations()
+        .iter()
+        .filter(|call| call.method.owner == "demoprobe/HookSink" && call.method.name == "mark")
+        .filter_map(|call| match call.args.as_slice() {
+            [Value::Ref(Some(text))] => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !marks
+            .iter()
+            .any(|text| text == "net.minecraft.server.level.ServerPlayer"
+                || text == "demo.HeirFieldMixin"),
+        "{marks:?}"
+    );
+    let counted = host.unknown_host_calls();
+    assert!(
+        counted
+            .iter()
+            .any(|(call, _)| call.contains("MethodHandles$Lookup#toString")),
+        "the unsupported interface-mixin caller must stay counted: {counted:?}"
+    );
+}

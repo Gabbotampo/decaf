@@ -16,8 +16,9 @@
 //! * `Lookup`: key `[mode, class]` in the nested-key encoding. `"public"` is
 //!   `MethodHandles.publicLookup()`, one object on Java 25 (canonical);
 //!   `"full"` with a class is `privateLookupIn(class, ..)`'s full-privilege
-//!   lookup; `"full"` without one is `MethodHandles.lookup()`, whose class (its
-//!   caller) the runtime does not record, so its `toString` is counted;
+//!   lookup; `"full"` without one is `MethodHandles.lookup()` called outside a
+//!   held class, whose class (its caller) the runtime does not record, so its
+//!   `toString` is counted;
 //!   `"narrowed"` is `Lookup.in(..)`, whose access modes are not known.
 //!   `Lookup` keeps `Object.equals` and `hashCode`: identity.
 
@@ -101,8 +102,8 @@ pub(crate) fn public_lookup() -> Value {
     ))
 }
 
-/// A full-privilege lookup on `class` (`privateLookupIn`), or on a class the
-/// runtime does not know (`None`: `MethodHandles.lookup()`, `Lookup.in`).
+/// A full-privilege lookup on `class` (`privateLookupIn` or `MethodHandles.lookup()`
+/// in a held class), or on a class the runtime does not know (`None`).
 pub(crate) fn lookup(class: Option<&str>) -> Value {
     Value::Host(HostRef::of_values(
         HostKind::MethodHandlesLookup,
@@ -133,6 +134,38 @@ pub(crate) fn lookup_mode(value: &Value) -> Option<&'static str> {
         Some(Value::Ref(Some(mode))) => ["public", "full", "narrowed"]
             .into_iter()
             .find(|known| known == mode),
+        _ => None,
+    }
+}
+
+/// Whether `value` is a full-privilege lookup on `class` (`privateLookupIn`),
+/// which already carries access to that target class.
+pub(crate) fn lookup_has_target(value: &Value, class: &str) -> bool {
+    let Value::Host(handle) = value else {
+        return false;
+    };
+    if handle.kind() != HostKind::MethodHandlesLookup {
+        return false;
+    }
+    matches!(
+        handle.values().as_deref(),
+        Some([Value::Ref(Some(mode)), Value::Ref(Some(target))]) if mode == "full" && target == class
+    )
+}
+
+/// The class a full-privilege lookup (`privateLookupIn`) was made on, when the
+/// runtime recorded one.
+pub(crate) fn lookup_class(value: &Value) -> Option<String> {
+    let Value::Host(handle) = value else {
+        return None;
+    };
+    if handle.kind() != HostKind::MethodHandlesLookup {
+        return None;
+    }
+    match handle.values().as_deref() {
+        Some([Value::Ref(Some(mode)), Value::Ref(Some(target))]) if mode == "full" => {
+            Some(target.clone())
+        }
         _ => None,
     }
 }
