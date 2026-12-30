@@ -3102,8 +3102,8 @@ pub trait Host {
     /// Record that `r` showed an iteration order the host does not keep
     /// (`fastutil_order.rs`). The call still runs and its operands and answer
     /// are what they were, so it is kept apart from the calls a neutral value
-    /// answered: only the list of unknown calls shows it, and no count, baseline
-    /// or verdict moves. A strict host refuses, as for any counted call, and so
+    /// answered: only the list of unknown calls (and what a report sums from that
+    /// list) shows it, and no count, baseline or verdict moves. A strict host refuses, as for any counted call, and so
     /// does a host that counts nothing.
     fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
         Err(NativeError::UnknownHostCall(r.clone()))
@@ -5511,8 +5511,19 @@ impl StdHost {
         self.strict_unknown_host_calls = strict;
     }
 
-    /// Every counted call by name, the order reads included.
+    /// Every counted call by name: [`Self::answered_host_calls`] and the order
+    /// reads. A list for reports, never for a verdict.
     pub fn unknown_host_calls(&self) -> Vec<(String, usize)> {
+        let mut all: BTreeMap<String, usize> = self.answered_host_calls().into_iter().collect();
+        for (method, count) in self.order_reads.iter() {
+            *all.entry(method.clone()).or_default() += count;
+        }
+        all.into_iter().collect()
+    }
+
+    /// The counted calls that were not answered as Java answers them, which is
+    /// what an embedder may void a result for. Order reads are not among them.
+    pub fn answered_host_calls(&self) -> Vec<(String, usize)> {
         let stack_overflow = self
             .unknown_host_calls
             .keys()
@@ -5522,12 +5533,7 @@ impl StdHost {
             .filter(|(method, _)| {
                 !(stack_overflow && *method == "java/util/ArrayList#equals(Ljava/lang/Object;)Z")
             })
-            .chain(self.order_reads.iter())
-            .fold(BTreeMap::new(), |mut all, (method, count)| {
-                *all.entry(method.clone()).or_default() += count;
-                all
-            })
-            .into_iter()
+            .map(|(method, count)| (method.clone(), *count))
             .collect()
     }
 

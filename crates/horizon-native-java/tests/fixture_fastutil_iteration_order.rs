@@ -71,7 +71,9 @@ fn check(fixture: &javac_fixture::Fixture) {
         }
         // An order read is listed and nothing else: embedders void a whole
         // shape, menu or item use when this count moves.
-        if row.is_some_and(|(_, mark)| mark == "exact") && host.unknown_host_call_count() != 0 {
+        if row.is_some_and(|(_, mark)| mark == "exact")
+            && (host.unknown_host_call_count() != 0 || !host.answered_host_calls().is_empty())
+        {
             failures.push(format!("{name}: the order read moved the count"));
         }
         if row.is_none_or(|(_, mark)| mark == "exact") && !answers

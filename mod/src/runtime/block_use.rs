@@ -2557,7 +2557,7 @@ pub(crate) fn unknown_calls_since(
 ) -> (BTreeMap<String, usize>, usize) {
     let mut calls = BTreeMap::new();
     let mut total = 0usize;
-    for (name, count) in host.unknown_host_calls() {
+    for (name, count) in host.answered_host_calls() {
         let prev = before.get(&name).copied().unwrap_or(0);
         if count > prev {
             let delta = count - prev;
@@ -2655,7 +2655,7 @@ impl NativeJar {
             player_value.clone(),
         );
         let unknowns_before: BTreeMap<String, usize> =
-            host.unknown_host_calls().into_iter().collect();
+            host.answered_host_calls().into_iter().collect();
         let mark = host.call_log_mark();
         // The window is gone; the menu stays installed until offset 19.
         let previous_active = host.block_use.active_use.replace(ActiveBlockUse {
@@ -2744,7 +2744,7 @@ impl NativeJar {
             .unwrap_or_else(menu_models::empty_stack);
 
         let unknowns_before: BTreeMap<String, usize> =
-            host.unknown_host_calls().into_iter().collect();
+            host.answered_host_calls().into_iter().collect();
         let mark = host.call_log_mark();
         let previous_active = host.block_use.active_use.replace(ActiveBlockUse {
             side: context.side,

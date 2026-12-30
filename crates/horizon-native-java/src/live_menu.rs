@@ -6079,7 +6079,7 @@ impl NativeJar {
             Some((state, pos))
         });
         let unknowns_before: BTreeMap<String, usize> =
-            host.unknown_host_calls().into_iter().collect();
+            host.answered_host_calls().into_iter().collect();
         let mark = host.call_log_mark();
         let closing = matches!(call, LiveCall::Close);
         let previous_active = host.block_use.active_use.replace(ActiveBlockUse {
