@@ -190,9 +190,13 @@ impl CollectionStore {
         self.capacities.insert(marker, (capacity, vector));
     }
 
-    /// `marker`'s list is a fastutil tree in natural key order.
-    pub(crate) fn mark_natural_tree(&mut self, marker: &str) {
-        self.natural_trees.insert(marker.to_owned());
+    /// Whether `marker` is a fastutil tree in natural key order.
+    pub(crate) fn set_natural_tree(&mut self, marker: &str, natural: bool) {
+        if natural {
+            self.natural_trees.insert(marker.to_owned());
+        } else {
+            self.natural_trees.remove(marker);
+        }
     }
 
     pub(crate) fn is_natural_tree(&self, marker: &str) -> bool {
@@ -288,7 +292,7 @@ impl CollectionStore {
             .retain(|marker, _| self.map.contains_key(marker));
         self.indexed
             .retain(|marker, _| self.map.contains_key(marker));
-        self.natural_trees
-            .retain(|marker| self.map.contains_key(marker));
+        // A set nothing was added to has a mark and no list.
+        self.natural_trees.retain(|marker| keep(marker));
     }
 }

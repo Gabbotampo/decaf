@@ -4,8 +4,12 @@ A fastutil RB or AVL tree set or map made in natural order (its own class, no
 argument or a `null` comparator) answers its first and last key, on the set, the
 map and a map's `keySet()`, when every key is a `String` without U+FFFD or all
 keys are of one box class. The methods of `demo/Probe.java` named in
-`counted.txt` must stay counted; every other one must answer as `java25.txt`
-with no count.
+`counted.txt` must stay counted and the ones the test lists as refused must fail
+(a set nothing was added to has no list); every other one must answer as
+`java25.txt` with no count.
+
+A keyed call given `null` or a key of another class drops the tree's mark: Java
+may reject the key, and the model runs on without the throw.
 
 A method reference stays counted, and so does a pick after a write the runtime
 does not run (`addAll`, `computeIfAbsent`, a view's `remove`, ...): the pick

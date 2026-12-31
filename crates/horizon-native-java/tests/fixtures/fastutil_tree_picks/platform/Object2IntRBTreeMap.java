@@ -11,6 +11,9 @@ public class Object2IntRBTreeMap<K> extends java.util.TreeMap<K, Integer> {
     public int putIfAbsent(K key, int value) {
         throw new AssertionError();
     }
+    public int getInt(Object key) {
+        throw new AssertionError();
+    }
     public int removeInt(Object key) {
         throw new AssertionError();
     }

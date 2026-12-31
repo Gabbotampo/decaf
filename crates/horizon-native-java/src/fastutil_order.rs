@@ -24,7 +24,9 @@
 //! or AVL tree in natural order is the least or greatest key it holds. Such a
 //! tree (its own class, made with no argument or a `null` comparator) is marked
 //! when it is made (`CollectionStore`), and answers when every key has an order
-//! the runtime knows: all plain `String`s, or all boxes of one class.
+//! the runtime knows: all plain `String`s, or all boxes of one class. A keyed
+//! call given `null` or a key of another class drops the mark: Java may reject
+//! it, and the model runs on without the throw.
 //!
 //! Only a call instruction is answered. A method reference's or handle's answer
 //! is not always boxed on its way out (`Optional.map(CharRBTreeSet::lastChar)`),
@@ -46,7 +48,7 @@ use std::ops::Range;
 use crate::object_methods::CollectionKind;
 use crate::{
     Boxed, MAX_SUPERCLASS_WALK, MethodRef, NativeError, Runtime, Value, callback_marker,
-    expect_ref, jar_object,
+    descriptor_arguments, expect_ref, jar_object,
 };
 
 /// The key types of fastutil's trees: the name in the class, the package, and
@@ -434,11 +436,39 @@ impl<H: crate::Host> Runtime<'_, H> {
         if !natural || !own || fastutil_tree(&r.owner).is_none() {
             return;
         }
-        // A set gets its list here, so that an empty one is known to be empty.
-        if !self.host.holds_collection(receiver) {
-            self.host.register_mutable_collection(receiver, "set");
+        self.host.set_natural_tree(receiver, true);
+    }
+
+    /// Unmark `tree` when the keyed call `r` on it, or on a view of it, is
+    /// given `null` or a key of another class than it holds. A primitive
+    /// parameter is neither.
+    fn check_tree_key(&mut self, r: &MethodRef, receiver: &Value, tree: &Value, args: &[Value]) {
+        let Some(key) = args.first() else {
+            return;
+        };
+        if !self.host.is_natural_tree(tree)
+            || receiver_reading(&r.name, self.is_view(receiver, "values")) != Reading::Key
+            || !descriptor_arguments(&r.descriptor)
+                .first()
+                .is_some_and(|parameter| parameter.starts_with(['L', '[']))
+        {
+            return;
         }
-        self.host.mark_natural_tree(receiver);
+        let marker = expect_ref(tree);
+        let held = marker
+            .and_then(|marker| jar_object::marker_class(marker))
+            .and_then(fastutil_tree)
+            .and_then(|(key, _)| key.2.map(|(class, _)| class))
+            .or_else(|| {
+                let first = self.host.collection_slice(marker?)?.first()?;
+                self.key_class(first)
+            });
+        let fits = self
+            .key_class(key)
+            .is_some_and(|class| held.is_none_or(|held| held == class));
+        if !fits {
+            self.host.set_natural_tree(tree, false);
+        }
     }
 
     /// The box class of a key whose natural order is known. A `String` with
@@ -482,10 +512,10 @@ impl<H: crate::Host> Runtime<'_, H> {
         if !self.host.is_natural_tree(tree) {
             return Ok(None);
         }
-        let Some((key, map)) = expect_ref(tree)
-            .and_then(|marker| jar_object::marker_class(marker))
-            .and_then(fastutil_tree)
-        else {
+        let Some(marker) = expect_ref(tree) else {
+            return Ok(None);
+        };
+        let Some((key, map)) = jar_object::marker_class(marker).and_then(fastutil_tree) else {
             return Ok(None);
         };
         // A map's `keySet()` picks as a set does.
@@ -495,7 +525,8 @@ impl<H: crate::Host> Runtime<'_, H> {
         if self.collection_uncertain(tree) {
             return Ok(None);
         }
-        let Some(entries) = self.host.mutable_collection_entries(tree) else {
+        // Borrowed: a pick reads every key and keeps one.
+        let Some(entries) = self.host.collection_slice(marker) else {
             return Ok(None);
         };
         let mut class = key.2.map(|(class, _)| class);
@@ -906,6 +937,9 @@ impl<H: crate::Host> Runtime<'_, H> {
             .collect();
         if own.is_none() && given.is_empty() {
             return Ok(None);
+        }
+        if let (Some((root, _)), Some(receiver)) = (&own, receiver) {
+            self.check_tree_key(r, receiver, root, args);
         }
         // A pick has a value for a natural-order tree of any size. Else the
         // one the order picks is counted, and a collection with no order runs.

@@ -53,3 +53,12 @@ setAddAllTree
 setRemoveIf
 valuesRemove
 valuesRemoveIf
+removeOtherClass
+containsOtherClass
+removeNull
+intContainsOtherClass
+intRemoveNull
+mapGetOtherClass
+keySetContainsOtherClass
+wrappedContains
+referenceRemove

@@ -3590,9 +3590,9 @@ pub trait Host {
         false
     }
 
-    /// Record that the fastutil tree set or map `tree` was made in natural key order
+    /// Record whether the fastutil tree set or map `tree` is in natural key order
     /// (`fastutil_order.rs`). A host that keeps no record answers no pick of one.
-    fn mark_natural_tree(&mut self, _tree: &Value) {}
+    fn set_natural_tree(&mut self, _tree: &Value, _natural: bool) {}
 
     fn is_natural_tree(&self, _tree: &Value) -> bool {
         false
@@ -10826,9 +10826,9 @@ impl Host for StdHost {
         expect_ref(map).is_some_and(|marker| self.exact_fastutil_maps.contains(marker))
     }
 
-    fn mark_natural_tree(&mut self, tree: &Value) {
+    fn set_natural_tree(&mut self, tree: &Value, natural: bool) {
         if let Some(marker) = expect_ref(tree) {
-            self.mutable_collections.mark_natural_tree(marker);
+            self.mutable_collections.set_natural_tree(marker, natural);
         }
     }
 

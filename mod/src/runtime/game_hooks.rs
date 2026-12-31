@@ -1540,8 +1540,8 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.is_exact_fastutil_map(map)
     }
 
-    fn mark_natural_tree(&mut self, tree: &Value) {
-        self.inner.mark_natural_tree(tree)
+    fn set_natural_tree(&mut self, tree: &Value, natural: bool) {
+        self.inner.set_natural_tree(tree, natural)
     }
 
     fn is_natural_tree(&self, tree: &Value) -> bool {

@@ -868,21 +868,130 @@ public class Probe {
                 + " " + m4.firstFloatKey() + " " + m4.lastFloatKey();
     }
 
-    /** A set nothing was added to yet: its stream and iterator stay empty. */
-    public static String freshSet() {
-        ObjectRBTreeSet<String> set = new ObjectRBTreeSet<String>();
-        IntRBTreeSet ints = new IntRBTreeSet();
-        String out = set.size() + " " + set.isEmpty() + " " + set.contains("a") + " "
-                + ints.contains(1) + " " + set.hashCode() + " " + set.equals(new HashSet<String>());
-        int walked = 0;
-        for (String key : set) {
-            walked++;
+    /** Keys of the held class, and a value of any class, leave the mark. */
+    public static String rightKeys() {
+        ObjectRBTreeSet<String> set = set();
+        IntRBTreeSet ints = ints();
+        CharRBTreeSet chars = new CharRBTreeSet();
+        chars.add('b');
+        chars.add('a');
+        FloatAVLTreeSet floats = new FloatAVLTreeSet();
+        floats.add(2.5f);
+        floats.add(1.5f);
+        Object2IntRBTreeMap<String> map = map();
+        String out = set.contains("a") + " " + set.remove("zz") + " " + ints.contains((Object) 5)
+                + " " + ints.remove((Object) 9) + " " + chars.contains('a') + " " + floats.remove(2.5f)
+                + " " + map.getInt("b") + " " + map.containsKey("q") + " " + map.containsValue(3)
+                + " " + ((Map<String, Integer>) map).values().contains(2);
+        return out + " " + set.first() + " " + ints.firstInt() + " " + (int) chars.firstChar()
+                + " " + floats.firstFloat() + " " + map.firstKey();
+    }
+
+    // A key Java rejects: the model runs on, so these picks stay counted.
+
+    public static String removeOtherClass() {
+        ObjectRBTreeSet<String> set = set();
+        try {
+            set.remove(1);
+            return set.first();
+        } catch (ClassCastException e) {
+            return "CCE";
         }
-        Stream<String> stream = set.stream();
-        Iterator<String> iterator = set.iterator();
-        set.add("b");
-        set.add("a");
-        return out + " " + walked + " " + stream.count() + " " + iterator.hasNext();
+    }
+
+    public static String containsOtherClass() {
+        ObjectRBTreeSet<String> set = set();
+        try {
+            set.contains(1);
+            return set.last();
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    public static String removeNull() {
+        ObjectRBTreeSet<String> set = set();
+        try {
+            set.remove(null);
+            return set.first();
+        } catch (NullPointerException e) {
+            return "NPE";
+        }
+    }
+
+    public static String intContainsOtherClass() {
+        IntRBTreeSet set = ints();
+        try {
+            set.contains((Object) "a");
+            return "" + set.firstInt();
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    public static String intRemoveNull() {
+        IntRBTreeSet set = ints();
+        try {
+            set.remove((Object) null);
+            return "" + set.firstInt();
+        } catch (NullPointerException e) {
+            return "NPE";
+        }
+    }
+
+    public static String mapGetOtherClass() {
+        Object2IntRBTreeMap<String> map = map();
+        try {
+            map.getInt(1);
+            return map.firstKey();
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    public static String keySetContainsOtherClass() {
+        Object2IntRBTreeMap<String> map = map();
+        Map<String, Integer> view = map;
+        try {
+            view.keySet().contains(1);
+            return map.firstKey();
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    public static String wrappedContains() {
+        ObjectRBTreeSet<String> set = set();
+        try {
+            Collections.unmodifiableSet(set).contains(1);
+            return set.first();
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    public static String referenceRemove() {
+        ObjectRBTreeSet<String> set = set();
+        Function<Object, Boolean> remove = set::remove;
+        try {
+            remove.apply(1);
+            return set.first();
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    // A set nothing was added to has no list: its reads are refused.
+
+    public static String freshText() {
+        return new ObjectRBTreeSet<String>().toString() + new IntRBTreeSet().toString();
+    }
+
+    public static String freshEquals() {
+        ObjectRBTreeSet<String> set = new ObjectRBTreeSet<String>();
+        ObjectRBTreeSet<String> other = new ObjectRBTreeSet<String>();
+        return "" + set.equals(set) + set.equals(other) + List.of(set).contains(other)
+                + (set.hashCode() == other.hashCode());
     }
 
     public static void main(String[] args) throws Exception {

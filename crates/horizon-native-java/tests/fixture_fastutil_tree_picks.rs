@@ -54,8 +54,11 @@ const STUBS: [(&str, &str); 23] = [
     stub!("shorts/ShortAVLTreeSet", "ShortAVLTreeSet"),
 ];
 
-/// A row named in `counted.txt` is counted; every other one answers as Java
-/// does with no count.
+/// Reads of a set nothing was added to: the host holds no list for it.
+const REFUSED: [&str; 3] = ["emptySet", "freshEquals", "freshText"];
+
+/// A row named in `counted.txt` is counted and one in `REFUSED` fails; every
+/// other one answers as Java does with no count.
 fn check(fixture: &javac_fixture::Fixture) {
     let mut failures = Vec::new();
     for (name, expected) in JAVA25.lines().map(|line| line.split_once('=').unwrap()) {
@@ -69,7 +72,11 @@ fn check(fixture: &javac_fixture::Fixture) {
             &mut host,
         );
         let calls = host.unknown_host_calls();
-        if COUNTED.lines().any(|counted| counted == name) {
+        if REFUSED.contains(&name) {
+            if answer.is_ok() {
+                failures.push(format!("{name}: not refused, answered {answer:?}"));
+            }
+        } else if COUNTED.lines().any(|counted| counted == name) {
             if calls.is_empty() {
                 failures.push(format!("{name}: not counted, answered {answer:?}"));
             }
