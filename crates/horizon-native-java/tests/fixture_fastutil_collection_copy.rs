@@ -9,7 +9,27 @@ const COPY: &str = include_str!("fixtures/fastutil_collection_copy/Copy.java");
 const INIT: &str = include_str!("fixtures/fastutil_collection_copy/Init.java");
 const JAVA25: &str = include_str!("fixtures/fastutil_collection_copy/java25.txt");
 
-const STUBS: [(&str, &str); 20] = [
+const STUBS: [(&str, &str); 25] = [
+    (
+        "it/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap.java",
+        include_str!("fixtures/fastutil_map_copy/platform/Int2ObjectOpenHashMap.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/Object2IntOpenHashMap.java",
+        include_str!("fixtures/fastutil_map_copy/platform/Object2IntOpenHashMap.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/ObjectIterator.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/ObjectIterator.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/ObjectIterators.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/ObjectIterators.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/ObjectListIterator.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/ObjectListIterator.java"),
+    ),
     (
         "it/unimi/dsi/fastutil/objects/Object2ObjectMap.java",
         include_str!("fixtures/fastutil_map_copy/platform/Object2ObjectMap.java"),
@@ -96,10 +116,14 @@ const STUBS: [(&str, &str); 20] = [
 /// `Reference` collection, a tree set, elements with their own `equals`, a hash strategy, a subclass whose own
 /// `add` Java would call, a source an omitted class changed, a source that
 /// fills itself as it is read, a `null` source, and elements a collection of
-/// primitives cannot hold, a source whose order no run repeats, and `Optional`s
+/// primitives cannot hold, a map with a key or value a primitive map cannot
+/// hold, a source whose order no run repeats, and `Optional`s
 /// of such records. An unordered fastutil source of two or more shows its order
 /// to a list, a linked set or an array set.
-const COUNTED: [&str; 34] = [
+const COUNTED: [&str; 37] = [
+    "intKeysFromStrings",
+    "intValuesFromStrings",
+    "intValuesFromNull",
     "listArray",
     "listArrayRange",
     "setArray",
@@ -138,7 +162,14 @@ const COUNTED: [&str; 34] = [
 
 /// Rows whose copy keeps no insertion order: the constructor is not counted, the
 /// later read of the order is.
-const READ_COUNTED: [&str; 3] = ["openSetText", "openSetWalked", "subclassText"];
+const READ_COUNTED: [&str; 6] = [
+    "openSetText",
+    "openSetWalked",
+    "subclassText",
+    "subclassIterator",
+    "subclassIteratorNested",
+    "subclassSize",
+];
 
 #[test]
 fn a_fastutil_collection_copy_holds_the_elements_of_its_source() {

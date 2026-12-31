@@ -42006,15 +42006,19 @@ impl<H: Host> Runtime<'_, H> {
         // fastutil set does not show: printed here, between its braces.
         let jar_set = self.jar_fastutil_set(receiver);
         let kind = self.host_collection_kind(receiver);
-        if kind.is_none() && !(jar_set && self.host.holds_collection(receiver)) {
+        if kind.is_none() && !(jar_set.is_some() && self.host.holds_collection(receiver)) {
             return Ok(None);
         }
         let is_map = owner_is_map || kind == Some(object_methods::CollectionKind::Map);
         // An identity set of two or more keys prints in identity-hash order,
         // wherever it is nested (a map's value, an optional's payload, a
         // record component): counted, never printed in the host's order. So is
-        // a hash collection whose table has no known order.
-        if self.identity_set_order_unknown(receiver) || self.table_order_unknown(receiver)? {
+        // a hash collection whose table has no known order, and a jar set that
+        // does not print what the host holds of it.
+        if jar_set == Some(false)
+            || self.identity_set_order_unknown(receiver)
+            || self.table_order_unknown(receiver)?
+        {
             let unknown = self
                 .host
                 .unknown_operand_call(&crate::jar_text::object_to_string())?;
@@ -42041,13 +42045,15 @@ impl<H: Host> Runtime<'_, H> {
                     .as_ref()
                     .is_some_and(|r| self.uncertain_reachable(element, r).is_some())
         };
-        if !jar_set && self.host.collection_any(receiver, &mut runtime_prints) != Some(true) {
+        if jar_set.is_none()
+            && self.host.collection_any(receiver, &mut runtime_prints) != Some(true)
+        {
             return Ok(None);
         }
         let Ok(mut shape) = CollectionShape::of(&*self.host, receiver, is_map) else {
             return Ok(None);
         };
-        shape.braces |= jar_set;
+        shape.braces |= jar_set.is_some();
         // One level of nested printing: a cycle ends in a `StackOverflowError` (#250).
         let _level = host_recursion::enter()?;
         let mut texts = Vec::with_capacity(shape.values().len());
@@ -42060,28 +42066,33 @@ impl<H: Host> Runtime<'_, H> {
         Ok(Some(shape.join(texts)))
     }
 
-    /// Whether what `receiver` prints is an object of a jar class that extends
-    /// a fastutil set, so prints as `AbstractObjectSet` does.
-    fn jar_fastutil_set(&self, receiver: &Value) -> bool {
-        let Some(marker) = expect_ref(receiver) else {
-            return false;
-        };
+    /// Whether `receiver` prints an object of a jar class that extends a
+    /// fastutil set (`None`: it does not), and if so whether that prints what
+    /// the host holds of it, as `AbstractObjectSet` does. That `toString` walks
+    /// `iterator` for `size` elements, so it does not when a jar class declares
+    /// either one.
+    fn jar_fastutil_set(&self, receiver: &Value) -> Option<bool> {
+        let marker = expect_ref(receiver)?;
         // An unmodifiable view prints the set it wraps.
         let source = self.host.unmodifiable_view_source(marker);
-        let Some(class) = jar_object::marker_class(source.as_deref().unwrap_or(marker)) else {
-            return false;
-        };
+        let class = jar_object::marker_class(source.as_deref().unwrap_or(marker))?;
         let mut current = class.to_owned();
+        let mut host_contents = true;
         for _ in 0..MAX_SUPERCLASS_WALK {
             if let Some(kind) = library_dispatch::fastutil_kind(&current) {
-                return kind == "set" && current != class;
+                return (kind == "set" && current != class).then_some(host_contents);
             }
-            let Some(file) = self.class(&current) else {
-                return false;
-            };
+            let file = self.class(&current)?;
+            // An instance method of no arguments, neither static nor private.
+            host_contents &= !file.methods.iter().any(|method| {
+                matches!(&*method.name, "iterator" | "size")
+                    && method.descriptor.starts_with("()")
+                    && !method.is_static()
+                    && method.access & 0x0002 == 0
+            });
             current = file.super_name.clone();
         }
-        false
+        None
     }
 
     /// Walk jar superclasses from `class` and return the first non-jar

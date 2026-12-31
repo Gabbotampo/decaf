@@ -1168,7 +1168,8 @@ impl<H: Host> Runtime<'_, H> {
     /// (its comparator goes with it, even when it is empty, unless it is a
     /// `TreeMap` known to have none), into a `Reference`
     /// map (it compares by identity) or into a subclass, whose own `put` Java
-    /// would call.
+    /// would call. So is a key or value a primitive side of the map cannot
+    /// hold, which Java's `put` would not cast.
     fn fill_fastutil_map(
         &mut self,
         r: &MethodRef,
@@ -1215,6 +1216,19 @@ impl<H: Host> Runtime<'_, H> {
             || first.ends_with("SortedMap;")
             || r.owner.contains("Reference")
             || parameters[1..].iter().any(|parameter| *parameter != "F")
+        {
+            self.count_and_continue(r)?;
+            return Ok(());
+        }
+        // `Int2ObjectOpenHashMap` names what its keys and values are.
+        let name = r.owner.rsplit('/').next().unwrap_or(&r.owner);
+        if let Some((key, value)) = name.split_once('2')
+            && !self
+                .collection_elements(source)?
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|[k, v]| fastutil_holds(key, k) && fastutil_holds(value, v))
         {
             self.count_and_continue(r)?;
             return Ok(());
@@ -1328,7 +1342,7 @@ impl<H: Host> Runtime<'_, H> {
         if !comparator && elements.as_ref().is_some_and(Vec::is_empty) {
             return Ok(());
         }
-        let (package, class) = r.owner.rsplit_once('/').unwrap_or(("", &r.owner));
+        let class = r.owner.rsplit('/').next().unwrap_or(&r.owner);
         let set = fastutil_kind(&r.owner) == Some("set");
         // A load factor may follow the source. The host's fastutil collections
         // do not find an element by the `equals` of its class, as Java's do.
@@ -1342,7 +1356,7 @@ impl<H: Host> Runtime<'_, H> {
             exact
                 && elements
                     .iter()
-                    .all(|element| fastutil_holds(package, element))
+                    .all(|element| fastutil_holds(class, element))
         }) else {
             self.count_and_continue(r)?;
             return Ok(());
@@ -2894,23 +2908,30 @@ fn is_library_object(value: &Value) -> bool {
         .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"))
 }
 
-/// Whether a collection of the fastutil `package` (`.../ints`) holds `element`
-/// as it is. The primitive ones take only their own box, and no `null`.
-fn fastutil_holds(package: &str, element: &Value) -> bool {
+/// Whether fastutil holds `element` as it is where a class name says `side`:
+/// the start of a collection's (`IntArrayList`), or of either side of a map's
+/// (`Int2ObjectOpenHashMap`). A primitive side takes only its own box, and no
+/// `null`; `Object` and `Reference` take anything.
+fn fastutil_holds(side: &str, element: &Value) -> bool {
     let element = &*crate::runtime::boxed::canonical(element);
-    match package.rsplit('/').next().unwrap_or(package) {
-        "ints" => matches!(element, Value::Int(_)),
-        "longs" => matches!(element, Value::Long(_)),
-        "doubles" => matches!(element, Value::Float(_)),
-        "floats" => matches!(element, Value::Boxed(Boxed::Float(_))),
-        "shorts" => matches!(element, Value::Boxed(Boxed::Short(_))),
-        "bytes" => matches!(element, Value::Boxed(Boxed::Byte(_))),
-        "chars" => matches!(element, Value::Boxed(Boxed::Character(_))),
-        "booleans" => matches!(element, Value::Boxed(Boxed::Boolean(_))),
+    // The first word of the name: `Int` of `IntArrayList`.
+    let word = side
+        .char_indices()
+        .skip(1)
+        .find(|(_, letter)| letter.is_ascii_uppercase())
+        .map_or(side, |(end, _)| &side[..end]);
+    match word {
+        "Int" => matches!(element, Value::Int(_)),
+        "Long" => matches!(element, Value::Long(_)),
+        "Double" => matches!(element, Value::Float(_)),
+        "Float" => matches!(element, Value::Boxed(Boxed::Float(_))),
+        "Short" => matches!(element, Value::Boxed(Boxed::Short(_))),
+        "Byte" => matches!(element, Value::Boxed(Boxed::Byte(_))),
+        "Char" => matches!(element, Value::Boxed(Boxed::Character(_))),
+        "Boolean" => matches!(element, Value::Boxed(Boxed::Boolean(_))),
         _ => true,
     }
 }
-
 /// The `java.util` collection kind (`map`, `list`, `set`) a fastutil
 /// collection class implements, from its name; a fastutil iterator, function
 /// or comparator is none of them.

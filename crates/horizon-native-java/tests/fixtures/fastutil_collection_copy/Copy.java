@@ -1,13 +1,17 @@
 package demo;
 
 import it.unimi.dsi.fastutil.Hash;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
 import it.unimi.dsi.fastutil.objects.ObjectImmutableList;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
+import it.unimi.dsi.fastutil.objects.ObjectIterators;
 import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
@@ -328,6 +332,82 @@ public class Copy {
     }
 
     static class Bag extends ObjectOpenHashSet<String> {
+    }
+
+    /** A set that walks something else than what it holds. */
+    static class Late extends ObjectArraySet<String> {
+        @Override
+        public ObjectIterator<String> iterator() {
+            return ObjectIterators.singleton("late");
+        }
+    }
+
+    /** A set that walks none of what it holds. */
+    static class Sizeless extends ObjectOpenHashSet<String> {
+        @Override
+        public int size() {
+            return 0;
+        }
+    }
+
+    public static String subclassIterator() {
+        Late set = new Late();
+        set.add("a");
+        return set.toString();
+    }
+
+    public static String subclassIteratorNested() {
+        Late set = new Late();
+        set.add("a");
+        return List.of(set).toString();
+    }
+
+    public static String subclassSize() {
+        Sizeless set = new Sizeless();
+        set.add("a");
+        return set.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    public static String intKeysFromStrings() {
+        Map<Object, Object> source = new HashMap<>();
+        source.put("b", "1");
+        try {
+            return new Int2ObjectOpenHashMap<>((Map) source).size() + "";
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static String intValuesFromStrings() {
+        Map<Object, Object> source = new Object2ObjectOpenHashMap<>();
+        source.put("b", "1");
+        try {
+            return new Object2IntOpenHashMap<>((Map) source).size() + "";
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    public static String intValuesFromNull() {
+        Map<String, Integer> source = new HashMap<>();
+        source.put("b", null);
+        try {
+            return new Object2IntOpenHashMap<>(source).size() + "";
+        } catch (NullPointerException e) {
+            return "NPE";
+        }
+    }
+
+    public static String intMapsFromMaps() {
+        Map<Integer, String> keys = new HashMap<>();
+        keys.put(7, null);
+        Map<String, Integer> values = new HashMap<>();
+        values.put(null, 3);
+        Map<Integer, String> byKey = new Int2ObjectOpenHashMap<>(keys);
+        Map<String, Integer> byValue = new Object2IntOpenHashMap<>(values);
+        return byKey.containsKey(7) + " " + byKey.get(7) + " " + byValue.get(null);
     }
 
     private static List<String> words() {
