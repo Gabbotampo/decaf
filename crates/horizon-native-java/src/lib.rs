@@ -109,6 +109,7 @@ mod facade_saved_data;
 mod facade_server;
 mod facade_text;
 mod facade_world;
+mod fastutil_order;
 mod fdlibm;
 mod field_access;
 mod field_get_set;
@@ -3095,6 +3096,28 @@ pub trait Host {
         Err(NativeError::UnknownHostCall(r.clone()))
     }
 
+    /// Record that `r` showed an iteration order the host does not keep
+    /// (`fastutil_order.rs`). It is a counted call like any other, so
+    /// [`Self::counted_unknown_calls`] and every verdict include it, but the
+    /// call runs and answers from real values, so
+    /// [`Self::neutral_answers`] does not move. A strict host refuses, and so
+    /// does a host that counts nothing.
+    fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
+        Err(NativeError::UnknownHostCall(r.clone()))
+    }
+
+    /// The key of the order read this host carries
+    /// ([`Self::carry_order_read`]), for a value that leaves it.
+    fn order_read(&self) -> Option<String> {
+        None
+    }
+
+    /// Count an order read this host allowed earlier once more, as a jar
+    /// execution starts: what the walk handed out may be anywhere in the jar's
+    /// state, so every later result carries it. `from` is the key of another
+    /// host a value came from, which this host carries from now on.
+    fn carry_order_read(&mut self, _from: Option<&str>) {}
+
     /// Count `r` and answer a value that refuses every use, a primitive result
     /// included: for an answer whose neutral stand-in would be a plausible one.
     fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
@@ -3822,6 +3845,18 @@ pub trait Host {
     /// Attach an originating collection or stream root handle to host iterator `marker`.
     fn set_host_iterator_origin(&mut self, _marker: &str, _origin: Value) {}
 
+    /// The copy a stream iterator hands out (`stream_pipeline.rs`).
+    fn iterator_view_origin(&self, _marker: &str) -> Option<Arc<stream_pipeline::ViewOrigin>> {
+        None
+    }
+
+    fn set_iterator_view_origin(
+        &mut self,
+        _marker: &str,
+        _origin: Arc<stream_pipeline::ViewOrigin>,
+    ) {
+    }
+
     /// The provider classes explicitly seeded for one `ServiceLoader` key.
     /// An unseeded service answers an empty list, never a classpath scan.
     fn service_providers(&self, _service: &str) -> Vec<String> {
@@ -4316,23 +4351,33 @@ pub trait Host {
         None
     }
 
-    /// How many unknown host calls this host has counted (each answered with
-    /// a neutral value), for a model that must not build a verdict on one.
+    /// How many calls this host has counted: what Java does not necessarily
+    /// show, so a model must not build an exact answer or a verdict on a run
+    /// that moved it. Order reads ([`Self::count_order_read`]) are included.
     fn counted_unknown_calls(&self) -> usize {
         0
     }
 
-    /// The latest reference-producing counted call after `before` total calls,
-    /// for a runtime model that builds its own neutral reference result.
+    /// How many of [`Self::counted_unknown_calls`] were answered with a neutral
+    /// value in place of Java's. Only the interpreter's taint baselines ask
+    /// this: they replace or refuse operands and results after such an answer,
+    /// which an order read did not give.
+    fn neutral_answers(&self) -> usize {
+        self.counted_unknown_calls()
+    }
+
+    /// The latest reference-producing neutral answer after `before`
+    /// [`Self::neutral_answers`], for a runtime model that builds its own
+    /// neutral reference result.
     #[doc(hidden)]
     fn counted_reference_call_since(&self, _before: usize) -> Option<MethodRef> {
         None
     }
 
-    /// Count for this call site only, so a modelled caller is not mistaken
-    /// for an opaque boundary merely because one nested call counted.
+    /// Neutral answers for this call site only, so a modelled caller is not
+    /// mistaken for an opaque boundary merely because one nested call counted.
     fn counted_unknown_method_calls(&self, _r: &MethodRef) -> usize {
-        self.counted_unknown_calls()
+        self.neutral_answers()
     }
 
     /// Whether this host models Fabric's `RecipeSynchronization.synchronizeRecipeSerializer`.
@@ -4558,6 +4603,7 @@ impl Deref for CountedCalls {
 #[derive(Clone, Debug)]
 pub struct UnknownCallsMark {
     counted: CountedCalls,
+    order_reads: CountedCalls,
     last_counted: Option<(MethodRef, usize)>,
     erroneous: std::collections::BTreeSet<String>,
 }
@@ -4976,8 +5022,16 @@ pub struct StdHost {
     /// Active count of ephemeral call-log scopes (`rewind_call_log` at exit):
     /// skips logging non-event calls in [`Self::record`] that would only be truncated.
     suppress_call_log_depth: usize,
-    /// Bounded diagnostics for calls outside the modeled host surface.
+    /// Every counted call by name: the calls outside the modeled host surface,
+    /// and the order reads.
     unknown_host_calls: CountedCalls,
+    /// How many of each name in `unknown_host_calls` were order reads
+    /// ([`Host::count_order_read`]); the rest were answered neutrally.
+    order_reads: CountedCalls,
+    /// The key under which every result after this jar's first allowed order
+    /// read counts it ([`Host::carry_order_read`]). No rewind of the counters
+    /// takes it back.
+    order_read: Option<String>,
     /// Runtime outcomes whose Java answer is inherently per-process or order-dependent.
     nondeterministic: BTreeSet<String>,
     /// The threads the jar made and started (`parked_threads.rs`).
@@ -5391,6 +5445,8 @@ impl StdHost {
             collections_paused: false,
             suppress_call_log_depth: 0,
             unknown_host_calls: CountedCalls::default(),
+            order_reads: CountedCalls::default(),
+            order_read: None,
             nondeterministic: BTreeSet::new(),
             threads: parked_threads::ThreadTable::default(),
             strict_unknown_host_calls: false,
@@ -5526,6 +5582,7 @@ impl StdHost {
     pub fn unknown_calls_mark(&self) -> UnknownCallsMark {
         UnknownCallsMark {
             counted: self.unknown_host_calls.clone(),
+            order_reads: self.order_reads.clone(),
             last_counted: self.last_unknown_reference_call.clone(),
             erroneous: self.erroneous_class_records(),
         }
@@ -5534,6 +5591,7 @@ impl StdHost {
     /// Put the counted-call record back to `mark` ([`Self::unknown_calls_mark`]).
     pub fn rewind_unknown_calls(&mut self, mark: UnknownCallsMark) {
         self.unknown_host_calls = mark.counted;
+        self.order_reads = mark.order_reads;
         debug_assert_eq!(
             self.unknown_host_calls.total(),
             self.unknown_host_calls.values().sum::<usize>()
@@ -5802,7 +5860,7 @@ impl StdHost {
         self.unknown_host_calls.count(key);
         if result_descriptor(&r.descriptor).starts_with(['L', '[']) {
             self.has_unknown_values = true;
-            self.last_unknown_reference_call = Some((r.clone(), self.unknown_host_call_count()));
+            self.last_unknown_reference_call = Some((r.clone(), self.neutral_answers()));
         }
     }
 
@@ -9875,7 +9933,7 @@ impl Host for StdHost {
     }
 
     fn unknown_call_count(&self) -> usize {
-        self.unknown_host_call_count()
+        self.neutral_answers()
     }
 
     fn take_menu_action(&mut self) -> Option<menu_models::MenuAction> {
@@ -10028,6 +10086,33 @@ impl Host for StdHost {
         self.unknown_host_call(r)
     }
 
+    fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
+        let key = format!("{}#{}{}", r.owner, r.name, r.descriptor);
+        self.unknown_host_calls.count(key.clone());
+        self.order_reads.count(key.clone());
+        if self.strict_unknown_host_calls {
+            // Refused: the walk doesn't run and hands nothing out.
+            return Err(NativeError::UnknownHostCall(r.clone()));
+        }
+        self.order_read
+            .get_or_insert_with(|| format!("order read earlier: {key}"));
+        Ok(())
+    }
+
+    fn order_read(&self) -> Option<String> {
+        self.order_read.clone()
+    }
+
+    fn carry_order_read(&mut self, from: Option<&str>) {
+        if let Some(from) = from {
+            self.order_read.get_or_insert_with(|| from.to_owned());
+        }
+        if let Some(key) = &self.order_read {
+            self.unknown_host_calls.count(key.clone());
+            self.order_reads.count(key.clone());
+        }
+    }
+
     fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
         self.missing_launch_value(r)
     }
@@ -10057,6 +10142,10 @@ impl Host for StdHost {
         self.unknown_host_call_count()
     }
 
+    fn neutral_answers(&self) -> usize {
+        self.unknown_host_call_count() - self.order_reads.total()
+    }
+
     fn counted_reference_call_since(&self, before: usize) -> Option<MethodRef> {
         self.last_unknown_reference_call
             .as_ref()
@@ -10068,7 +10157,8 @@ impl Host for StdHost {
             return 0;
         }
         let key = format!("{}#{}{}", r.owner, r.name, r.descriptor);
-        self.unknown_host_calls.get(&key).copied().unwrap_or(0)
+        let count = |calls: &CountedCalls| calls.get(&key).copied().unwrap_or(0);
+        count(&self.unknown_host_calls) - count(&self.order_reads)
     }
 
     fn supports_recipe_sync(&self) -> bool {
@@ -11104,6 +11194,16 @@ impl Host for StdHost {
     fn set_host_iterator_origin(&mut self, marker: &str, origin: Value) {
         if let Some(entry) = self.iterators.get_mut(marker) {
             entry.origin = Some(origin);
+        }
+    }
+
+    fn iterator_view_origin(&self, marker: &str) -> Option<Arc<stream_pipeline::ViewOrigin>> {
+        self.iterators.get(marker)?.copy_of.clone()
+    }
+
+    fn set_iterator_view_origin(&mut self, marker: &str, origin: Arc<stream_pipeline::ViewOrigin>) {
+        if let Some(entry) = self.iterators.get_mut(marker) {
+            entry.copy_of = Some(origin);
         }
     }
 
@@ -30468,14 +30568,26 @@ pub(crate) struct HostIterator {
     pub(crate) values: Vec<Value>,
     pub(crate) index: usize,
     pub(crate) origin: Option<Value>,
+    /// Set on a stream iterator whose values are a copy Java would not take.
+    pub(crate) copy_of: Option<Arc<stream_pipeline::ViewOrigin>>,
 }
 
 impl HostIterator {
+    /// Every value this iterator keeps alive.
+    pub(crate) fn held(&self) -> impl Iterator<Item = &Value> {
+        self.values.iter().chain(self.origin.iter()).chain(
+            self.copy_of
+                .iter()
+                .flat_map(|copy| std::iter::once(&copy.map).chain(&copy.entries)),
+        )
+    }
+
     fn new(values: Vec<Value>, origin: Option<Value>) -> Self {
         Self {
             values,
             index: 0,
             origin,
+            copy_of: None,
         }
     }
 }
@@ -31721,7 +31833,7 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     // The generated call runs code outside every jar and taints as a
                     // direct call does: the jar member around it must not hide that.
-                    let before = self.host.counted_unknown_calls();
+                    let before = self.host.neutral_answers();
                     let result = self.host.invoke(&target, args);
                     self.taint_invoker_call(&target, None, args, before, &result);
                     return result.map(Some);
@@ -31741,7 +31853,7 @@ impl<H: Host> Runtime<'_, H> {
                         .map(Some);
                 }
                 self.note_string_intern(&target, Some(receiver));
-                let before = self.host.counted_unknown_calls();
+                let before = self.host.neutral_answers();
                 let result = self.invoke_host_instance(&target, receiver, args);
                 self.taint_invoker_call(&target, Some(receiver), args, before, &result);
                 result.map(Some)
@@ -32010,7 +32122,7 @@ impl<H: Host> Runtime<'_, H> {
         receiver: &Value,
         r: &MethodRef,
     ) -> Result<Value, NativeError> {
-        let before = self.host.counted_unknown_calls();
+        let before = self.host.neutral_answers();
         let result = self.read_instance_field_value(receiver, r);
         self.finish_host_call(r, before, &[], result)
     }
@@ -32214,7 +32326,7 @@ impl<H: Host> Runtime<'_, H> {
         (owner, name, descriptor): (&str, &str, &str),
         args: &[Value],
     ) -> Result<Value, NativeError> {
-        let counted = self.host.counted_unknown_calls();
+        let counted = self.host.neutral_answers();
         let answer = self.call_virtual(
             crate::jdk_call::Site::Interface,
             owner,
@@ -32246,9 +32358,9 @@ impl<H: Host> Runtime<'_, H> {
                         .member_owner(&target.owner, &target.name, &target.descriptor)
                         .is_none_or(|(_, jar_body)| !jar_body)
             });
-        let before = self.host.counted_unknown_calls();
+        let before = self.host.neutral_answers();
         let answer = self.invoke_callback_body(marker, args);
-        if self.host.counted_unknown_calls() == before
+        if self.host.neutral_answers() == before
             && args
                 .iter()
                 .any(|v| matches!(v, Value::Host(_) | Value::Ref(Some(_))))
@@ -32256,7 +32368,7 @@ impl<H: Host> Runtime<'_, H> {
             self.fields.remove(reachable_taint::STATICS_SCANNED);
         }
         if let Some(target) = external
-            && self.host.counted_unknown_calls() > before
+            && self.host.neutral_answers() > before
         {
             self.taint_counted_reachable(&target, Some(marker), args);
         }
@@ -32314,6 +32426,20 @@ impl<H: Host> Runtime<'_, H> {
             // more value than the target declares is a receiver.
             let mut values = callback.captures.clone();
             values.extend_from_slice(args);
+            // The same count as for the call instruction (`fastutil_order.rs`):
+            // one value more than the target declares is a receiver.
+            let declared = descriptor_arguments(&callback.target.descriptor).len();
+            let picked = match values.split_first() {
+                Some((receiver, rest))
+                    if callback.target.name != "<init>" && values.len() > declared =>
+                {
+                    self.count_fastutil_order(&callback.target, Some(receiver), rest)?
+                }
+                _ => self.count_fastutil_order(&callback.target, None, &values)?,
+            };
+            if picked.is_some() {
+                return Ok(picked);
+            }
             // A constructor reference is guarded once its object exists (below).
             if callback.target.name != "<init>"
                 && let Some(value) = self.guard_operands(&callback.target, None, &values, false)?
@@ -33044,9 +33170,9 @@ impl<H: Host> Runtime<'_, H> {
     /// The result is opaque too: retaining its allocation key makes every later
     /// attempt to turn it into text count rather than printing the key.
     pub(crate) fn counted_unknown(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
-        let before = self.host.counted_unknown_calls();
+        let before = self.host.neutral_answers();
         let mut value = self.host.unknown_operand_call(r)?;
-        if self.host.counted_unknown_calls() != before
+        if self.host.neutral_answers() != before
             && result_descriptor(&r.descriptor).starts_with(['L', '['])
         {
             return Ok(unknown_value(r));
@@ -33349,7 +33475,7 @@ impl<H: Host> Runtime<'_, H> {
             && !is_unknown_value(&value)
             && self.unknown_value_markers.is_none()
             && result_descriptor(&r.descriptor).starts_with(['L', '['])
-            && self.host.counted_unknown_calls() != before
+            && self.host.neutral_answers() != before
             && self.host.counted_reference_call_since(before).is_none()
         {
             return unknown_value(r);
@@ -33369,14 +33495,14 @@ impl<H: Host> Runtime<'_, H> {
         result: Result<Value, NativeError>,
     ) -> Result<Value, NativeError> {
         // A number format handed to a call no model answered may have been changed by it.
-        if self.host.counted_unknown_calls() != before {
+        if self.host.neutral_answers() != before {
             number_format::note_counted_call(unknown_args);
         }
         let result = result?;
         if is_unknown_value(&result) {
             return Ok(result);
         }
-        if self.host.counted_unknown_calls() != before
+        if self.host.neutral_answers() != before
             && result_descriptor(&r.descriptor).starts_with(['L', '['])
         {
             if let Some(call) = self.host.counted_reference_call_since(before) {
@@ -33392,7 +33518,7 @@ impl<H: Host> Runtime<'_, H> {
 
     #[inline(never)]
     fn invoke_host_static(&mut self, r: &MethodRef, args: &[Value]) -> Result<Value, NativeError> {
-        let before = self.host.counted_unknown_calls();
+        let before = self.host.neutral_answers();
         if let Some(answer) = self
             .host
             .allocating_call(r, None, args, &mut self.next_object)
@@ -33408,7 +33534,7 @@ impl<H: Host> Runtime<'_, H> {
     /// plain read.
     #[inline(never)]
     fn host_static_field(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
-        let before = self.host.counted_unknown_calls();
+        let before = self.host.neutral_answers();
         if let Some(answer) = self.host.allocating_static_field(r, &mut self.next_object) {
             return self.finish_host_call(r, before, &[], answer);
         }
@@ -41452,7 +41578,7 @@ impl<H: Host> Runtime<'_, H> {
         args: &[Value],
     ) -> Result<Value, NativeError> {
         refuse_unknown_value(receiver)?;
-        let before = self.host.counted_unknown_calls();
+        let before = self.host.neutral_answers();
         // A `Matcher` call that reaches the host unanswered may have moved the
         // matcher: its position is no longer known (`regex_matcher.rs`).
         regex_matcher::note_host_call(r, receiver);
@@ -42779,7 +42905,7 @@ impl<H: Host> Runtime<'_, H> {
                 )
                 .is_some()
             {
-                let before = self.host.counted_unknown_calls();
+                let before = self.host.neutral_answers();
                 let limit_val = self.call_virtual(
                     jdk_call::Site::Virtual,
                     "net/minecraft/world/Container",
@@ -42788,7 +42914,7 @@ impl<H: Host> Runtime<'_, H> {
                     receiver,
                     std::slice::from_ref(stack_arg),
                 )?;
-                if self.host.counted_unknown_calls() != before {
+                if self.host.neutral_answers() != before {
                     let _ = self.host.unknown_operand_call(effective_ref);
                     return Ok(Some(Value::Void));
                 }
@@ -42801,7 +42927,7 @@ impl<H: Host> Runtime<'_, H> {
                 .jar_method_owner(class, "getMaxStackSize", "()I")
                 .is_some()
             {
-                let before = self.host.counted_unknown_calls();
+                let before = self.host.neutral_answers();
                 let max_val = self.call_virtual(
                     jdk_call::Site::Virtual,
                     "net/minecraft/world/Container",
@@ -42810,7 +42936,7 @@ impl<H: Host> Runtime<'_, H> {
                     receiver,
                     &[],
                 )?;
-                if self.host.counted_unknown_calls() != before {
+                if self.host.neutral_answers() != before {
                     let _ = self.host.unknown_operand_call(effective_ref);
                     return Ok(Some(Value::Void));
                 }
@@ -43030,6 +43156,7 @@ impl<H: Host> Runtime<'_, H> {
         // An execution's first frame: no earlier throw can be caught in it.
         if self.depth == 0 {
             jar_throwables::start_execution();
+            self.host.carry_order_read(None);
         }
         let frame_id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.wrapping_add(1);
@@ -44270,7 +44397,7 @@ impl<H: Host> Runtime<'_, H> {
         // the token. A baseline taken after that count would hide it, so
         // `finish_invoke_dispatch` would skip the reachable taint and leave
         // the sub-list's parent exact after the callee cleared it (#603 F1).
-        let unknown_before = self.host.counted_unknown_calls();
+        let unknown_before = self.host.neutral_answers();
         let method_unknown_before = self.counted_boundary_calls(&r, op, receiver.as_ref());
         // A call that may move a host collection's `modCount`
         // (`mod_count.rs`), checked and noted around the dispatch.
@@ -44327,13 +44454,18 @@ impl<H: Host> Runtime<'_, H> {
                 }
             };
         }
-        // An identity-backed `newSetFromMap` set handed to `removeAll`,
-        // `retainAll`, `Collections.disjoint` or a view factory: counted,
-        // never looked up by value (`count_identity_set_operand`).
+        // Calls counted for an order they show: a fastutil collection's, or an
+        // identity set's (`fastutil_order.rs`). One step for both: every arm here
+        // grows this frame, which a deep jar call still needs stack for.
         if dispatched.is_none()
             && let Some(value) = invoke_or_catch!(
                 at,
-                self.count_identity_set_operand(&r, receiver.as_ref(), &args)
+                self.count_order_operands(
+                    &r,
+                    receiver.as_ref(),
+                    &args,
+                    anchor_replacement.is_some()
+                )
             )
         {
             dispatched = Some(value);
@@ -45579,7 +45711,7 @@ impl<H: Host> Runtime<'_, H> {
     ) {
         match result {
             Ok(answer) => {
-                if self.host.counted_unknown_calls() > unknown_before {
+                if self.host.neutral_answers() > unknown_before {
                     self.post_dispatch_counted_taint(target, false, true, receiver, args, answer);
                 }
                 self.invalidate_static_graph_after_known_call(unknown_before, args);
@@ -45602,7 +45734,7 @@ impl<H: Host> Runtime<'_, H> {
         args: &[Value],
         unknown_before: usize,
     ) {
-        if self.host.counted_unknown_calls() > unknown_before {
+        if self.host.neutral_answers() > unknown_before {
             self.post_dispatch_counted_taint(
                 r,
                 jar_body,
@@ -45637,7 +45769,7 @@ impl<H: Host> Runtime<'_, H> {
         // Jar bodies visit their own boundaries; a nested count alone does
         // not make the enclosing model opaque. Keep #705's result marking
         // after taint so an unknown reference cannot hide its mutation edges.
-        if self.host.counted_unknown_calls() > unknown_before {
+        if self.host.neutral_answers() > unknown_before {
             self.post_dispatch_counted_taint(
                 r,
                 jar_body,
@@ -45714,7 +45846,7 @@ impl<H: Host> Runtime<'_, H> {
                 return Err(error);
             }
         };
-        if self.host.counted_unknown_calls() > unknown_before {
+        if self.host.neutral_answers() > unknown_before {
             self.post_dispatch_counted_taint(
                 &call_site,
                 true,

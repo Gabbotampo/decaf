@@ -210,6 +210,7 @@ impl<H: Host> Runtime<'_, H> {
                 frame: None,
             });
         }
+        self.check_iterator_copy(&marker)?;
         // A fail-fast iterator checks `modCount` as its JDK class does
         // (`iteration_guard.rs`).
         if let Some(answer) = self.guarded_for_each_remaining(r, it, &action)? {
@@ -243,6 +244,8 @@ impl<H: Host> Runtime<'_, H> {
                 self.host.unknown_operand_call(r)?;
             }
         }
+        // A change the action made shows in Java's walk of the live set.
+        self.check_iterator_copy(&marker)?;
         Ok(Some(Value::Void))
     }
 
@@ -295,7 +298,7 @@ impl<H: Host> Runtime<'_, H> {
         counted_before: usize,
     ) -> Result<(), NativeError> {
         if crate::host_jdk_constant::predicate_text(callback).is_some()
-            && self.host.counted_unknown_calls() > counted_before
+            && self.host.neutral_answers() > counted_before
         {
             return Err(NativeError::Metadata(crate::jdk_call::ABANDONED.into()));
         }
@@ -322,7 +325,7 @@ impl<H: Host> Runtime<'_, H> {
         // answer (an input with a supplementary character) goes to the host as
         // the `test` call it is, so it is counted rather than read as "false".
         if crate::host_jdk_constant::predicate_text(callback).is_some() {
-            let counted = self.host.counted_unknown_calls();
+            let counted = self.host.neutral_answers();
             let answer =
                 match self.invoke_regex(&call, Some(callback), std::slice::from_ref(value))? {
                     Some(answer) => answer,

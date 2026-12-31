@@ -330,6 +330,11 @@ impl<H: Host> Runtime<'_, H> {
         method: &str,
     ) -> Result<String, NativeError> {
         refuse_unknown_value(value)?;
+        // Also a collection that is concatenated or nested in another, which no
+        // call names (`fastutil_order.rs`).
+        if self.fastutil_order_unknown(value) {
+            self.host.count_order_read(&object_to_string())?;
+        }
         if self
             .uncertain_reachable(value, &object_to_string())
             .is_some()

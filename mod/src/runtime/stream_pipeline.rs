@@ -263,8 +263,9 @@ enum Terminal {
     Array(Value, usize),
     /// `forEach`: the consumer and its interface.
     Each(Value, String),
-    /// `findFirst`/`findAny`.
-    Find(Option<Value>),
+    /// `findFirst`/`findAny`, and whether a source that fed it has an order the
+    /// host does not keep (`fastutil_order.rs`).
+    Find(Option<Value>, bool),
     /// `anyMatch` (`Some(true)` stops), `allMatch`/`noneMatch` (`Some(false)`
     /// on the deciding element): the predicate, its interface, the kind and
     /// the answer once decided.
@@ -348,16 +349,22 @@ struct ArraySource {
     from: usize,
 }
 
-/// A stream over a map view's copy, or over a skip list set: what the map (or
-/// the set) was when it was made.
+/// A stream over a map view's copy, over a skip list set or over an unordered
+/// fastutil collection: what the map (or the set) was when it was made.
 #[derive(Clone, Debug)]
-struct ViewOrigin {
+pub struct ViewOrigin {
     /// The elements are a skip list set's, or the `keySet()` of a map that
     /// keeps its keys sorted.
     sorted_keys: bool,
-    map: Value,
+    /// An unordered fastutil collection, itself or behind a map view: a change
+    /// is an order read, and a pulled iterator checks for it as a push does.
+    fastutil: bool,
+    pub(crate) map: Value,
     stamp: crate::runtime::mod_count::ModStamp,
-    entries: Vec<Value>,
+    /// The host's generation of `map`'s list then: while it stands, nothing
+    /// was written and the entries need not be compared.
+    generation: Option<u64>,
+    pub(crate) entries: Vec<Value>,
 }
 
 /// The JDK collections whose spliterators bind late and check `modCount`.
@@ -999,7 +1006,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             let origin = ViewOrigin {
                 sorted_keys: self.host.view_copy_kind(source).as_deref() == Some("keySet")
                     && self.is_sorted_collection(&sorted),
+                fastutil: self.fastutil_stream_can_change(&map),
                 stamp: self.capture_mod_count(&map),
+                generation: self.copy_generation(&map),
                 entries: crate::runtime::runtime_collection_values(self.host, &map).unwrap_or_default(),
                 map,
             };
@@ -1011,11 +1020,20 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         if self.is_skip_list(collection) {
             let origin = ViewOrigin {
                 sorted_keys: true,
+                fastutil: false,
                 stamp: self.capture_mod_count(collection),
+                generation: self.copy_generation(collection),
                 entries: crate::runtime::runtime_collection_values(self.host, collection)
                     .unwrap_or_default(),
                 map: collection.clone(),
             };
+            self.pipelines.view_origins.insert(marker.clone(), origin);
+            return;
+        }
+        // An unordered fastutil collection's spliterator reads it as it is at
+        // the terminal, or fails there: a change before that is counted.
+        if self.fastutil_stream_can_change(collection) {
+            let origin = self.fastutil_origin(collection);
             self.pipelines.view_origins.insert(marker.clone(), origin);
             return;
         }
@@ -1181,6 +1199,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 {
                     entry.values = values;
                 }
+                // A copy that is not bound here: a change since it was made
+                // is counted, each side of a concatenation included.
+                self.check_view_origin(&marker)?;
                 if let Some(origin) = self.pipelines.origins.get(&marker).cloned() {
                     let values = self.origin_items(&origin)?;
                     if let Some(entry) = self.streams.get_mut(&marker) {
@@ -1412,7 +1433,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     ) -> Result<Value, NativeError> {
         match sam(interface) {
             Some((name, descriptor)) => {
-                let counted = self.host.counted_unknown_calls();
+                let counted = self.host.neutral_answers();
                 let answer = self.call_virtual(
                     crate::runtime::jdk_call::Site::Interface,
                     interface,
@@ -1694,8 +1715,6 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 self.consume(stream)?;
                 self.bind_sources(stream)?;
                 if let Some(size) = self.exact_size(stream)? {
-                    let root = self.root(stream);
-                    self.check_view_origin(&root)?;
                     self.count_parallel(stream)?;
                     return Ok(Some(Value::Long(size)));
                 }
@@ -1707,7 +1726,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 | "()Ljava/util/OptionalInt;"
                 | "()Ljava/util/OptionalLong;"
                 | "()Ljava/util/OptionalDouble;",
-            ) => Terminal::Find(None),
+            ) => Terminal::Find(None, false),
             ("reduce", "(Ljava/util/function/BinaryOperator;)Ljava/util/Optional;")
             | (
                 "reduce",
@@ -1806,7 +1825,9 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 Value::Int(i32::from(decided.unwrap_or(kind != Match::Any)))
             }
             Terminal::Count(n) => Value::Long(n),
-            Terminal::Find(found) | Terminal::Reduce(_, _, found) => match found {
+            // The order picks which element was met first.
+            Terminal::Find(Some(_), true) => return self.counted_unknown(r).map(Some),
+            Terminal::Find(found, _) | Terminal::Reduce(_, _, found) => match found {
                 Some(Value::Ref(None)) => return Err(npe()),
                 Some(value) => match primitive_optional(&r.descriptor, value) {
                     Some(optional) => optional,
@@ -1960,7 +1981,6 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         }
         self.bind_sources(&marker)?;
         if let Some(values) = self.streams.get(&marker).map(|entry| entry.values.clone()) {
-            self.check_view_origin(&marker)?;
             if let Some(origin) = self.pipelines.origins.get(&marker).cloned()
                 && let Some(expected) = origin.sub_list_expected
             {
@@ -2079,7 +2099,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             || stages.iter().any(|stage| matches!(stage, Stage::Limit(_)))
             || match &terminal {
                 // `WrappingSpliterator` pulls one element at a time.
-                Terminal::Find(_) | Terminal::Match { .. } | Terminal::Wrap(..) => true,
+                Terminal::Find(..) | Terminal::Match { .. } | Terminal::Wrap(..) => true,
                 Terminal::Forward(outer, _) => self
                     .pipelines
                     .drives
@@ -2095,6 +2115,16 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         {
             self.bind_sources(marker)?;
         }
+        let mut terminal = terminal;
+        if let Source::Values(marker) = &source
+            && self
+                .streams
+                .get(marker)
+                .and_then(|entry| entry.origin.as_ref())
+                .is_some_and(|collection| self.fastutil_order_unknown(collection))
+        {
+            self.mark_unordered_find(&mut terminal);
+        }
         let id = self.pipelines.next_drive;
         self.pipelines.next_drive += 1;
         self.pipelines.drives.insert(
@@ -2107,6 +2137,23 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             },
         );
         Ok((source, id))
+    }
+
+    /// Tell the `findFirst`/`findAny` that `terminal` is, or forwards into, that
+    /// a source of unknown order feeds it.
+    fn mark_unordered_find(&mut self, terminal: &mut Terminal) {
+        let mut outer = match terminal {
+            Terminal::Find(_, unordered) => return *unordered = true,
+            Terminal::Forward(outer, _) | Terminal::Wrap(outer, ..) => *outer,
+            _ => return,
+        };
+        while let Some(drive) = self.pipelines.drives.get_mut(&outer) {
+            match &mut drive.terminal {
+                Terminal::Find(_, unordered) => return *unordered = true,
+                Terminal::Forward(next, _) | Terminal::Wrap(next, ..) => outer = *next,
+                _ => return,
+            }
+        }
     }
 
     /// The sink chain's `begin(spliterator.getExactSizeIfKnown())`
@@ -2224,21 +2271,86 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     /// A stream over a map view's copy whose map was written to since the
     /// stream was made: the JDK's view would have seen the change (and its
     /// iterator failed fast), the copy did not. Counted.
-    fn check_view_origin(&mut self, marker: &str) -> Result<(), NativeError> {
-        let Some(origin) = self.pipelines.view_origins.get(marker).cloned() else {
-            return Ok(());
+    pub(crate) fn check_view_origin(&mut self, marker: &str) -> Result<(), NativeError> {
+        match self.pipelines.view_origins.get(marker).cloned() {
+            Some(origin) => self.check_copy(&origin),
+            None => Ok(()),
+        }
+    }
+
+    fn copy_generation(&self, map: &Value) -> Option<u64> {
+        self.host.collection_generation(expect_ref(map)?)
+    }
+
+    /// The stream iterator `key` hands out the host's copy of a fastutil
+    /// collection, which Java reads live, also in a later invocation: a change
+    /// since the stream was made is counted at each read.
+    pub(crate) fn check_iterator_copy(&mut self, key: &str) -> Result<(), NativeError> {
+        match self.host.iterator_view_origin(key) {
+            Some(origin)
+                if origin.generation.is_none()
+                    || self.copy_generation(&origin.map) != origin.generation =>
+            {
+                self.check_copy(&origin)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What the unordered fastutil collection `collection` holds now.
+    fn fastutil_origin(&mut self, collection: &Value) -> ViewOrigin {
+        ViewOrigin {
+            sorted_keys: false,
+            fastutil: true,
+            stamp: self.capture_mod_count(collection),
+            generation: self.copy_generation(collection),
+            entries: crate::runtime::runtime_collection_values(self.host, collection).unwrap_or_default(),
+            map: collection.clone(),
+        }
+    }
+
+    /// Record on the host iterator `key` the copy it walks of the unordered
+    /// fastutil collection `collection`, which fastutil's iterator reads live.
+    pub(crate) fn keep_live_copy(&mut self, key: &str, collection: &Value) {
+        let origin = Arc::new(self.fastutil_origin(collection));
+        self.host.set_iterator_view_origin(key, origin);
+    }
+
+    /// Record on the host iterator `key` the fastutil copy that `stream`, a
+    /// bare source, hands out.
+    pub(crate) fn keep_iterator_copy(&mut self, key: &str, stream: &Value) {
+        let Some(Ok((Source::Values(marker), _))) =
+            expect_ref(stream).map(|stream| self.chain(stream))
+        else {
+            return;
         };
+        if let Some(origin) = self.pipelines.view_origins.get(&marker)
+            && origin.fastutil
+        {
+            let origin = Arc::new(origin.clone());
+            self.host.set_iterator_view_origin(key, origin);
+        }
+    }
+
+    fn check_copy(&mut self, origin: &ViewOrigin) -> Result<(), NativeError> {
         let entries = crate::runtime::runtime_collection_values(self.host, &origin.map)?;
         if self.capture_mod_count(&origin.map) != origin.stamp
             || !crate::runtime::same_items(&entries, &origin.entries)
         {
             let map = expect_ref(&origin.map).map_or("", String::as_str);
             let class = crate::runtime::jar_object::marker_class_or_text(map);
-            self.host.unknown_operand_call(&MethodRef {
+            let r = MethodRef {
                 owner: class.to_owned(),
                 name: "spliterator".into(),
                 descriptor: "()Ljava/util/Spliterator;".into(),
-            })?;
+            };
+            // What a late read of an unordered fastutil collection hands out
+            // stays with the jar, as any order read does.
+            if origin.fastutil {
+                self.host.count_order_read(&r)?;
+            } else {
+                self.host.unknown_operand_call(&r)?;
+            }
         }
         Ok(())
     }
@@ -2458,7 +2570,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             }
         }
         match &drive.terminal {
-            Terminal::Find(found) => found.is_some(),
+            Terminal::Find(found, _) => found.is_some(),
             Terminal::Match { decided, .. } => decided.is_some(),
             Terminal::Forward(outer, next) => self.cancelled(*outer, *next),
             _ => false,
@@ -2728,7 +2840,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 let (consumer, interface) = (consumer.clone(), interface.clone());
                 self.call_sam(&interface, &consumer, &[value])?;
             }
-            Terminal::Find(found) => {
+            Terminal::Find(found, _) => {
                 if found.is_none() {
                     *found = Some(value);
                 }

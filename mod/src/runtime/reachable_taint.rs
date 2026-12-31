@@ -59,7 +59,7 @@ impl<H: Host> Runtime<'_, H> {
         before: usize,
         args: &[Value],
     ) {
-        if self.host.counted_unknown_calls() == before
+        if self.host.neutral_answers() == before
             && args
                 .iter()
                 .any(|v| matches!(v, Value::Host(_) | Value::Ref(Some(_))))
@@ -130,7 +130,7 @@ impl<H: Host> Runtime<'_, H> {
         op: u8,
         receiver: Option<&Value>,
     ) -> usize {
-        if self.host.counted_unknown_calls() == 0 {
+        if self.host.neutral_answers() == 0 {
             return 0;
         }
         let direct = self.host.counted_unknown_method_calls(r);

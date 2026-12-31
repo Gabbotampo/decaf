@@ -1115,9 +1115,11 @@ fn heap_bytes(heap: &JavaHeap, host: &StdHost) -> usize {
                 .iter()
                 .map(|(key, source)| key.len() + source.len()),
         )
-        .chain(host.iterators.iter().map(|(key, entry)| {
-            key.len() + values(&entry.values) + entry.origin.as_ref().map_or(0, value_bytes)
-        }))
+        .chain(
+            host.iterators
+                .iter()
+                .map(|(key, entry)| key.len() + entry.held().map(value_bytes).sum::<usize>()),
+        )
         .chain(host.component_states.iter().map(|(key, state)| {
             key.len()
                 + serde_json::Value::Object(state.base.clone())
@@ -1788,7 +1790,7 @@ fn has_live_shape_probe(heap: &JavaHeap, host: &StdHost, extra: &[String]) -> bo
         || host
             .iterators
             .values()
-            .flat_map(|entry| entry.values.iter().chain(entry.origin.iter()))
+            .flat_map(crate::HostIterator::held)
             .any(value_has_shape_probe)
         || host.iterator_last.values().any(value_has_shape_probe)
         || host
@@ -1993,7 +1995,7 @@ pub(crate) fn collect(heap: &mut JavaHeap, host: &mut StdHost, extra: &[String])
             }
             for (key, entry) in &host.iterators {
                 if !collectable.contains(key.as_str()) {
-                    for value in entry.values.iter().chain(entry.origin.iter()) {
+                    for value in entry.held() {
                         visit_value_texts(value, |t| roots.push(t));
                     }
                 }
@@ -2081,11 +2083,8 @@ pub(crate) fn collect(heap: &mut JavaHeap, host: &mut StdHost, extra: &[String])
             if src & SRC_ITERATORS != 0
                 && let Some(entry) = host.iterators.get(marker)
             {
-                for value in &entry.values {
+                for value in entry.held() {
                     trace_value(value);
-                }
-                if let Some(origin) = &entry.origin {
-                    trace_value(origin);
                 }
             }
             if src & SRC_ITER_LAST != 0
@@ -3456,6 +3455,8 @@ mod tests {
             "dfu_codec_callback_roots",
             "dfu_codec_refusals",
             "unknown_host_calls",
+            "order_reads",
+            "order_read",
             "nondeterministic",
             "strict_unknown_host_calls",
             "emit_unknown_value_markers",
