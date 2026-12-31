@@ -41980,6 +41980,11 @@ impl<H: Host> Runtime<'_, H> {
         let Some(receiver) = receiver else {
             return Ok(None);
         };
+        // A `super.toString()` into a jar class that declares it, or inherits it
+        // from one, runs that method, not the collection printer.
+        if self.class_declares_to_string(&r.owner) {
+            return Ok(None);
+        }
         Ok(self
             .collection_to_string(receiver, is_map_owner(&r.owner), class, method)?
             .map(|text| Value::Ref(Some(text))))
@@ -42082,7 +42087,13 @@ impl<H: Host> Runtime<'_, H> {
     /// collection it extends.
     pub(crate) fn jar_declares_to_string(&self, value: &Value) -> bool {
         self.jar_object_class(value)
-            .and_then(|class| self.member_owner(&class, "toString", "()Ljava/lang/String;"))
+            .is_some_and(|class| self.class_declares_to_string(&class))
+    }
+
+    /// Whether `class`, or a jar superclass of it, is a jar class that declares
+    /// `toString()`.
+    fn class_declares_to_string(&self, class: &str) -> bool {
+        self.member_owner(class, "toString", "()Ljava/lang/String;")
             // A jar may ship fastutil itself.
             .is_some_and(|(owner, jar_owned)| {
                 jar_owned && library_dispatch::fastutil_kind(&owner).is_none()

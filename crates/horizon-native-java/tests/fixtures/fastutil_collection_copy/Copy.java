@@ -42,6 +42,7 @@ import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lib.Init;
@@ -99,6 +100,28 @@ public class Copy {
         @Override
         public String toString() {
             return "T" + super.toString();
+        }
+    }
+
+    /** A {@code super.toString()} below runs the jar superclass's method. */
+    static class Twice extends Counting {
+        @Override
+        public String toString() {
+            return "Twice " + super.toString();
+        }
+    }
+
+    static class Between extends Named {
+    }
+
+    static class Below extends Between {
+        String own() {
+            return super.toString();
+        }
+
+        String ownRef() {
+            Supplier<String> text = super::toString;
+            return text.get();
         }
     }
 
@@ -163,6 +186,16 @@ public class Copy {
     public static String ownTextView() {
         Set<String> view = Collections.unmodifiableSet(withA(new Named()));
         return texts(view) + " " + nestedTexts(view);
+    }
+
+    public static String superIntoOwnText() {
+        Set<String> set = withA(new Twice());
+        return texts(set) + " " + nestedTexts(set);
+    }
+
+    public static String superIntoInheritedText() {
+        Below set = withA(new Below());
+        return set.own() + " " + set.ownRef() + " " + new Below().own();
     }
 
     public static String boolsFromMethodRefs() {
