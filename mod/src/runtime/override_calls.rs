@@ -130,8 +130,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
                 SetEquals::Sized
             };
         }
-        let wrapped = self.host.synchronized_wrapped(value);
-        let value = wrapped.as_ref().unwrap_or(value);
+        let value = &self.unwrapped(value);
         if self.host.is_chm_set(value) || self.host.is_new_key_set(value) {
             return SetEquals::Walked;
         }
@@ -145,10 +144,30 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         }
     }
 
+    /// `value` without its unmodifiable and synchronized wrappers: the
+    /// collection whose `equals` theirs runs.
+    fn unwrapped(&self, value: &Value) -> Value {
+        let mut value = value.clone();
+        loop {
+            if let Some(inner) = self.host.synchronized_wrapped(&value) {
+                value = inner;
+                continue;
+            }
+            let Some(marker) = expect_ref(&value) else {
+                return value;
+            };
+            let behind = self.behind_unmodifiable(marker);
+            if behind == *marker {
+                return value;
+            }
+            value = jar_object::stored_value(&behind);
+        }
+    }
+
     /// Whether `map` is a `ConcurrentHashMap` or a skip list map.
     fn concurrent_map(&self, map: &Value) -> bool {
         matches!(
-            self.host_collection_class(map).as_deref(),
+            self.host_collection_class(&self.unwrapped(map)).as_deref(),
             Some(
                 "java/util/concurrent/ConcurrentHashMap"
                     | "java/util/concurrent/ConcurrentSkipListMap"
@@ -158,7 +177,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
 
     /// The kind of the collection or map `value` is or extends, fastutil's
     /// included.
-    pub(crate) fn content_kind(&self, value: &Value) -> Option<CollectionKind> {
+    fn content_kind(&self, value: &Value) -> Option<CollectionKind> {
         self.host_collection_kind(value).or_else(|| {
             Some(match self.fastutil_collection_kind(value)? {
                 "map" => CollectionKind::Map,
@@ -171,10 +190,10 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
     /// The map view behind `value` and its unmodifiable or synchronized
     /// wrappers: its kind and its map.
     fn map_view(&self, value: &Value) -> Option<(String, Value)> {
-        let wrapped = self.host.synchronized_wrapped(value);
-        let marker = self.behind_unmodifiable(expect_ref(wrapped.as_ref().unwrap_or(value))?);
-        let kind = self.host.view_copy_kind(&marker)?;
-        let source = self.host.view_copy_source(&marker)?;
+        let value = self.unwrapped(value);
+        let marker = expect_ref(&value)?;
+        let kind = self.host.view_copy_kind(marker)?;
+        let source = self.host.view_copy_source(marker)?;
         let map = self.root_map_of_view(jar_object::stored_value(&source)).0;
         Some((kind, map))
     }
@@ -284,9 +303,27 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
                     || (same_len || reads != SetEquals::Sized)
                         && reads.walks().iter().any(|name| has(&theirs, name))
             }
-            // A concurrent map walks and looks up, asking no size.
+            // A concurrent map asks no size, and `get` only for a key of its
+            // own. A skip list map walks the argument first. A
+            // `ConcurrentHashMap` walks it only once every key was found, which
+            // a plain hash map with fewer keys cannot do.
             CollectionKind::Map if self.concurrent_map(a) => {
-                has(&theirs, "get") || has(&theirs, "entrySet")
+                let looks_up_first = self.host_collection_class(&self.unwrapped(a)).as_deref()
+                    == Some("java/util/concurrent/ConcurrentHashMap");
+                let short = looks_up_first
+                    && theirs.as_ref().is_some_and(|(base, _)| {
+                        matches!(
+                            base.as_str(),
+                            "java/util/HashMap"
+                                | "java/util/LinkedHashMap"
+                                | "java/util/concurrent/ConcurrentHashMap"
+                        )
+                    })
+                    && matches!(
+                        (len, self.host.collection_len(b)),
+                        (Some(mine), Some(theirs)) if theirs < mine
+                    );
+                len != Some(0) && has(&theirs, "get") || has(&theirs, "entrySet") && !short
             }
             CollectionKind::Map => {
                 let entries = same_len && len != Some(0);

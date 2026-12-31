@@ -80,7 +80,7 @@ fn picks_by_order(name: &str) -> bool {
 
 /// What a call does with the elements of one of its unordered collections.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Reading {
+enum Reading {
     /// No element code runs and no order shows.
     Nothing,
     /// One key is looked up or written.
@@ -93,7 +93,7 @@ pub(crate) enum Reading {
 
 /// What the member `name` of an unordered collection does with it. A member not
 /// named here shows the order.
-pub(crate) fn receiver_reading(name: &str, values_view: bool) -> Reading {
+fn receiver_reading(name: &str, values_view: bool) -> Reading {
     // fastutil's primitive forms: `getInt`, `removeBoolean`, `addObject`.
     let base = [
         "Object",
@@ -257,7 +257,7 @@ fn one_kind(values: &[Value]) -> bool {
 
 impl<H: crate::runtime::Host> Runtime<'_, H> {
     /// The fastutil class `value` is or extends.
-    pub(crate) fn fastutil_class(&self, value: &Value) -> Option<String> {
+    fn fastutil_class(&self, value: &Value) -> Option<String> {
         let mut class = jar_object::marker_class(expect_ref(value)?)?;
         for _ in 0..MAX_SUPERCLASS_WALK {
             if class.starts_with("it/unimi/dsi/fastutil/") {
@@ -284,7 +284,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
     }
 
     /// Whether `value` is the `kind` view of a map (`values`, `entrySet`).
-    pub(crate) fn is_view(&self, value: &Value, kind: &str) -> bool {
+    fn is_view(&self, value: &Value, kind: &str) -> bool {
         expect_ref(value)
             .and_then(|marker| self.host.view_copy_kind(&self.behind_unmodifiable(marker)))
             .is_some_and(|view| view == kind)
@@ -317,7 +317,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
     }
 
     /// The collection a view or wrapper reads, else `value`.
-    pub(crate) fn viewed_collection(&self, value: &Value) -> Value {
+    fn viewed_collection(&self, value: &Value) -> Value {
         let inner = match expect_ref(value) {
             Some(marker) => jar_object::stored_value(&self.behind_unmodifiable(marker)),
             None => return value.clone(),
@@ -703,7 +703,6 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         if let Some(answer) = self.count_skipped_overrides(r, receiver, args)? {
             return Ok(Some(answer));
         }
-        self.count_fastutil_lookup(r, receiver, args)?;
         // The values before the names: most calls are given no such collection.
         let own = receiver.and_then(|value| self.unordered_fastutil(value));
         let given: Vec<(usize, (Value, usize))> = args

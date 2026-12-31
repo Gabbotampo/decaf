@@ -1,11 +1,5 @@
 package demo;
 
-import it.unimi.dsi.fastutil.doubles.DoubleArrayList;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.objects.ObjectBigArrayBigList;
-import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Object2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2ObjectAVLTreeMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
@@ -930,32 +924,6 @@ public class Probe {
     public static String sizedHashReference() {
         java.util.function.Predicate<Object> same = new HashSet<>(List.of(KEYS))::equals; Set<String> other = two(new SizedArg()); return called(same.test(other));
     }
-    public static String fastPutAll() {
-        Map<Object, Integer> m = new Object2ObjectOpenHashMap<>(), other = new HashMap<>(); m.put(openSet(), 1); other.put(openSet(), 2); m.putAll(other); return String.valueOf(m.size());
-    }
-
-    // A fastutil collection as an element or a key.
-    public static String fastElement() {
-        List<Object> list = new ArrayList<>(); list.add(openSet()); return list.contains(openSet()) + " " + list.indexOf(openSet()) + " " + list.contains(new HashSet<>(List.of(KEYS))) + " " + list.remove(openSet()) + " " + list.size();
-    }
-    public static String fastKey() {
-        Map<Object, Integer> m = new HashMap<>(); m.put(openSet(), 1); return m.get(openSet()) + " " + m.containsKey(new HashSet<>(List.of(KEYS))) + " " + m.put(openSet(), 2) + " " + m.size();
-    }
-    public static String fastSetElement() {
-        Set<Object> s = new HashSet<>(); s.add(openSet()); return s.add(openSet()) + " " + s.contains(openSet()) + " " + s.size();
-    }
-    public static String fastMapKeyed() {
-        Map<Object, Integer> m = new HashMap<>(); m.put(open(), 1); return String.valueOf(m.get(fill(new HashMap<>())));
-    }
-    public static String fastKeyInFastMap() {
-        Map<Object, Integer> m = new Object2ObjectOpenHashMap<>(); m.put(openSet(), 1); return m.get(openSet()) + " " + m.containsKey(openSet());
-    }
-    public static String sameFastKeyInFastMap() {
-        Map<Object, Integer> m = new Object2ObjectOpenHashMap<>(); Set<String> key = openSet(); m.put(key, 1); return m.get(key) + " " + m.containsKey(key);
-    }
-    public static String referenceFastKey() {
-        Map<Object, Integer> m = new Reference2ObjectOpenHashMap<>(); m.put(openSet(), 1); return m.get(openSet()) + " " + m.containsKey(openSet());
-    }
 
     // Sets that compare by `containsAll` both ways ask no size.
     static final class LyingArg extends HashSet<String> {
@@ -998,83 +966,46 @@ public class Probe {
         Set<String> f = two(new ObjectOpenHashSet<>()); return called(f.equals(new TwoSet()));
     }
 
-    // A fastutil primitive list compares another one by `==`, any other by the boxes.
-    record Doubles(DoubleArrayList x) {}
-    static DoubleArrayList doubles(double value) {
-        DoubleArrayList list = new DoubleArrayList(); list.add(value); return list;
+    // A wrapper's `equals` is that of the set or map behind it.
+    public static String wrappedSkipSetLying() {
+        Set<String> k = Collections.unmodifiableSet(single(new java.util.concurrent.ConcurrentSkipListSet<>())); Set<String> other = single(new LyingArg()); return called(k.equals(other));
     }
-    public static String nanLists() {
-        DoubleArrayList a = doubles(Double.NaN), b = doubles(Double.NaN); List<Object> l = new ArrayList<>(); l.add(a);
-        return Objects.equals(a, b) + " " + l.contains(b) + " " + new Doubles(a).equals(new Doubles(b));
+    public static String wrappedNewKeySetLying() {
+        Set<String> k = Collections.unmodifiableSet(single(java.util.concurrent.ConcurrentHashMap.newKeySet())); Set<String> other = single(new LyingArg()); return called(k.equals(other));
     }
-    public static String zeroLists() {
-        DoubleArrayList a = doubles(0.0), b = doubles(-0.0); List<Object> l = new ArrayList<>(); l.add(a);
-        return Objects.equals(a, b) + " " + l.contains(b) + " " + new Doubles(a).equals(new Doubles(b));
-    }
-    public static String boxedDoubleLists() {
-        List<Double> nan = new ArrayList<>(), zero = new ArrayList<>(); nan.add(Double.NaN); zero.add(-0.0);
-        return Objects.equals(doubles(Double.NaN), nan) + " " + Objects.equals(doubles(0.0), zero);
+    public static String twiceWrappedSetSized() {
+        Set<String> k = Collections.unmodifiableSet(Collections.synchronizedSet(single(new java.util.concurrent.ConcurrentSkipListSet<>()))); Set<String> other = single(new SizedArg()); return called(Objects.equals(k, other));
     }
 
-    // A `BigList` is no `List`.
-    static ObjectBigArrayBigList<String> big() {
-        ObjectBigArrayBigList<String> list = new ObjectBigArrayBigList<>(); list.add("x"); return list;
+    // A concurrent map runs the argument's `get` only for a key of its own. A
+    // `ConcurrentHashMap` runs its `entrySet` only when every key was found, a
+    // skip list map always.
+    static final class EntriedMap extends HashMap<String, Integer> {
+        @Override public java.util.Set<Map.Entry<String, Integer>> entrySet() { calls.append("entrySet "); return super.entrySet(); }
     }
-    public static String bigList() {
-        List<String> plain = new ArrayList<>(); plain.add("x"); Map<Object, String> m = new HashMap<>(); m.put(List.of("x"), "v");
-        return Objects.equals(big(), plain) + " " + Objects.equals(plain, big()) + " " + Objects.equals(big(), big()) + " " + m.get(big());
+    static Map<String, Integer> one(Map<String, Integer> map) {
+        map.put("a", 1); calls.setLength(0); return map;
     }
-
-    // Fastutil keys: the key itself is found, only an equal copy is counted.
-    static IntArrayList ints(int... values) {
-        IntArrayList list = new IntArrayList(); for (int value : values) list.add(value); return list;
+    public static String chmEmptyGetArgument() {
+        Map<String, Integer> other = asked(new GetMap()); return called(new java.util.concurrent.ConcurrentHashMap<String, Integer>().equals(other));
     }
-    public static String storedListKeys() {
-        Object2ObjectOpenHashMap<IntArrayList, String> m = new Object2ObjectOpenHashMap<>(); List<IntArrayList> keys = new ArrayList<>();
-        for (int i = 0; i < 20; i++) { IntArrayList key = ints(i); keys.add(key); m.put(key, "v" + i); }
-        StringBuilder out = new StringBuilder(); for (IntArrayList key : keys) out.append(m.get(key));
-        return out + " " + m.containsKey(ints(99)) + " " + m.get(ints(1, 2));
+    public static String chmShortEntriesArgument() {
+        Map<String, Integer> m = one(new java.util.concurrent.ConcurrentHashMap<>()), other = new EntriedMap(); calls.setLength(0); return called(m.equals(other));
     }
-    public static String copiedListKey() {
-        Object2ObjectOpenHashMap<IntArrayList, String> m = new Object2ObjectOpenHashMap<>(); m.put(ints(5), "a"); return String.valueOf(m.get(ints(5)));
+    public static String chmEntriesArgument() {
+        Map<String, Integer> m = one(new java.util.concurrent.ConcurrentHashMap<>()), other = one(new EntriedMap()); return called(m.equals(other));
     }
-    static Object2IntOpenHashMap<IntArrayList> counts() {
-        Object2IntOpenHashMap<IntArrayList> m = new Object2IntOpenHashMap<>(); m.put(ints(5), 5); return m;
+    public static String chmEmptyEntriesArgument() {
+        Map<String, Integer> other = new EntriedMap(); calls.setLength(0); return called(new java.util.concurrent.ConcurrentHashMap<String, Integer>().equals(other));
     }
-    public static String copyGetInt() {
-        return String.valueOf(counts().getInt(ints(5)));
+    public static String skipShortEntriesArgument() {
+        Map<String, Integer> m = one(new java.util.concurrent.ConcurrentSkipListMap<>()), other = new EntriedMap(); calls.setLength(0); return called(m.equals(other));
     }
-    public static String copyAddTo() {
-        Object2IntOpenHashMap<IntArrayList> m = counts(); m.addTo(ints(5), 1); return String.valueOf(m.size());
+    public static String skipEmptyGetArgument() {
+        Map<String, Integer> other = asked(new GetMap()); return called(new java.util.concurrent.ConcurrentSkipListMap<String, Integer>().equals(other));
     }
-    public static String copyRemoveInt() {
-        return String.valueOf(counts().removeInt(ints(5)));
-    }
-    public static String copyGetBoolean() {
-        Object2BooleanOpenHashMap<IntArrayList> m = new Object2BooleanOpenHashMap<>(); m.put(ints(5), true); return String.valueOf(m.getBoolean(ints(5)));
-    }
-    public static String copyToReferenceValue() {
-        Object2ReferenceOpenHashMap<IntArrayList, String> m = new Object2ReferenceOpenHashMap<>(); m.put(ints(5), "a"); return m.get(ints(5)) + " " + m.containsKey(ints(5));
-    }
-    public static String copyValueOfReferenceKeys() {
-        Reference2ObjectOpenHashMap<String, IntArrayList> m = new Reference2ObjectOpenHashMap<>(); m.put("a", ints(5)); return String.valueOf(m.containsValue(ints(5)));
-    }
-    public static String heldListElement() {
-        ObjectArrayList<IntArrayList> l = new ObjectArrayList<>(); IntArrayList first = ints(5), second = ints(5); l.add(first); l.add(second);
-        return l.contains(second) + " " + l.indexOf(first);
-    }
-    public static String lastListElement() {
-        ObjectArrayList<IntArrayList> l = new ObjectArrayList<>(); IntArrayList first = ints(5), second = ints(5); l.add(first); l.add(second);
-        return String.valueOf(l.lastIndexOf(first));
-    }
-    public static String copiedListMaps() {
-        Object2ObjectOpenHashMap<IntArrayList, String> m = new Object2ObjectOpenHashMap<>(), n = new Object2ObjectOpenHashMap<>();
-        for (int i = 0; i < 20; i++) { m.put(ints(i), "v"); n.put(ints(i), "v"); }
-        boolean same = Objects.equals(m, n); n.put(ints(20), "v"); m.put(ints(21), "v"); return same + " " + Objects.equals(m, n);
-    }
-    public static String laterListElement() {
-        ObjectArrayList<IntArrayList> l = new ObjectArrayList<>(); IntArrayList first = ints(5), second = ints(5); l.add(first); l.add(second);
-        return String.valueOf(l.indexOf(second));
+    public static String wrappedChmEntriesArgument() {
+        Map<String, Integer> m = Collections.unmodifiableMap(new java.util.concurrent.ConcurrentHashMap<String, Integer>()), other = new EntriedMap(); calls.setLength(0); return called(m.equals(other));
     }
 
     public static void main(String[] args) throws Exception {
@@ -1242,15 +1173,7 @@ public class Probe {
         System.out.println("treeKeysSize=" + treeKeysSize());
         System.out.println("quietViews=" + quietViews());
         System.out.println("quietEquals=" + quietEquals());
-        System.out.println("fastElement=" + fastElement());
-        System.out.println("fastKey=" + fastKey());
-        System.out.println("fastSetElement=" + fastSetElement());
-        System.out.println("fastMapKeyed=" + fastMapKeyed());
-        System.out.println("fastKeyInFastMap=" + fastKeyInFastMap());
-        System.out.println("sameFastKeyInFastMap=" + sameFastKeyInFastMap());
-        System.out.println("referenceFastKey=" + referenceFastKey());
         System.out.println("sizedHashReference=" + sizedHashReference());
-        System.out.println("fastPutAll=" + fastPutAll());
         System.out.println("newKeySetLying=" + newKeySetLying());
         System.out.println("skipSetSized=" + skipSetSized());
         System.out.println("newKeySetSized=" + newKeySetSized());
@@ -1261,21 +1184,15 @@ public class Probe {
         System.out.println("skipEntriesContain=" + skipEntriesContain());
         System.out.println("openSetAbstractArgument=" + openSetAbstractArgument());
         System.out.println("skipEntriesRemoveAll=" + skipEntriesRemoveAll());
-        System.out.println("nanLists=" + nanLists());
-        System.out.println("zeroLists=" + zeroLists());
-        System.out.println("boxedDoubleLists=" + boxedDoubleLists());
-        System.out.println("bigList=" + bigList());
-        System.out.println("storedListKeys=" + storedListKeys());
-        System.out.println("copiedListKey=" + copiedListKey());
-        System.out.println("copyGetInt=" + copyGetInt());
-        System.out.println("copyAddTo=" + copyAddTo());
-        System.out.println("copyRemoveInt=" + copyRemoveInt());
-        System.out.println("copyGetBoolean=" + copyGetBoolean());
-        System.out.println("copyToReferenceValue=" + copyToReferenceValue());
-        System.out.println("copyValueOfReferenceKeys=" + copyValueOfReferenceKeys());
-        System.out.println("heldListElement=" + heldListElement());
-        System.out.println("laterListElement=" + laterListElement());
-        System.out.println("lastListElement=" + lastListElement());
-        System.out.println("copiedListMaps=" + copiedListMaps());
+        System.out.println("wrappedSkipSetLying=" + wrappedSkipSetLying());
+        System.out.println("wrappedNewKeySetLying=" + wrappedNewKeySetLying());
+        System.out.println("twiceWrappedSetSized=" + twiceWrappedSetSized());
+        System.out.println("chmEmptyGetArgument=" + chmEmptyGetArgument());
+        System.out.println("chmShortEntriesArgument=" + chmShortEntriesArgument());
+        System.out.println("chmEntriesArgument=" + chmEntriesArgument());
+        System.out.println("chmEmptyEntriesArgument=" + chmEmptyEntriesArgument());
+        System.out.println("skipShortEntriesArgument=" + skipShortEntriesArgument());
+        System.out.println("skipEmptyGetArgument=" + skipEmptyGetArgument());
+        System.out.println("wrappedChmEntriesArgument=" + wrappedChmEntriesArgument());
     }
 }

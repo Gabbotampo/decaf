@@ -167,7 +167,7 @@ impl<H: Host> Runtime<'_, H> {
             Equality::Host => {
                 if crate::runtime::host_jdk_value::uuid_bits_of(value).is_some()
                     || crate::runtime::host_jdk_value::is_uuid_object(value)
-                    || self.content_kind(value).is_some()
+                    || self.host_collection_kind(value).is_some()
                     || object_methods::is_map_entry(value)
                     || self.jar_server_value_key(value).is_some()
                 {

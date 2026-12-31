@@ -109,7 +109,6 @@ mod facade_saved_data;
 mod facade_server;
 mod facade_text;
 mod facade_world;
-mod fastutil_equality;
 mod fastutil_order;
 mod fdlibm;
 mod field_access;
