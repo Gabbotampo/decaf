@@ -78,7 +78,7 @@ fn view_calls(base: &str, view: &str, name: &str, given: bool) -> Vec<&'static s
         // `values()` keeps `Object.equals`.
         ("equals", false) if view != "values" => (true, views.sized == Sized::Walked),
         ("removeAll" | "retainAll" | "disjoint", true) => (true, false),
-        ("size", false) | ("equals" | "<init>", true) => (false, views.sized != Sized::No),
+        ("size", false) | ("equals", true) => (false, views.sized != Sized::No),
         ("isEmpty", false) | ("toArray", false) | ("addAll", true) => {
             (false, views.sized == Sized::Walked)
         }
@@ -134,7 +134,11 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         if self.host.is_chm_set(value) || self.host.is_new_key_set(value) {
             return SetEquals::Walked;
         }
-        match self.host_collection_class(value).as_deref() {
+        let base = self.concrete_subclass_hooks(value).map(|(base, _)| base);
+        match base
+            .or_else(|| self.host_collection_class(value))
+            .as_deref()
+        {
             Some(
                 "java/util/concurrent/ConcurrentSkipListSet"
                 | "java/util/concurrent/ConcurrentHashMap$KeySetView",
@@ -146,7 +150,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
 
     /// `value` without its unmodifiable and synchronized wrappers: the
     /// collection whose `equals` theirs runs.
-    fn unwrapped(&self, value: &Value) -> Value {
+    pub(crate) fn unwrapped(&self, value: &Value) -> Value {
         let mut value = value.clone();
         loop {
             if let Some(inner) = self.host.synchronized_wrapped(&value) {
@@ -198,29 +202,112 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         Some((kind, map))
     }
 
+    /// The view `value` of a jar map: its kind, the map's base class and what
+    /// the jar overrides of it.
+    fn jar_view(&self, value: &Value) -> Option<(String, String, Vec<String>)> {
+        let (view, map) = self.map_view(value)?;
+        let (base, hooks) = self.concrete_subclass_hooks(&map)?;
+        Some((view, base, hooks))
+    }
+
     /// Whether the member `name` runs an override of the map behind the view
     /// `value` that the host does not.
     fn view_skips_override(&self, value: &Value, name: &str, given: bool) -> bool {
-        let Some((view, map)) = self.map_view(value) else {
-            return false;
-        };
-        let Some((base, hooks)) = self.concrete_subclass_hooks(&map) else {
-            return false;
-        };
-        view_calls(&base, &view, name, given)
-            .iter()
-            .any(|call| hooks.iter().any(|hook| hook == call))
+        self.jar_view(value).is_some_and(|(view, base, hooks)| {
+            view_calls(&base, &view, name, given)
+                .iter()
+                .any(|call| hooks.iter().any(|hook| hook == call))
+        })
     }
 
-    /// Whether `a.equals(b)` is `AbstractSet.equals` of two sets, which
-    /// [`Self::abstract_set_equals`] runs, the argument's own `size` and
-    /// `iterator` included. Other sets compare otherwise ([`SetEquals`]), and
-    /// a jar receiver may do anything.
+    /// Whether `new owner(value)` asks an overridden `size` of the map behind
+    /// the view `value`, as Java 25 does.
+    fn constructor_skips_override(&self, owner: &str, value: &Value) -> bool {
+        self.jar_view(value).is_some_and(|(_, base, hooks)| {
+            let sized = views_of(&base).sized;
+            let asks = match owner {
+                // These copy by `toArray`,
+                "java/util/ArrayList"
+                | "java/util/LinkedList"
+                | "java/util/Vector"
+                | "java/util/PriorityQueue"
+                | "java/util/concurrent/CopyOnWriteArrayList"
+                | "java/util/concurrent/CopyOnWriteArraySet"
+                | "java/util/concurrent/PriorityBlockingQueue" => sized == Sized::Walked,
+                // and these by walking, which a `TreeMap`'s view asks nothing.
+                "java/util/concurrent/ConcurrentSkipListSet"
+                | "java/util/concurrent/ConcurrentLinkedQueue"
+                | "java/util/concurrent/ConcurrentLinkedDeque"
+                | "java/util/concurrent/LinkedBlockingQueue"
+                | "java/util/concurrent/LinkedBlockingDeque" => {
+                    sized == Sized::Walked && base != "java/util/TreeMap"
+                }
+                _ => sized != Sized::No,
+            };
+            asks && hooks.iter().any(|hook| hook == "size")
+        })
+    }
+
+    /// The length of the collection or view `value`, unless a jar member may
+    /// answer otherwise than the rows held.
+    fn plain_len(&self, value: &Value) -> Option<usize> {
+        if self.overrides_for_equals(value) {
+            return None;
+        }
+        self.host.collection_len(value)
+    }
+
+    /// Whether `a.equals(b)` runs an override of the map behind the view `a` or
+    /// `b` that the host does not.
+    fn view_equals_skips_override(&self, a: &Value, b: &Value) -> bool {
+        let no_set = |value: &Value| match self.content_kind(value) {
+            Some(kind) => kind != CollectionKind::Set,
+            // A string or a box; a jar object that is no `Set`.
+            None => self.known_instance_of(value, "java/util/Set") == Some(false),
+        };
+        // `o == this`, and anything but two sets, run nothing.
+        if a == b || self.unwrapped(a) == *b || *b == Value::Ref(None) || no_set(a) || no_set(b) {
+            return false;
+        }
+        // A set that asks no size walks both ways round. `AbstractSet` asks
+        // both sizes and walks only a set of its own size.
+        let sized = self.set_equals(a) == SetEquals::Sized;
+        let (mine, theirs) = (self.plain_len(a), self.plain_len(b));
+        let looks = if sized {
+            mine != Some(0) && mine.zip(theirs).is_none_or(|(mine, theirs)| mine == theirs)
+        } else {
+            theirs != Some(0)
+        };
+        let runs = |value: &Value, given: bool| {
+            self.jar_view(value).is_some_and(|(view, base, hooks)| {
+                view_calls(&base, &view, "equals", given)
+                    .iter()
+                    .filter(|call| match **call {
+                        // The argument's, which a set that asks none leaves
+                        // to a `WeakHashMap`'s iteration.
+                        "size" => !given || sized || base == "java/util/WeakHashMap",
+                        _ => looks,
+                    })
+                    .any(|call| hooks.iter().any(|hook| hook == call))
+            })
+        };
+        runs(a, false) || runs(b, true)
+    }
+
+    /// Whether `a.equals(b)` is the `equals` of a `java.util` set, which
+    /// [`Self::abstract_set_equals`] runs, the argument's own members included.
+    /// An identity set is compared by `identity_collection_equals`, a jar
+    /// `equals` runs as bytecode, and a jar receiver with a `containsAll` of its
+    /// own asks that.
     fn runs_set_equals(&self, a: &Value, b: &Value) -> bool {
-        self.concrete_subclass_hooks(a).is_none()
-            && self.host_collection_kind(a) == Some(CollectionKind::Set)
+        self.host_collection_kind(a) == Some(CollectionKind::Set)
             && self.host_collection_kind(b) == Some(CollectionKind::Set)
-            && self.set_equals(a) == SetEquals::Sized
+            && self.identity_collection_kind(a).is_none()
+            && self.identity_set_from_map_root(a).is_none()
+            && !self.own_equals(a)
+            && !self
+                .concrete_subclass_hooks(a)
+                .is_some_and(|(_, hooks)| hooks.iter().any(|hook| hook == "containsAll"))
     }
 
     /// Whether `value` is a jar collection that overrides what an `equals`
@@ -231,10 +318,19 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
             && self
                 .concrete_subclass_hooks(value)
                 .is_some_and(|(_, hooks)| {
-                    hooks
-                        .iter()
-                        .any(|hook| hook == "size" || hook == "iterator")
+                    hooks.iter().any(|hook| {
+                        matches!(
+                            hook.as_str(),
+                            "size" | "iterator" | "contains" | "containsAll"
+                        )
+                    })
                 })
+    }
+
+    /// Whether `b` answers as a set by members of its own: a jar `Set`, or a
+    /// jar collection that overrides one an `equals` may run.
+    pub(crate) fn has_set_members(&self, b: &Value) -> bool {
+        self.host_collection_kind(b).is_none() || self.overrides_for_equals(b)
     }
 
     /// Whether `value.equals` is a jar's own method.
@@ -246,7 +342,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
 
     /// Whether `b` is a jar `Set`, `List` or `Map` that extends no collection,
     /// so it is compared by its own members, which the host runs for neither a
-    /// fastutil `a` nor a set that is not `AbstractSet`.
+    /// fastutil `a` nor, where `b` has state, a set that is not `AbstractSet`.
     fn passes_over_members(&self, a: &Value, b: &Value) -> bool {
         let Some(kind) = self.content_kind(a) else {
             return false;
@@ -259,17 +355,42 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         self.interpreted_object_class(b).is_some()
             && self.known_instance_of(b, interface) == Some(true)
             && (self.fastutil_collection_kind(a).is_some()
-                || kind == CollectionKind::Set && self.set_equals(a) != SetEquals::Sized)
+                || kind == CollectionKind::Set
+                    && self.set_equals(a) != SetEquals::Sized
+                    && self.stateless_jar_object(b).is_none())
             && !self.own_equals(a)
+    }
+
+    /// Whether the host's direct `a.equals(b)` asks the sorted or other map
+    /// `b` for its keys, as `sorted_map_equals` does: not through a wrapper
+    /// of a map that is not sorted.
+    fn asks_as_sorted(&self, a: &Value, b: &Value) -> bool {
+        let map = self.unwrapped(a);
+        let sorted = matches!(
+            self.host_collection_class(&map).as_deref(),
+            Some("java/util/TreeMap" | "java/util/concurrent/ConcurrentSkipListMap")
+        );
+        (map == *a || sorted) && self.compares_as_sorted(&map, b)
+    }
+
+    /// The class of the list `value` is a `subList` of, through wrappers.
+    fn root_list_class(&self, value: &Value) -> Option<String> {
+        let mut list = self.unwrapped(value);
+        while let Some(link) = expect_ref(&list).and_then(|marker| self.host.sub_list_link(marker))
+        {
+            list = self.unwrapped(&jar_object::stored_value(link.parent()));
+        }
+        self.host_collection_class(&list)
     }
 
     /// Whether `a.equals(b)` runs a jar override that the host does not: what
     /// the receiver's `equals` calls on the argument, and a fastutil
     /// receiver's `size`. A `java.util` receiver's own overrides are its
-    /// callbacks (`jar_operands.rs`), a jar `equals` runs as bytecode, and
-    /// `AbstractSet.equals` of two `java.util` sets is run by the calls
-    /// themselves.
-    pub(crate) fn equals_skips_override(&self, a: &Value, b: &Value) -> bool {
+    /// callbacks (`jar_operands.rs`), a jar `equals` runs as bytecode, and the
+    /// `equals` of two `java.util` sets is run by the calls themselves. So is a
+    /// sorted map's `get` in a `direct` call, not where `a` is compared as an
+    /// element.
+    pub(crate) fn equals_skips_override(&self, a: &Value, b: &Value, direct: bool) -> bool {
         if a == b {
             return false;
         }
@@ -296,6 +417,11 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         let len = self.host.collection_len(a);
         let same_len = len == self.host.collection_len(b);
         match kind {
+            // `abstract_set_equals` asks an identity set's argument for its
+            // `size`, but walks the rows the host holds.
+            CollectionKind::Set if self.identity_set_from_map_root(a).is_some() => {
+                has(&theirs, "iterator") && (same_len || has(&theirs, "size"))
+            }
             CollectionKind::Set => {
                 let reads = self.set_equals(a);
                 // `AbstractSet` walks only a set of its own size.
@@ -323,10 +449,13 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
                         (len, self.host.collection_len(b)),
                         (Some(mine), Some(theirs)) if theirs < mine
                     );
-                len != Some(0) && has(&theirs, "get") || has(&theirs, "entrySet") && !short
+                let asked = direct && self.asks_as_sorted(a, b);
+                len != Some(0) && has(&theirs, "get") && !asked
+                    || has(&theirs, "entrySet") && !short
             }
             CollectionKind::Map => {
-                let entries = same_len && len != Some(0);
+                let asked = direct && self.asks_as_sorted(a, b);
+                let entries = same_len && len != Some(0) && !asked;
                 sized
                     || entries
                         && if fastutil {
@@ -344,8 +473,19 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
             }
             // fastutil's lists compare sizes first, the JDK's walk iterators.
             CollectionKind::List => {
+                // These keep `AbstractList.equals`, which takes both sides'
+                // `listIterator`.
                 let sequential = fastutil
-                    || self.host_collection_class(a).as_deref() == Some("java/util/LinkedList");
+                    || matches!(
+                        self.root_list_class(a).as_deref(),
+                        Some(
+                            "java/util/LinkedList"
+                                | "java/util/Vector"
+                                | "java/util/Stack"
+                                | "java/util/Arrays$ArrayList"
+                                | "java/util/Collections$SingletonList"
+                        )
+                    );
                 let linked = theirs
                     .as_ref()
                     .is_some_and(|(base, _)| base == "java/util/LinkedList");
@@ -393,23 +533,39 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
             let equal = self.abstract_set_equals(receiver, other)?;
             return Ok(Some(Value::Int(i32::from(equal))));
         }
-        let own = receiver.is_some_and(|value| self.view_skips_override(value, name, false));
-        let given = args.iter().any(|value| {
-            // A set no larger than the view asks the view's `contains`; a
-            // larger or empty one does not.
-            let asks = !matches!(name, "removeAll" | "retainAll")
-                || receiver.is_none_or(|receiver| {
-                    let len = self.host.collection_len(receiver);
-                    len != Some(0)
-                        && (self.content_kind(receiver) != Some(CollectionKind::Set)
-                            || name == "retainAll"
-                            || len <= self.host.collection_len(value))
-                });
-            asks && self.view_skips_override(value, name, true)
-        });
+        // `Objects.equals(a, b)` is `a.equals(b)`.
+        let pair = match (receiver, args) {
+            (Some(a), [b]) if equals => Some((a, b)),
+            (None, [a, b]) if name == "equals" && r.owner == "java/util/Objects" => Some((a, b)),
+            _ => None,
+        };
+        let views = if let Some((a, b)) = pair {
+            self.view_equals_skips_override(a, b)
+        } else if name == "<init>" {
+            args.iter()
+                .any(|value| self.constructor_skips_override(&r.owner, value))
+        } else {
+            // An empty argument is asked for nothing.
+            let own = !(name == "containsAll"
+                && matches!(args, [other] if self.plain_len(other) == Some(0)))
+                && receiver.is_some_and(|value| self.view_skips_override(value, name, false));
+            own || args.iter().any(|value| {
+                // A set no larger than the view asks the view's `contains`; a
+                // larger or empty one does not.
+                let asks = !matches!(name, "removeAll" | "retainAll")
+                    || receiver.is_none_or(|receiver| {
+                        let len = self.host.collection_len(receiver);
+                        len != Some(0)
+                            && (self.content_kind(receiver) != Some(CollectionKind::Set)
+                                || name == "retainAll"
+                                || len <= self.host.collection_len(value))
+                    });
+                asks && self.view_skips_override(value, name, true)
+            })
+        };
         let skipped = equals
-            && matches!((receiver, args), (Some(receiver), [other]) if self.equals_skips_override(receiver, other));
-        if own || given || skipped {
+            && matches!((receiver, args), (Some(receiver), [other]) if self.equals_skips_override(receiver, other, true));
+        if views || skipped {
             self.host.unknown_operand_call(r)?;
         }
         Ok(None)

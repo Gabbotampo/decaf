@@ -120,10 +120,11 @@ valuesContain
 openKeysContain
 chmKeysContain
 treeKeysSize
-newKeySetIterated
 openSetAbstractArgument
 skipEntriesRemoveAll
 chmEntriesArgument
 chmEmptyEntriesArgument
 skipShortEntriesArgument
 wrappedChmEntriesArgument
+identitySeen
+skipSetThrowing

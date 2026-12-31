@@ -1008,6 +1008,119 @@ public class Probe {
         Map<String, Integer> m = Collections.unmodifiableMap(new java.util.concurrent.ConcurrentHashMap<String, Integer>()), other = new EntriedMap(); calls.setLength(0); return called(m.equals(other));
     }
 
+    // Its rows are empty: only its own members say what it holds.
+    static final class SeenSet extends HashSet<String> {
+        @Override public int size() { calls.append("size "); return 1; }
+        @Override public Iterator<String> iterator() { calls.append("iterator "); return List.of("a").iterator(); }
+        @Override public boolean contains(Object o) { calls.append("contains "); return "a".equals(o); }
+    }
+    static final class NoneSet extends HashSet<String> {
+        @Override public boolean contains(Object o) { calls.append("contains "); return false; }
+    }
+    static final class NoneCowSet extends java.util.concurrent.CopyOnWriteArraySet<String> {
+        @Override public boolean contains(Object o) { calls.append("contains "); return false; }
+    }
+    static final class TwiceSet extends AbstractSet<String> {
+        @Override public int size() { return 2; }
+        @Override public Iterator<String> iterator() { calls.append("iterator "); return List.of("a", "a").iterator(); }
+    }
+    static final class OneSet extends AbstractSet<String> {
+        @Override public int size() { calls.append("size "); return 1; }
+        @Override public Iterator<String> iterator() { calls.append("iterator "); return List.of("a").iterator(); }
+    }
+    static final class AddingSet extends HashSet<String> {
+        @Override public boolean add(String value) { return super.add(value); }
+    }
+    static final class ThrowingSet extends HashSet<String> {
+        @Override public Iterator<String> iterator() { calls.append("iterator "); throw new ClassCastException(); }
+    }
+    static final class GetTreeMap extends TreeMap<String, Integer> {
+        @Override public Integer get(Object key) { calls.append("get "); return super.get(key); }
+    }
+    static final class AskedChmKeys extends java.util.concurrent.ConcurrentHashMap<String, Integer> {
+        @Override public boolean containsKey(Object key) { calls.append("containsKey "); return super.containsKey(key); }
+    }
+    static final class SizedChm extends java.util.concurrent.ConcurrentHashMap<String, Integer> {
+        @Override public int size() { calls.append("size "); return super.size(); }
+    }
+    static final class SizedSkipMap extends java.util.concurrent.ConcurrentSkipListMap<String, Integer> {
+        @Override public int size() { calls.append("size "); return super.size(); }
+    }
+    static Set<String> identitySet() {
+        return single(Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+    }
+    public static String newKeySetSeen() {
+        Set<String> k = single(java.util.concurrent.ConcurrentHashMap.newKeySet()); Set<String> other = new SeenSet(); return called(k.equals(other));
+    }
+    public static String skipSetSeenObjects() {
+        Set<String> k = single(new java.util.concurrent.ConcurrentSkipListSet<>()); Set<String> other = new SeenSet(); return called(Objects.equals(k, other));
+    }
+    public static String copyOnWriteSeen() {
+        Set<String> k = single(new java.util.concurrent.CopyOnWriteArraySet<>()); Set<String> other = new SeenSet(); return called(k.equals(other));
+    }
+    public static String identitySeen() {
+        Set<String> k = identitySet(); Set<String> other = new SeenSet(); return called(k.equals(other));
+    }
+    public static String copyOnWriteTwice() {
+        Set<String> k = single(new java.util.concurrent.CopyOnWriteArraySet<>()); k.add("b"); Set<String> other = new TwiceSet(); return called(k.equals(other));
+    }
+    public static String newKeySetAbstract() {
+        Set<String> k = single(java.util.concurrent.ConcurrentHashMap.newKeySet()); Set<String> other = new OneSet(); return called(k.equals(other));
+    }
+    public static String skipSetNone() {
+        Set<String> k = single(new java.util.concurrent.ConcurrentSkipListSet<>()); Set<String> other = single(new NoneSet()); return called(k.equals(other));
+    }
+    public static String newKeySetNoneCopyOnWrite() {
+        Set<String> k = single(java.util.concurrent.ConcurrentHashMap.newKeySet()); Set<String> other = single(new NoneCowSet()); return called(k.equals(other));
+    }
+    public static String skipSetThrowing() {
+        Set<String> k = single(new java.util.concurrent.ConcurrentSkipListSet<>()); Set<String> other = single(new ThrowingSet()); return called(k.equals(other));
+    }
+    public static String addingSetIterated() {
+        Set<String> k = single(new AddingSet()); Set<String> other = single(new IteratedArg()); return called(k.equals(other));
+    }
+    public static String treeMapArgumentGet() {
+        Map<String, Integer> m = one(new HashMap<>()), other = one(new GetTreeMap()); return called(m.equals(other));
+    }
+    public static String treeMapReceiverGet() {
+        Map<String, Integer> m = one(new TreeMap<>()), other = one(new GetMap()); return called(m.equals(other));
+    }
+    public static String skipMapReceiverGet() {
+        Map<String, Integer> m = one(new java.util.concurrent.ConcurrentSkipListMap<>()), other = one(new GetMap()); return called(m.equals(other));
+    }
+    // `AbstractList.equals` takes the argument's `listIterator`.
+    static IteratedList iteratedKeys() {
+        IteratedList list = new IteratedList(); for (String key : KEYS) list.add(key); calls.setLength(0); return list;
+    }
+    public static String vectorIteratedList() {
+        return called(new java.util.Vector<>(List.of(KEYS)).equals(iteratedKeys()));
+    }
+    public static String vectorSubListIteratedList() {
+        return called(new java.util.Vector<>(List.of(KEYS)).subList(0, KEYS.length).equals(iteratedKeys()));
+    }
+    public static String arraysListIteratedList() {
+        return called(java.util.Arrays.asList(KEYS).equals(iteratedKeys()));
+    }
+    // Java runs none of the map's overrides for these.
+    public static String keysEqualsNothing() {
+        Set<String> k = asked(new AskedMap()).keySet(); return called("" + k.equals(k) + k.equals(null) + k.equals("a") + k.equals(Set.of("a")) + k.containsAll(List.of()));
+    }
+    public static String chmKeysEqualsNothing() {
+        Set<String> k = asked(new AskedChmKeys()).keySet(); return called("" + k.equals(k) + k.equals(null) + k.equals("a") + k.containsAll(List.of()) + k.equals(new HashSet<String>()));
+    }
+    public static String wrappedKeysEqualsSelf() {
+        Set<String> k = asked(new AskedChmKeys()).keySet(); return called(Collections.unmodifiableSet(k).equals(k));
+    }
+    public static String treeKeysEqualsNoSet() {
+        Set<String> k = asked(new SizedTreeMap()).keySet(); return called("" + "a".equals(k) + new ArrayList<String>().equals(k));
+    }
+    public static String chmKeysCopied() {
+        Set<String> k = asked(new SizedChm()).keySet(); return called(new ArrayList<>(k).size() + new java.util.LinkedList<>(k).size());
+    }
+    public static String skipKeysCopied() {
+        Set<String> k = asked(new SizedSkipMap()).keySet(); return called(new ArrayList<>(k).size() + new java.util.LinkedList<>(k).size());
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println("afterCallback=" + afterCallback());
         System.out.println("afterConstructorReference=" + afterConstructorReference());
@@ -1194,5 +1307,27 @@ public class Probe {
         System.out.println("skipShortEntriesArgument=" + skipShortEntriesArgument());
         System.out.println("skipEmptyGetArgument=" + skipEmptyGetArgument());
         System.out.println("wrappedChmEntriesArgument=" + wrappedChmEntriesArgument());
+        System.out.println("newKeySetSeen=" + newKeySetSeen());
+        System.out.println("skipSetSeenObjects=" + skipSetSeenObjects());
+        System.out.println("copyOnWriteSeen=" + copyOnWriteSeen());
+        System.out.println("identitySeen=" + identitySeen());
+        System.out.println("copyOnWriteTwice=" + copyOnWriteTwice());
+        System.out.println("newKeySetAbstract=" + newKeySetAbstract());
+        System.out.println("skipSetNone=" + skipSetNone());
+        System.out.println("newKeySetNoneCopyOnWrite=" + newKeySetNoneCopyOnWrite());
+        System.out.println("skipSetThrowing=" + skipSetThrowing());
+        System.out.println("addingSetIterated=" + addingSetIterated());
+        System.out.println("treeMapArgumentGet=" + treeMapArgumentGet());
+        System.out.println("treeMapReceiverGet=" + treeMapReceiverGet());
+        System.out.println("skipMapReceiverGet=" + skipMapReceiverGet());
+        System.out.println("vectorIteratedList=" + vectorIteratedList());
+        System.out.println("vectorSubListIteratedList=" + vectorSubListIteratedList());
+        System.out.println("arraysListIteratedList=" + arraysListIteratedList());
+        System.out.println("keysEqualsNothing=" + keysEqualsNothing());
+        System.out.println("chmKeysEqualsNothing=" + chmKeysEqualsNothing());
+        System.out.println("wrappedKeysEqualsSelf=" + wrappedKeysEqualsSelf());
+        System.out.println("treeKeysEqualsNoSet=" + treeKeysEqualsNoSet());
+        System.out.println("chmKeysCopied=" + chmKeysCopied());
+        System.out.println("skipKeysCopied=" + skipKeysCopied());
     }
 }
