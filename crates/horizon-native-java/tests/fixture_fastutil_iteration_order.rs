@@ -27,7 +27,7 @@ macro_rules! stub {
     };
 }
 
-const STUBS: [(&str, &str); 12] = [
+const STUBS: [(&str, &str); 14] = [
     stub!(
         "objects/Object2ObjectOpenHashMap",
         "Object2ObjectOpenHashMap"
@@ -45,6 +45,8 @@ const STUBS: [(&str, &str); 12] = [
     stub!("objects/ObjectOpenHashSet", "ObjectOpenHashSet"),
     stub!("objects/ObjectLinkedOpenHashSet", "ObjectLinkedOpenHashSet"),
     stub!("objects/ObjectArraySet", "ObjectArraySet"),
+    stub!("objects/ObjectArrayList", "ObjectArrayList"),
+    stub!("objects/ReferenceOpenHashSet", "ReferenceOpenHashSet"),
     stub!("objects/ObjectRBTreeSet", "ObjectRBTreeSet"),
     stub!("ints/IntOpenHashSet", "IntOpenHashSet"),
     stub!("ints/IntRBTreeSet", "IntRBTreeSet"),

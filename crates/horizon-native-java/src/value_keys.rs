@@ -209,7 +209,10 @@ impl<H: Host> Runtime<'_, H> {
                     self.host
                         .map_entry_parts(value)
                         .map(|(key, entry)| vec![key, entry])
-                } else if self.host_collection_kind(value).is_some() {
+                } else if self.host_collection_kind(value).is_some()
+                    // The host names no kind for a fastutil collection.
+                    || self.fastutil_collection_kind(value).is_some()
+                {
                     self.collection_elements(value).ok()
                 } else {
                     return true;

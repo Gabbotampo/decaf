@@ -24,10 +24,13 @@
 //! decision says it is free of the order ([`Runtime::free_of_order`]): the
 //! member does not read the elements at all, or it only looks up, compares,
 //! hashes or walks them for an answer no order changes, and nothing it runs on
-//! the way is the jar's or rejects an element.
+//! the way is the jar's or rejects an element. Only the elements the member
+//! reads are looked at ([`Reads`]).
 //!
 //! A stream reads the collection at its terminal, the host's copy at the call:
 //! a change in between is counted (`stream_pipeline.rs`).
+
+use std::ops::Range;
 
 use crate::object_methods::CollectionKind;
 use crate::{
@@ -122,6 +125,122 @@ fn receiver_reading(name: &str, values_view: bool) -> Reading {
     }
 }
 
+/// Which elements of a receiver a member reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Nothing,
+    /// A map's keys, not its values. All of any other collection.
+    Keys,
+    All,
+}
+
+/// Which of its operands' elements a member reads.
+struct Reads {
+    receiver: Part,
+    /// The arguments it reads; the others are stored or handed back unread.
+    args: Range<usize>,
+}
+
+impl Reads {
+    /// What a member not known to read less is taken to read.
+    const ALL: Self = Self {
+        receiver: Part::All,
+        args: 0..usize::MAX,
+    };
+    /// A `java.util` list or deque storing an element.
+    const STORE: Self = Self {
+        receiver: Part::Nothing,
+        args: 0..0,
+    };
+    /// A `java.util` map looking up or writing the key it is given first.
+    const MAP_KEY: Self = Self {
+        receiver: Part::Keys,
+        args: 0..1,
+    };
+
+    fn args<'v>(&self, args: &'v [Value]) -> &'v [Value] {
+        let end = self.args.end.min(args.len());
+        &args[self.args.start.min(end)..end]
+    }
+}
+
+/// What the member `name` of the `java.util` collection `class`, given `argc`
+/// arguments, reads. A class or member not named here reads everything.
+fn jdk_reads(class: &str, name: &str, argc: usize) -> Reads {
+    match class {
+        "java/util/ArrayList"
+        | "java/util/LinkedList"
+        | "java/util/ArrayDeque"
+        | "java/util/Vector"
+        | "java/util/Stack"
+        | "java/util/concurrent/CopyOnWriteArrayList"
+            if matches!(
+                name,
+                "add"
+                    | "addFirst"
+                    | "addLast"
+                    | "offer"
+                    | "offerFirst"
+                    | "offerLast"
+                    | "push"
+                    | "set"
+            ) =>
+        {
+            Reads::STORE
+        }
+        "java/util/HashMap"
+        | "java/util/LinkedHashMap"
+        | "java/util/TreeMap"
+        | "java/util/Hashtable"
+        | "java/util/WeakHashMap"
+        | "java/util/concurrent/ConcurrentHashMap"
+        | "java/util/concurrent/ConcurrentSkipListMap"
+            if matches!(
+                name,
+                "put"
+                    | "putIfAbsent"
+                    | "putFirst"
+                    | "putLast"
+                    | "get"
+                    | "getOrDefault"
+                    | "containsKey"
+                    | "computeIfAbsent"
+                    | "computeIfPresent"
+                    | "compute"
+                    | "merge"
+            ) || name == "remove" && argc == 1 =>
+        {
+            Reads::MAP_KEY
+        }
+        _ => Reads::ALL,
+    }
+}
+
+/// What a keyed member ([`Reading::Key`]) of a fastutil set or map reads. A
+/// `Reference` one finds its key by `==`. `replace(k, old, new)`,
+/// `remove(k, v)` and a lookup in an entry set also compare the value they are
+/// given, with that key's only.
+fn keyed_reads(class: &str, name: &str, argc: usize, entry_set: bool) -> Reads {
+    let by_identity = class
+        .rsplit('/')
+        .next()
+        .is_some_and(|simple| simple.starts_with("Reference"));
+    let compares_value = name == "replace" && argc == 3 || name == "remove" && argc == 2;
+    Reads {
+        receiver: if by_identity {
+            Part::Nothing
+        } else {
+            Part::Keys
+        },
+        // An entry set's argument is an entry, so it holds the value.
+        args: if entry_set {
+            0..1
+        } else {
+            usize::from(by_identity)..1 + usize::from(compares_value)
+        },
+    }
+}
+
 /// Whether the values are of one class, so a walker that casts or compares
 /// them rejects all of them or none.
 fn one_kind(values: &[Value]) -> bool {
@@ -147,6 +266,54 @@ impl<H: crate::Host> Runtime<'_, H> {
             class = &self.class(class)?.super_name;
         }
         None
+    }
+
+    /// The `java.util` kind of the fastutil collection `value` is or extends.
+    pub(crate) fn fastutil_collection_kind(&self, value: &Value) -> Option<&'static str> {
+        self.fastutil_class(value)
+            .and_then(|class| crate::library_dispatch::fastutil_kind(&class))
+    }
+
+    /// Whether `value` is a jar object that overrides anything, or whose hooks
+    /// are not known.
+    fn jar_hooked(&self, value: &Value) -> bool {
+        self.interpreted_object_class(value).is_some()
+            && self
+                .concrete_subclass_hooks(value)
+                .is_none_or(|(_, hooks)| hooks.iter().any(|hook| hook != "<init>"))
+    }
+
+    /// Whether `value` is the `kind` view of a map (`values`, `entrySet`).
+    fn is_view(&self, value: &Value, kind: &str) -> bool {
+        expect_ref(value)
+            .and_then(|marker| self.host.view_copy_kind(&self.behind_unmodifiable(marker)))
+            .is_some_and(|view| view == kind)
+    }
+
+    /// Which elements of its operands `r` reads, by the class of its receiver.
+    fn operand_reads(&self, r: &MethodRef, receiver: Option<&Value>, argc: usize) -> Reads {
+        let Some(receiver) = receiver else {
+            return Reads::ALL;
+        };
+        let root = self.viewed_collection(receiver);
+        if self.jar_hooked(receiver) || self.jar_hooked(&root) {
+            return Reads::ALL;
+        }
+        let Some(class) = self.fastutil_class(&root) else {
+            return self
+                .host_collection_class(receiver)
+                .map_or(Reads::ALL, |class| jdk_reads(&class, &r.name, argc));
+        };
+        let keyed = matches!(
+            crate::library_dispatch::fastutil_kind(&class),
+            Some("map" | "set")
+        ) && receiver_reading(&r.name, self.is_view(receiver, "values"))
+            == Reading::Key;
+        if keyed {
+            keyed_reads(&class, &r.name, argc, self.is_view(receiver, "entrySet"))
+        } else {
+            Reads::ALL
+        }
     }
 
     /// The collection a view or wrapper reads, else `value`.
@@ -284,22 +451,24 @@ impl<H: crate::Host> Runtime<'_, H> {
     fn free_of_order(
         &self,
         reading: Reading,
+        reads: &Reads,
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
     ) -> bool {
         match reading {
             Reading::Nothing => true,
-            Reading::Key => self.quiet_lookup(receiver, args),
-            Reading::Walk => self.quiet_walk(r, receiver, args),
+            Reading::Key => self.quiet_lookup(reads, receiver, args),
+            Reading::Walk => self.quiet_walk(reads, r, receiver, args),
             Reading::Shows => false,
         }
     }
 
-    /// Whether looking a key up or writing it runs only silent code: the key's
-    /// `equals` and `hashCode`, and a sorted collection's comparisons.
-    fn quiet_lookup(&self, receiver: Option<&Value>, args: &[Value]) -> bool {
-        args.iter().all(|arg| self.silent_key(arg, 0))
+    /// Whether looking a key up or writing it runs only silent code: the
+    /// `equals` and `hashCode` of what it reads, and a sorted collection's
+    /// comparisons.
+    fn quiet_lookup(&self, reads: &Reads, receiver: Option<&Value>, args: &[Value]) -> bool {
+        reads.args(args).iter().all(|arg| self.silent_key(arg, 0))
             && receiver.is_none_or(|receiver| {
                 let (sorted, comparator) = self.walker_order(receiver);
                 !(sorted || comparator.is_some())
@@ -311,9 +480,15 @@ impl<H: crate::Host> Runtime<'_, H> {
 
     /// Whether a comparison, a hash or a walk over the operands of `r` answers
     /// the same in every order and runs nothing a jar can see: every element
-    /// and key is silent and not `null`, no operand is a jar class that
-    /// overrides anything, and a sorted one compares them all silently.
-    fn quiet_walk(&self, r: &MethodRef, receiver: Option<&Value>, args: &[Value]) -> bool {
+    /// and key it reads is silent and not `null`, no operand is a jar class
+    /// that overrides anything, and a sorted one compares them all silently.
+    fn quiet_walk(
+        &self,
+        reads: &Reads,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) -> bool {
         let name = r.name.as_str();
         let operands: Vec<&Value> = receiver.into_iter().chain(args).collect();
         // `equals` of two sizes walks nothing.
@@ -334,13 +509,17 @@ impl<H: crate::Host> Runtime<'_, H> {
         let sorted_fill = name == "<init>" && sorted_class(&r.owner);
         let (mut elements, mut keys, mut orders) = (Vec::new(), Vec::new(), Vec::new());
         let mut casts = false;
-        for (at, &operand) in operands.iter().enumerate() {
-            let own = at == 0 && receiver.is_some();
+        let read_receiver = receiver
+            .filter(|_| reads.receiver != Part::Nothing)
+            .map(|value| (value, reads.receiver, true));
+        let read_args = reads
+            .args(args)
+            .iter()
+            .map(|value| (value, Part::All, false));
+        for (operand, part, own) in read_receiver.into_iter().chain(read_args) {
             let kind = self.host_collection_kind(operand);
             // The host names no kind for a fastutil collection of its own.
-            let fastutil = self
-                .fastutil_class(operand)
-                .and_then(|class| crate::library_dispatch::fastutil_kind(&class));
+            let fastutil = self.fastutil_collection_kind(operand);
             let collection = kind.is_some()
                 || fastutil.is_some()
                 || self.unordered_fastutil(operand).is_some()
@@ -356,12 +535,7 @@ impl<H: crate::Host> Runtime<'_, H> {
                 continue;
             }
             let root = self.viewed_collection(operand);
-            if [operand, &root].into_iter().any(|value| {
-                self.interpreted_object_class(value).is_some()
-                    && self
-                        .concrete_subclass_hooks(value)
-                        .is_none_or(|(_, hooks)| hooks.iter().any(|hook| hook != "<init>"))
-            }) {
+            if self.jar_hooked(operand) || self.jar_hooked(&root) {
                 return false;
             }
             let (sorted, comparator) = self.walker_order(operand);
@@ -385,8 +559,13 @@ impl<H: crate::Host> Runtime<'_, H> {
             } else {
                 1
             };
-            keys.extend(held.iter().step_by(step).cloned());
-            elements.extend(held);
+            let held_keys = held.iter().step_by(step).cloned();
+            keys.extend(held_keys.clone());
+            if part == Part::Keys {
+                elements.extend(held_keys);
+            } else {
+                elements.extend(held);
+            }
         }
         elements
             .iter()
@@ -414,7 +593,7 @@ impl<H: crate::Host> Runtime<'_, H> {
             name: "equals".into(),
             descriptor: "(Ljava/lang/Object;)Z".into(),
         };
-        if !self.quiet_walk(&r, Some(a), std::slice::from_ref(b)) {
+        if !self.quiet_walk(&Reads::ALL, &r, Some(a), std::slice::from_ref(b)) {
             self.host.count_order_read(&r)?;
         }
         Ok(())
@@ -432,7 +611,7 @@ impl<H: crate::Host> Runtime<'_, H> {
             name: "hashCode".into(),
             descriptor: "()I".into(),
         };
-        if !self.quiet_walk(&r, Some(value), &[]) {
+        if !self.quiet_walk(&Reads::ALL, &r, Some(value), &[]) {
             self.host.count_order_read(&r)?;
         }
         Ok(())
@@ -521,9 +700,10 @@ impl<H: crate::Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         // The values before the names: most calls are given no such collection.
         let own = receiver.and_then(|value| self.unordered_fastutil(value));
-        let given: Vec<(Value, usize)> = args
+        let given: Vec<(usize, (Value, usize))> = args
             .iter()
-            .filter_map(|value| self.unordered_fastutil(value))
+            .enumerate()
+            .filter_map(|(at, value)| Some((at, self.unordered_fastutil(value)?)))
             .collect();
         if own.is_none() && given.is_empty() {
             return Ok(None);
@@ -532,23 +712,25 @@ impl<H: crate::Host> Runtime<'_, H> {
         if own.is_some() && picks_by_order(&r.name) && !self.runs_jar_method(r, receiver) {
             return self.counted_unknown(r).map(Some);
         }
+        let reads = self.operand_reads(r, receiver, args.len());
         let mut reading = match (&own, receiver) {
             (Some(_), Some(receiver)) => {
-                let values_view = expect_ref(receiver)
-                    .and_then(|marker| self.host.view_copy_kind(&self.behind_unmodifiable(marker)))
-                    .is_some_and(|kind| kind == "values");
-                receiver_reading(&r.name, values_view)
+                receiver_reading(&r.name, self.is_view(receiver, "values"))
             }
             _ => Reading::Nothing,
         };
         // A lambda or method reference only hands its arguments on: the
         // target's call is looked at when it runs (`invoke_callback_body`).
-        if given.iter().any(|given| self.has_an_order(given))
+        if given
+            .iter()
+            .any(|(at, given)| reads.args.contains(at) && self.has_an_order(given))
             && receiver.and_then(callback_marker::callback_text).is_none()
         {
             reading = reading.max(self.argument_reading(r, receiver));
         }
-        if !self.free_of_order(reading, r, receiver, args) && !self.runs_jar_method(r, receiver) {
+        if !self.free_of_order(reading, &reads, r, receiver, args)
+            && !self.runs_jar_method(r, receiver)
+        {
             self.host.count_order_read(r)?;
         }
         Ok(None)

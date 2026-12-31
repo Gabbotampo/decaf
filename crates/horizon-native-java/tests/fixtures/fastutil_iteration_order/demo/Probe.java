@@ -5,11 +5,13 @@ import it.unimi.dsi.fastutil.objects.Object2ObjectAVLTreeMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
 import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectRBTreeSet;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -704,6 +706,112 @@ public class Probe {
         Set<String> s = new ObjectOpenHashSet<>(); s.add("q"); Map<String, Integer> m = new Object2ObjectOpenHashMap<>(); m.put("k", 1); Iterator<String> keys = s.iterator(); Iterator<Integer> values = m.values().iterator(); return drain(keys) + drain(values);
     }
 
+    // A keyed call runs only its key's code: the values it stores or hands
+    // back are loud and run nothing.
+    public static String silentKeyLoudValue() {
+        Map<String, Object> m = new Object2ObjectOpenHashMap<>(); m.put("q", 1); m.put("a", 2); calls.setLength(0); m.put("q", new Key("zz")); m.put("x", new Key("x")); m.putIfAbsent("mm", new Key("mm")); m.replace("a", new Key("bb")); Object other = m.getOrDefault("missing", new Key("d")); return called(m.size() + " " + (other != null) + m.containsKey("q"));
+    }
+
+    // replace(k, old, new) and remove(k, v) compare that key's value only.
+    public static String silentComparedValue() {
+        Map<String, Object> m = new Object2ObjectOpenHashMap<>(); m.put("q", "1"); m.put("a", "2"); m.put("l", new Key("l")); calls.setLength(0); return called(m.replace("q", "1", new Key("new")) + " " + m.remove("a", "2") + " " + m.size());
+    }
+
+    public static String loudComparedValueWalk() {
+        Map<String, Object> m = new Object2ObjectOpenHashMap<>(); m.put("q", new Key("q")); m.put("a", new Key("a")); calls.setLength(0); return called(m.replace("q", new Key("q"), 1) + " " + m.remove("a", new Key("a")) + " " + m.size());
+    }
+
+    // A Reference collection finds by ==: its keys' code never runs.
+    public static String referenceKeyed() {
+        Set<Key> s = items(new ReferenceOpenHashSet<>()); Map<Key, Object> m = new Reference2ObjectOpenHashMap<>(); for (Key key : ITEMS) m.put(key, 1); calls.setLength(0); m.put(ITEMS[0], new Key("v")); m.putIfAbsent(new Key("a"), 2); return called(s.add(new Key("a")) + " " + s.contains(ITEMS[0]) + s.remove(ITEMS[1]) + s.contains(new Key("zz")) + " " + m.get(new Key("bb")) + m.containsKey(ITEMS[2]) + s.size());
+    }
+
+    // A java.util list or deque stores without looking at any element.
+    public static String quietListStores() {
+        List<Object> list = new ArrayList<>(); list.add(new Key("l")); LinkedList<Object> linked = new LinkedList<>(); linked.add(null); Deque<Object> deque = new ArrayDeque<>(); deque.add(new Key("d")); Set<Key> loud = new ObjectOpenHashSet<>(); loud.add(ITEMS[0]); loud.add(ITEMS[1]); calls.setLength(0); list.add(openSet()); list.add(0, openSet()); list.set(0, loud); linked.add(openSet()); linked.addFirst(openSet()); linked.offer(openSet()); linked.push(openSet()); deque.push(openSet()); deque.offer(openSet()); deque.addLast(openSet()); return called(list.size() + " " + linked.size() + " " + deque.size());
+    }
+
+    // A java.util map reads its keys, not its values.
+    static String stored(Map<String, Object> m) {
+        m.put("l", new Key("l")); calls.setLength(0); m.put("k", openSet()); m.putIfAbsent("j", openSet()); Object found = m.get("k"); return called(m.size() + " " + (found != null) + m.containsKey("j"));
+    }
+
+    static Map<String, Object> filledOpen() {
+        Map<String, Object> m = new Object2ObjectOpenHashMap<>(); m.put("a", 1); m.put("b", 2); return m;
+    }
+
+    public static String quietMapStores() {
+        Map<String, Object> hash = new HashMap<>(); hash.put("n", null); return stored(hash) + stored(new LinkedHashMap<>()) + stored(new TreeMap<>()) + stored(filledOpen());
+    }
+
+    public static String quietSetKey() {
+        Map<Object, Object> m = new HashMap<>(); m.put("l", new Key("l")); calls.setLength(0); m.put(openSet(), openSet()); return called(m.size() + " " + m.containsKey("l"));
+    }
+
+    @SuppressWarnings("unchecked")
+    public static String loudKeyPutWalk() {
+        Map<Object, Object> m = (Map) open(); calls.setLength(0); return called(m.put(new Key("zz"), 1));
+    }
+
+    public static String loudKeyStoreWalk() {
+        Map<Object, Object> m = new HashMap<>(); Set<Key> s = items(new ObjectOpenHashSet<>()); calls.setLength(0); return called(m.put(s, 1));
+    }
+
+    public static String heldKeyStoreWalk() {
+        Map<Object, Object> m = new HashMap<>(); m.put(new Key("zz"), 1); calls.setLength(0); return called(m.put(openSet(), 1));
+    }
+
+    public static String heldElementStoreWalk() {
+        Set<Object> s = new HashSet<>(); s.add(new Key("zz")); calls.setLength(0); return called(s.add(openSet()));
+    }
+
+    @SuppressWarnings("unchecked")
+    public static String loudSubclassStoreWalk() {
+        List<Object> list = (List) new LoudList(); list.add(new Key("l")); calls.setLength(0); return called(list.add(openSet()));
+    }
+
+    public static String referenceValuesWalk() {
+        Map<String, Key> m = new Reference2ObjectOpenHashMap<>(); for (Key key : ITEMS) m.put(key.name, key); calls.setLength(0); return called(m.values().contains(new Key("zz")));
+    }
+
+    // An entry set's lookup compares the value too.
+    public static String referenceEntryWalk() {
+        Map<String, Object> m = new Reference2ObjectOpenHashMap<>(); m.put("q", new Key("q")); m.put("a", 1); calls.setLength(0); return called(m.entrySet().contains(Map.entry("q", new Key("q"))));
+    }
+
+    public static String referenceKeysWalk() {
+        Set<Key> mine = items(new HashSet<>()), theirs = items(new ReferenceOpenHashSet<>()); calls.setLength(0); return called(mine.containsAll(theirs));
+    }
+
+    // Elements that are fastutil collections run their own elements' code.
+    static String walkedNested(Object x, Object y) {
+        Set<Object> mine = new HashSet<>(), theirs = new ObjectOpenHashSet<>(); mine.add(x); mine.add(y); theirs.add(x); theirs.add(y); calls.setLength(0); return called(mine.containsAll(theirs));
+    }
+
+    static List<Object> listOf(Object element) {
+        List<Object> list = new ObjectArrayList<>(); list.add(element); return list;
+    }
+
+    static Map<Object, Object> mapOf(Object key, Object value) {
+        Map<Object, Object> map = new Object2ObjectArrayMap<>(); map.put(key, value); return map;
+    }
+
+    public static String nestedListWalk() {
+        List<Object> x = new ArrayList<>(), y = new ArrayList<>(); x.add(new Key("bb")); y.add(new Key("a")); return walkedNested(x, y);
+    }
+
+    public static String nestedFastutilListWalk() {
+        return walkedNested(listOf(new Key("bb")), listOf(new Key("a")));
+    }
+
+    public static String nestedFastutilValueWalk() {
+        return walkedNested(mapOf("bb", new Key("bb")), mapOf("a", new Key("a")));
+    }
+
+    public static String pureNestedWalk() {
+        return walkedNested(listOf("bb"), mapOf("a", 1));
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println("afterCallback=" + afterCallback());
         System.out.println("afterConstructorReference=" + afterConstructorReference());
@@ -825,6 +933,25 @@ public class Probe {
         System.out.println("lateViewDirectIterator=" + lateViewDirectIterator());
         System.out.println("unchangedDirectIterator=" + unchangedDirectIterator());
         System.out.println("wrappedValuesContainsWalk=" + wrappedValuesContainsWalk());
+        System.out.println("silentKeyLoudValue=" + silentKeyLoudValue());
+        System.out.println("silentComparedValue=" + silentComparedValue());
+        System.out.println("loudComparedValueWalk=" + loudComparedValueWalk());
+        System.out.println("referenceKeyed=" + referenceKeyed());
+        System.out.println("quietListStores=" + quietListStores());
+        System.out.println("quietMapStores=" + quietMapStores());
+        System.out.println("quietSetKey=" + quietSetKey());
+        System.out.println("loudKeyPutWalk=" + loudKeyPutWalk());
+        System.out.println("loudKeyStoreWalk=" + loudKeyStoreWalk());
+        System.out.println("heldKeyStoreWalk=" + heldKeyStoreWalk());
+        System.out.println("heldElementStoreWalk=" + heldElementStoreWalk());
+        System.out.println("loudSubclassStoreWalk=" + loudSubclassStoreWalk());
+        System.out.println("referenceValuesWalk=" + referenceValuesWalk());
+        System.out.println("referenceEntryWalk=" + referenceEntryWalk());
+        System.out.println("referenceKeysWalk=" + referenceKeysWalk());
+        System.out.println("nestedListWalk=" + nestedListWalk());
+        System.out.println("nestedFastutilListWalk=" + nestedFastutilListWalk());
+        System.out.println("nestedFastutilValueWalk=" + nestedFastutilValueWalk());
+        System.out.println("pureNestedWalk=" + pureNestedWalk());
         keepIterator(); System.out.println("keepIterator>useKept=" + useKept());
         keepIterator(); System.out.println("keepIterator>forEachKept=" + forEachKept());
         keepChangedIterator(); System.out.println("keepChangedIterator>useKept=" + useKept());

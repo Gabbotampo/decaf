@@ -94,3 +94,15 @@ ciRemoveAll removeAll
 lateDirectIterator spliterator
 lateViewDirectIterator spliterator
 wrappedValuesContainsWalk contains
+loudKeyPutWalk put
+loudKeyStoreWalk put
+heldKeyStoreWalk put
+heldElementStoreWalk add
+loudSubclassStoreWalk add
+referenceValuesWalk contains
+referenceKeysWalk containsAll
+nestedListWalk containsAll
+nestedFastutilListWalk containsAll
+nestedFastutilValueWalk containsAll
+loudComparedValueWalk replace
+referenceEntryWalk contains

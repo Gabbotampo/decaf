@@ -34,6 +34,14 @@ changes afterwards is counted. A walker whose code is the JDK's
 exception: fastutil's `removeAll` asks the argument for every element, the host
 runs `AbstractSet`'s, so a walker with a comparator is counted there.
 
+Only the elements a member reads are judged, so these are not counted: a keyed
+call with a loud value (`silentKeyLoudValue`, `silentComparedValue`), a keyed
+call on a `Reference` collection (`referenceKeyed`), and a `java.util` list,
+deque or map that stores (`quietListStores`, `quietMapStores`, `quietSetKey`).
+Their counted neighbours end in `Walk`. A loud value that
+`replace(k, old, new)` or an entry set's `contains` compares stays counted
+(`loudComparedValueWalk`, `referenceEntryWalk`): the host does not run its
+`equals` there.
 `demo/Picks.java` holds the calls whose answer is one element that the order
 picks (`first`, `firstKey`, `pollFirstEntry`, `findFirst`, ...). Such a call is
 answered as any other counted call, so it must not answer as `picks.txt`; a
