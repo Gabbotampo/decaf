@@ -122,3 +122,15 @@ chmKeysContain
 treeKeysSize
 fastKeyInFastMap
 fastPutAll
+newKeySetIterated
+openSetAbstractArgument
+copiedListKey
+copyGetInt
+copyAddTo
+copyRemoveInt
+copyGetBoolean
+copyToReferenceValue
+copyValueOfReferenceKeys
+laterListElement
+lastListElement
+skipEntriesRemoveAll

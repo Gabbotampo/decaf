@@ -27,7 +27,19 @@ macro_rules! stub {
     };
 }
 
-const STUBS: [(&str, &str); 14] = [
+const STUBS: [(&str, &str); 20] = [
+    stub!("doubles/DoubleArrayList", "DoubleArrayList"),
+    stub!("ints/IntArrayList", "IntArrayList"),
+    stub!("objects/ObjectBigArrayBigList", "ObjectBigArrayBigList"),
+    stub!("objects/Object2IntOpenHashMap", "Object2IntOpenHashMap"),
+    stub!(
+        "objects/Object2BooleanOpenHashMap",
+        "Object2BooleanOpenHashMap"
+    ),
+    stub!(
+        "objects/Object2ReferenceOpenHashMap",
+        "Object2ReferenceOpenHashMap"
+    ),
     stub!(
         "objects/Object2ObjectOpenHashMap",
         "Object2ObjectOpenHashMap"

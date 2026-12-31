@@ -80,7 +80,7 @@ fn picks_by_order(name: &str) -> bool {
 
 /// What a call does with the elements of one of its unordered collections.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Reading {
+pub(crate) enum Reading {
     /// No element code runs and no order shows.
     Nothing,
     /// One key is looked up or written.
@@ -93,7 +93,7 @@ enum Reading {
 
 /// What the member `name` of an unordered collection does with it. A member not
 /// named here shows the order.
-fn receiver_reading(name: &str, values_view: bool) -> Reading {
+pub(crate) fn receiver_reading(name: &str, values_view: bool) -> Reading {
     // fastutil's primitive forms: `getInt`, `removeBoolean`, `addObject`.
     let base = [
         "Object",

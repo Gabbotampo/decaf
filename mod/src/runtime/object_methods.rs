@@ -827,7 +827,8 @@ impl<H: Host> Runtime<'_, H> {
                 if self.host_collection_kind(a) == Some(CollectionKind::Set)
                     && (self.host_collection_kind(b) == Some(CollectionKind::Set)
                         // A jar `Set` is walked by its own members.
-                        || self.stateless_jar_object(b).is_some()
+                        || self.set_equals(a) == crate::runtime::override_calls::SetEquals::Sized
+                            && self.stateless_jar_object(b).is_some()
                             && self.known_instance_of(b, "java/util/Set") == Some(true))
                 {
                     return self.abstract_set_equals(a, b);
@@ -930,7 +931,14 @@ impl<H: Host> Runtime<'_, H> {
                 &[],
             )
         };
-        let mine = match size(self, a)? {
+        // A set that asks no size compares what the host holds.
+        let held = (self.set_equals(a) != crate::runtime::override_calls::SetEquals::Sized)
+            .then(|| self.host.collection_len(a).zip(self.host.collection_len(b)))
+            .flatten();
+        if held.is_some_and(|(mine, theirs)| mine != theirs) {
+            return Ok(false);
+        }
+        let mine = match held.map_or_else(|| size(self, a), |_| Ok(Value::Int(0)))? {
             Value::Int(size) => size,
             other => {
                 return Err(NativeError::Metadata(format!(
@@ -938,7 +946,7 @@ impl<H: Host> Runtime<'_, H> {
                 )));
             }
         };
-        let theirs = match size(self, b)? {
+        let theirs = match held.map_or_else(|| size(self, b), |_| Ok(Value::Int(0)))? {
             Value::Int(size) => size,
             other => {
                 return Err(NativeError::Metadata(format!(

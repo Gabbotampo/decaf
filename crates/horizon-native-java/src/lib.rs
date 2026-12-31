@@ -3326,6 +3326,11 @@ pub trait Host {
         false
     }
 
+    /// Whether `value` is a set `ConcurrentHashMap.newKeySet()` made.
+    fn is_new_key_set(&self, _value: &Value) -> bool {
+        false
+    }
+
     fn set_from_map_source(&self, _value: &Value) -> Option<Value> {
         None
     }
@@ -10348,6 +10353,11 @@ impl Host for StdHost {
         }
     }
 
+    fn is_new_key_set(&self, value: &Value) -> bool {
+        jar_object::object_key(value)
+            .is_some_and(|marker| self.mutable_collections.is_key_set(marker))
+    }
+
     fn is_chm_set(&self, value: &Value) -> bool {
         let Some(marker) = crate::jar_object::object_key(value) else {
             return false;
@@ -13001,7 +13011,13 @@ impl Host for StdHost {
                 "java/util/concurrent/ConcurrentHashMap",
                 "newKeySet",
                 "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
-            ) => Ok(self.empty_collection("set")),
+            ) => {
+                let set = self.empty_collection("set");
+                if let Some(marker) = jar_object::object_key(&set) {
+                    self.mutable_collections.mark_key_set(marker.to_owned());
+                }
+                Ok(set)
+            }
             ("java/util/Collections", "emptyMap", "()Ljava/util/Map;") => {
                 Ok(self.unmodifiable_from(&r.owner, &r.name, "map", Vec::new()))
             }
