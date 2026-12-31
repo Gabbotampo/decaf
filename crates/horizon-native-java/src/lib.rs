@@ -42002,6 +42002,17 @@ impl<H: Host> Runtime<'_, H> {
         class: &str,
         method: &str,
     ) -> Result<Option<String>, NativeError> {
+        // An unmodifiable view's `toString` is the wrapped collection's.
+        if let Some(source) =
+            expect_ref(receiver).and_then(|marker| self.host.unmodifiable_view_source(marker))
+        {
+            let source = jar_object::stored_value(&source);
+            if self.jar_declares_to_string(&source) {
+                return self
+                    .value_of_text(&source, "Ljava/lang/Object;", class, method)
+                    .map(Some);
+            }
+        }
         // The host names a set by its class, which a jar subclass of a
         // fastutil set does not show: printed here, between its braces.
         let jar_set = self.jar_fastutil_set(receiver);
@@ -42064,6 +42075,18 @@ impl<H: Host> Runtime<'_, H> {
             });
         }
         Ok(Some(shape.join(texts)))
+    }
+
+    /// Whether `value` is a jar object whose class, or a jar superclass of it,
+    /// declares `toString()`: Java prints it with that method, not as the
+    /// collection it extends.
+    pub(crate) fn jar_declares_to_string(&self, value: &Value) -> bool {
+        self.jar_object_class(value)
+            .and_then(|class| self.member_owner(&class, "toString", "()Ljava/lang/String;"))
+            // A jar may ship fastutil itself.
+            .is_some_and(|(owner, jar_owned)| {
+                jar_owned && library_dispatch::fastutil_kind(&owner).is_none()
+            })
     }
 
     /// Whether `receiver` prints an object of a jar class that extends a

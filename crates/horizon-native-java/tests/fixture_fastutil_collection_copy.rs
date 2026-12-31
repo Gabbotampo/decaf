@@ -9,7 +9,27 @@ const COPY: &str = include_str!("fixtures/fastutil_collection_copy/Copy.java");
 const INIT: &str = include_str!("fixtures/fastutil_collection_copy/Init.java");
 const JAVA25: &str = include_str!("fixtures/fastutil_collection_copy/java25.txt");
 
-const STUBS: [(&str, &str); 25] = [
+const STUBS: [(&str, &str); 30] = [
+    (
+        "it/unimi/dsi/fastutil/objects/Object2BooleanOpenHashMap.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/Object2BooleanOpenHashMap.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/Object2ByteOpenHashMap.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/Object2ByteOpenHashMap.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/Object2CharOpenHashMap.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/Object2CharOpenHashMap.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/Object2FloatOpenHashMap.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/Object2FloatOpenHashMap.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/Object2ShortOpenHashMap.java",
+        include_str!("fixtures/fastutil_collection_copy/platform/Object2ShortOpenHashMap.java"),
+    ),
     (
         "it/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap.java",
         include_str!("fixtures/fastutil_map_copy/platform/Int2ObjectOpenHashMap.java"),
@@ -120,7 +140,11 @@ const STUBS: [(&str, &str); 25] = [
 /// hold, a source whose order no run repeats, and `Optional`s
 /// of such records. An unordered fastutil source of two or more shows its order
 /// to a list, a linked set or an array set.
-const COUNTED: [&str; 37] = [
+const COUNTED: [&str; 41] = [
+    "byteValuesFromShorts",
+    "shortValuesFromWideInts",
+    "floatValuesFromDoubles",
+    "boolValuesFromStrings",
     "intKeysFromStrings",
     "intValuesFromStrings",
     "intValuesFromNull",

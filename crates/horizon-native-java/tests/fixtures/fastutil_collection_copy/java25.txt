@@ -83,3 +83,16 @@ intKeysFromStrings=CCE
 intValuesFromStrings=CCE
 intValuesFromNull=NPE
 intMapsFromMaps=true null 3
+ownText=xmine mine mine mine mine
+ownTextNested=[mine] Holder[set=mine] Optional[mine] {k=mine} {k=mine}
+ownTextOpenSet=xCounting(1) Counting(1) Counting(1) Counting(1) Counting(1) [Counting(1)] Holder[set=Counting(1)] Optional[Counting(1)] {k=Counting(1)} {k=Counting(1)}
+ownTextSuper=xT{a} T{a} T{a} T{a} T{a} [T{a}] Holder[set=T{a}] Optional[T{a}] {k=T{a}} {k=T{a}}
+ownTextWalked=xwalked walked walked walked walked [walked] Holder[set=walked] Optional[walked] {k=walked} {k=walked}
+ownTextView=xmine mine mine mine mine [mine] Holder[set=mine] Optional[mine] {k=mine} {k=mine}
+boolsFromMethodRefs=1 true true true 1 false
+numbersFromMethodRefs=1 true 1 1 1 1 true
+floatsFromMethodRefs=1 1 true 1
+byteValuesFromShorts=CCE
+shortValuesFromWideInts=CCE
+floatValuesFromDoubles=CCE
+boolValuesFromStrings=CCE

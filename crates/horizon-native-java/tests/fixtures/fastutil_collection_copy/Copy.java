@@ -5,8 +5,13 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2CharOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2FloatOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ShortOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
 import it.unimi.dsi.fastutil.objects.ObjectImmutableList;
@@ -30,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -37,6 +43,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lib.Init;
 
 public class Copy {
@@ -71,6 +78,177 @@ public class Copy {
     static class Plain extends ObjectArrayList<String> {
         Plain(List<String> source) {
             super(source);
+        }
+    }
+
+    static class Named extends ObjectArraySet<String> {
+        @Override
+        public String toString() {
+            return "mine";
+        }
+    }
+
+    static class Counting extends ObjectOpenHashSet<String> {
+        @Override
+        public String toString() {
+            return "Counting(" + size() + ")";
+        }
+    }
+
+    static class Tagged extends ObjectLinkedOpenHashSet<String> {
+        @Override
+        public String toString() {
+            return "T" + super.toString();
+        }
+    }
+
+    static class Walked extends ObjectArraySet<String> {
+        @Override
+        public ObjectIterator<String> iterator() {
+            return ObjectIterators.singleton("late");
+        }
+
+        @Override
+        public int size() {
+            return 1;
+        }
+
+        @Override
+        public String toString() {
+            return "walked";
+        }
+    }
+
+    record Holder(Set<String> set) {
+    }
+
+    private static <S extends Set<String>> S withA(S set) {
+        set.add("a");
+        return set;
+    }
+
+    private static String texts(Set<String> set) {
+        return "x" + set + " " + String.valueOf((Object) set) + " " + Objects.toString(set) + " "
+                + new StringBuilder().append(set) + " " + set.toString();
+    }
+
+    private static String nestedTexts(Set<String> set) {
+        return List.of(set) + " " + new Holder(set) + " " + Optional.of(set) + " "
+                + Map.of("k", set) + " " + new HashMap<>(Map.of("k", set));
+    }
+
+    public static String ownText() {
+        return texts(withA(new Named()));
+    }
+
+    public static String ownTextNested() {
+        return nestedTexts(withA(new Named()));
+    }
+
+    public static String ownTextOpenSet() {
+        Set<String> set = withA(new Counting());
+        return texts(set) + " " + nestedTexts(set);
+    }
+
+    public static String ownTextSuper() {
+        Set<String> set = withA(new Tagged());
+        return texts(set) + " " + nestedTexts(set);
+    }
+
+    public static String ownTextWalked() {
+        Set<String> set = withA(new Walked());
+        return texts(set) + " " + nestedTexts(set);
+    }
+
+    public static String ownTextView() {
+        Set<String> view = Collections.unmodifiableSet(withA(new Named()));
+        return texts(view) + " " + nestedTexts(view);
+    }
+
+    public static String boolsFromMethodRefs() {
+        var empty = Stream.of("").collect(Collectors.toMap(k -> k, String::isEmpty));
+        var parsed = new HashMap<String, Boolean>();
+        parsed.computeIfAbsent("true", Boolean::parseBoolean);
+        var boxed = Stream.of("true").collect(Collectors.toMap(k -> k, Boolean::valueOf));
+        var equal = Stream.of("no").collect(Collectors.toMap(k -> k, "true"::equals));
+        var first = new Object2BooleanOpenHashMap<>(empty);
+        var second = new Object2BooleanOpenHashMap<>(parsed);
+        var third = new Object2BooleanOpenHashMap<>(boxed);
+        var fourth = new Object2BooleanOpenHashMap<>(equal);
+        return first.size() + " " + first.getBoolean("") + " " + second.getBoolean("true") + " "
+                + third.getBoolean("true") + " " + fourth.size() + " " + fourth.getBoolean("no");
+    }
+
+    public static String numbersFromMethodRefs() {
+        var shorts = new Object2ShortOpenHashMap<>(
+                Stream.of("-300").collect(Collectors.toMap(k -> k, Short::parseShort)));
+        var boxedShorts = new Object2ShortOpenHashMap<>(
+                Stream.of("7").collect(Collectors.toMap(k -> k, Short::valueOf)));
+        var bytes = new Object2ByteOpenHashMap<>(
+                Stream.of("-7").collect(Collectors.toMap(k -> k, Byte::parseByte)));
+        var boxedBytes = new Object2ByteOpenHashMap<>(
+                Stream.of("5").collect(Collectors.toMap(k -> k, Byte::valueOf)));
+        var chars = new Object2CharOpenHashMap<>(
+                Stream.of(1).collect(Collectors.toMap(k -> k, "ab"::charAt)));
+        return shorts.size() + " " + shorts.containsKey("-300") + " " + boxedShorts.size() + " "
+                + bytes.size() + " " + boxedBytes.size() + " " + chars.size() + " "
+                + chars.containsKey(1);
+    }
+
+    public static String floatsFromMethodRefs() {
+        var parsed = new Object2FloatOpenHashMap<>(
+                Stream.of("0.1").collect(Collectors.toMap(k -> k, Float::parseFloat)));
+        var sums = new HashMap<String, Float>();
+        sums.merge("a", 0.1f, Float::sum);
+        sums.merge("a", 0.2f, Float::sum);
+        var summed = new Object2FloatOpenHashMap<>(sums);
+        var largest = new Object2FloatOpenHashMap<>(
+                Stream.of(1.5f, 2.5f).collect(Collectors.toMap(k -> "a", k -> k, Math::max)));
+        return parsed.size() + " " + summed.size() + " " + summed.containsKey("a") + " "
+                + largest.size();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static String byteValuesFromShorts() {
+        Map source = new HashMap();
+        source.put("a", (short) 1);
+        try {
+            return new Object2ByteOpenHashMap<>((Map<String, Byte>) source).size() + "";
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static String shortValuesFromWideInts() {
+        Map source = new HashMap();
+        source.put("a", 100000);
+        try {
+            return new Object2ShortOpenHashMap<>((Map<String, Short>) source).size() + "";
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static String floatValuesFromDoubles() {
+        Map source = new HashMap();
+        source.put("a", 0.1);
+        try {
+            return new Object2FloatOpenHashMap<>((Map<String, Float>) source).size() + "";
+        } catch (ClassCastException e) {
+            return "CCE";
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static String boolValuesFromStrings() {
+        Map source = new HashMap();
+        source.put("a", "true");
+        try {
+            return new Object2BooleanOpenHashMap<>((Map<String, Boolean>) source).size() + "";
+        } catch (ClassCastException e) {
+            return "CCE";
         }
     }
 

@@ -1228,7 +1228,7 @@ impl<H: Host> Runtime<'_, H> {
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .all(|[k, v]| fastutil_holds(key, k) && fastutil_holds(value, v))
+                .all(|[k, v]| fastutil_map_holds(key, k) && fastutil_map_holds(value, v))
         {
             self.count_and_continue(r)?;
             return Ok(());
@@ -2908,19 +2908,38 @@ fn is_library_object(value: &Value) -> bool {
         .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"))
 }
 
+/// The first word of a class name's side: `Int` of `IntArrayList`.
+fn first_word(side: &str) -> &str {
+    side.char_indices()
+        .skip(1)
+        .find(|(_, letter)| letter.is_ascii_uppercase())
+        .map_or(side, |(end, _)| &side[..end])
+}
+
+/// [`fastutil_holds`] for an entry of a map a constructor copies, which may
+/// also be what a method ref returned: that is held unboxed, a `boolean`,
+/// `byte`, `short` or `char` as an `int` in its range and a `float` as a
+/// `double` it can hold. The elements of a set or list are printed, so their
+/// copy does not take these.
+fn fastutil_map_holds(side: &str, element: &Value) -> bool {
+    let unboxed = match (first_word(side), element) {
+        ("Boolean", Value::Int(number)) => matches!(number, 0 | 1),
+        ("Byte", Value::Int(number)) => i8::try_from(*number).is_ok(),
+        ("Short", Value::Int(number)) => i16::try_from(*number).is_ok(),
+        ("Char", Value::Int(number)) => u16::try_from(*number).is_ok(),
+        ("Float", Value::Float(number)) => number.is_nan() || f64::from(*number as f32) == *number,
+        _ => false,
+    };
+    unboxed || fastutil_holds(side, element)
+}
+
 /// Whether fastutil holds `element` as it is where a class name says `side`:
 /// the start of a collection's (`IntArrayList`), or of either side of a map's
 /// (`Int2ObjectOpenHashMap`). A primitive side takes only its own box, and no
 /// `null`; `Object` and `Reference` take anything.
 fn fastutil_holds(side: &str, element: &Value) -> bool {
     let element = &*crate::runtime::boxed::canonical(element);
-    // The first word of the name: `Int` of `IntArrayList`.
-    let word = side
-        .char_indices()
-        .skip(1)
-        .find(|(_, letter)| letter.is_ascii_uppercase())
-        .map_or(side, |(end, _)| &side[..end]);
-    match word {
+    match first_word(side) {
         "Int" => matches!(element, Value::Int(_)),
         "Long" => matches!(element, Value::Long(_)),
         "Double" => matches!(element, Value::Float(_)),
