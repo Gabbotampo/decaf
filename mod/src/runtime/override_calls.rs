@@ -1,0 +1,287 @@
+//! Jar overrides a JDK or fastutil collection member runs that the host, which
+//! answers from its own rows, does not.
+//!
+//! Two shapes reach a jar collection or map through an operand that is not the
+//! member's receiver in the host: a map's view, whose members ask the map, and
+//! `equals`, whose argument is typed `Object`. Such a call is counted and the
+//! host's answer stands, except `equals` of two `java.util` sets, which is run.
+
+use crate::runtime::object_methods::{CollectionKind, EQUALS};
+use crate::runtime::{MethodRef, NativeError, Runtime, Value, expect_ref, jar_object};
+
+/// What the views of one kind of map run on the map. `values()` finds by
+/// `containsValue` in every one.
+struct Views {
+    /// The map methods a lookup in `keySet()` runs that the host does not.
+    keys: &'static [&'static str],
+    /// The same for `entrySet()`.
+    entries: &'static [&'static str],
+    /// Whether a view answers its size through the map's `size`.
+    sized: Sized,
+    /// Whether `isEmpty` of a view asks the map's.
+    empty: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sized {
+    /// The view reads a field.
+    No,
+    /// `size`, and a member that is handed the view and sizes it.
+    Asked,
+    /// Also the view's own `equals` and `toArray`, and `addAll` of it.
+    Walked,
+}
+
+/// The table, from the calls Java 25 and fastutil 8.5.18 make for each member.
+fn views_of(base: &str) -> Views {
+    let views = |keys, entries, sized, empty| Views {
+        keys,
+        entries,
+        sized,
+        empty,
+    };
+    let key: &[&str] = &["containsKey"];
+    match base {
+        // Its `keySet` lookup is run (`tree_map/views.rs`).
+        "java/util/TreeMap" => views(&[], &[], Sized::Walked, true),
+        "java/util/concurrent/ConcurrentSkipListMap" => views(&[], &["get"], Sized::Asked, true),
+        "java/util/concurrent/ConcurrentHashMap" => {
+            views(&["containsKey", "get"], &["get"], Sized::Asked, true)
+        }
+        "java/util/WeakHashMap" => views(key, &[], Sized::Walked, false),
+        _ if base.starts_with("it/unimi/") && base.ends_with("ArrayMap") => {
+            views(&[], &["containsKey", "get"], Sized::No, false)
+        }
+        _ if base.starts_with("it/unimi/") && base.ends_with("TreeMap") => {
+            views(key, &[], Sized::Walked, false)
+        }
+        _ => views(key, &[], Sized::No, false),
+    }
+}
+
+/// The map methods the member `name` of the view `view` of a `base` map runs,
+/// called on the view or (`given`) on a library member the view is handed to.
+fn view_calls(base: &str, view: &str, name: &str, given: bool) -> Vec<&'static str> {
+    let views = views_of(base);
+    let lookup = match view {
+        "keySet" => views.keys,
+        "values" => &["containsValue"],
+        "entrySet" => views.entries,
+        _ => return Vec::new(),
+    };
+    let (looks_up, sizes) = match (name, given) {
+        ("contains" | "containsAll", false) => (true, false),
+        // `values()` keeps `Object.equals`.
+        ("equals", false) if view != "values" => (true, views.sized == Sized::Walked),
+        ("removeAll" | "retainAll" | "disjoint", true) => (true, false),
+        ("size", false) | ("equals" | "<init>", true) => (false, views.sized != Sized::No),
+        ("isEmpty", false) | ("toArray", false) | ("addAll", true) => {
+            (false, views.sized == Sized::Walked)
+        }
+        _ => (false, false),
+    };
+    let mut calls = if looks_up {
+        lookup.to_vec()
+    } else {
+        Vec::new()
+    };
+    if sizes {
+        calls.push("size");
+    }
+    if name == "isEmpty" && !given && views.empty {
+        calls.push("isEmpty");
+    }
+    calls
+}
+
+impl<H: crate::runtime::Host> Runtime<'_, H> {
+    /// The kind of the collection or map `value` is or extends, fastutil's
+    /// included.
+    pub(crate) fn content_kind(&self, value: &Value) -> Option<CollectionKind> {
+        self.host_collection_kind(value).or_else(|| {
+            Some(match self.fastutil_collection_kind(value)? {
+                "map" => CollectionKind::Map,
+                "set" => CollectionKind::Set,
+                _ => CollectionKind::List,
+            })
+        })
+    }
+
+    /// The map view behind `value` and its unmodifiable or synchronized
+    /// wrappers: its kind and its map.
+    fn map_view(&self, value: &Value) -> Option<(String, Value)> {
+        let wrapped = self.host.synchronized_wrapped(value);
+        let marker = self.behind_unmodifiable(expect_ref(wrapped.as_ref().unwrap_or(value))?);
+        let kind = self.host.view_copy_kind(&marker)?;
+        let source = self.host.view_copy_source(&marker)?;
+        let map = self.root_map_of_view(jar_object::stored_value(&source)).0;
+        Some((kind, map))
+    }
+
+    /// Whether the member `name` runs an override of the map behind the view
+    /// `value` that the host does not.
+    fn view_skips_override(&self, value: &Value, name: &str, given: bool) -> bool {
+        let Some((view, map)) = self.map_view(value) else {
+            return false;
+        };
+        let Some((base, hooks)) = self.concrete_subclass_hooks(&map) else {
+            return false;
+        };
+        view_calls(&base, &view, name, given)
+            .iter()
+            .any(|call| hooks.iter().any(|hook| hook == call))
+    }
+
+    /// Whether `a.equals(b)` is `AbstractSet.equals` of two sets, which
+    /// [`Self::abstract_set_equals`] runs, the argument's own `size` and
+    /// `iterator` included. A copy-on-write set and a `ConcurrentHashMap`'s
+    /// key set compare otherwise, and a jar receiver may do anything.
+    fn runs_set_equals(&self, a: &Value, b: &Value) -> bool {
+        self.concrete_subclass_hooks(a).is_none()
+            && self.host_collection_kind(a) == Some(CollectionKind::Set)
+            && self.host_collection_kind(b) == Some(CollectionKind::Set)
+            && !self.host.is_chm_set(a)
+            && self.host_collection_class(a).as_deref()
+                != Some("java/util/concurrent/CopyOnWriteArraySet")
+    }
+
+    /// Whether `value` is a jar collection that overrides what an `equals`
+    /// given it may run.
+    fn overrides_for_equals(&self, value: &Value) -> bool {
+        // The kind first: most arguments are no collection.
+        self.content_kind(value).is_some()
+            && self
+                .concrete_subclass_hooks(value)
+                .is_some_and(|(_, hooks)| {
+                    hooks
+                        .iter()
+                        .any(|hook| hook == "size" || hook == "iterator")
+                })
+    }
+
+    /// Whether `a.equals(b)` runs a jar override that the host does not: the
+    /// argument's `size`, `iterator`, `get` and `containsKey`, and a fastutil
+    /// receiver's `size`. A `java.util` receiver's own overrides are its
+    /// callbacks (`jar_operands.rs`), a jar `equals` runs as bytecode, and two
+    /// `java.util` sets are compared by the calls themselves.
+    pub(crate) fn equals_skips_override(&self, a: &Value, b: &Value) -> bool {
+        if a == b {
+            return false;
+        }
+        // The kinds first: most values compared are no collection.
+        let Some(kind) = self.content_kind(b) else {
+            return false;
+        };
+        if self.content_kind(a) != Some(kind) || self.runs_set_equals(a, b) {
+            return false;
+        }
+        let hooked = |value: &Value| self.concrete_subclass_hooks(value);
+        let mine = hooked(a).filter(|(base, _)| base.starts_with("it/unimi/"));
+        let theirs = hooked(b);
+        if mine.is_none() && theirs.is_none()
+            || self
+                .interpreted_object_class(a)
+                .and_then(|class| self.member_owner(&class, "equals", EQUALS))
+                .is_some_and(|(_, jar)| jar)
+        {
+            return false;
+        }
+        let has = |hooks: &Option<(String, Vec<String>)>, name: &str| {
+            hooks
+                .as_ref()
+                .is_some_and(|(_, hooks)| hooks.iter().any(|hook| hook == name))
+        };
+        // fastutil's lists compare sizes first, the JDK's walk iterators.
+        let fastutil = self.fastutil_collection_kind(a).is_some();
+        if (has(&mine, "size") || has(&theirs, "size"))
+            && (kind != CollectionKind::List || fastutil)
+        {
+            return true;
+        }
+        let len = self.host.collection_len(a);
+        let same_len = len == self.host.collection_len(b);
+        match kind {
+            CollectionKind::Set => same_len && has(&theirs, "iterator"),
+            CollectionKind::Map => {
+                same_len
+                    && len != Some(0)
+                    && (has(&theirs, "get")
+                        || has(&theirs, "containsKey")
+                            && self.collection_elements(a).is_ok_and(|rows| {
+                                rows.iter()
+                                    .skip(1)
+                                    .step_by(2)
+                                    .any(|value| *value == Value::Ref(None))
+                            }))
+            }
+            CollectionKind::List => {
+                let sequential = fastutil
+                    || self.host_collection_class(a).as_deref() == Some("java/util/LinkedList");
+                let linked = theirs
+                    .as_ref()
+                    .is_some_and(|(base, _)| base == "java/util/LinkedList");
+                has(&theirs, "listIterator") && (sequential || linked)
+                    || has(&theirs, "iterator") && !sequential
+            }
+        }
+    }
+
+    /// Count `r` where Java runs a jar override for it that the host does not.
+    /// `equals` of two `java.util` sets is run here instead, so the answer is
+    /// returned.
+    pub(crate) fn count_skipped_overrides(
+        &mut self,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let name = r.name.as_str();
+        if !matches!(
+            name,
+            "contains"
+                | "containsAll"
+                | "equals"
+                | "size"
+                | "isEmpty"
+                | "toArray"
+                | "removeAll"
+                | "retainAll"
+                | "addAll"
+                | "disjoint"
+                | "<init>"
+        ) {
+            return Ok(None);
+        }
+        let equals = name == "equals" && r.descriptor == "(Ljava/lang/Object;)Z";
+        if equals
+            && let (Some(receiver), [other]) = (receiver, args)
+            && self.overrides_for_equals(other)
+            && self.runs_set_equals(receiver, other)
+            && self.uncertain_reachable(receiver, r).is_none()
+            && self.uncertain_reachable(other, r).is_none()
+        {
+            let equal = self.abstract_set_equals(receiver, other)?;
+            return Ok(Some(Value::Int(i32::from(equal))));
+        }
+        let own = receiver.is_some_and(|value| self.view_skips_override(value, name, false));
+        let given = args.iter().any(|value| {
+            // A set no larger than the view asks the view's `contains`; a
+            // larger or empty one does not.
+            let asks = !matches!(name, "removeAll" | "retainAll")
+                || receiver.is_none_or(|receiver| {
+                    let len = self.host.collection_len(receiver);
+                    len != Some(0)
+                        && (self.content_kind(receiver) != Some(CollectionKind::Set)
+                            || name == "retainAll"
+                            || len <= self.host.collection_len(value))
+                });
+            asks && self.view_skips_override(value, name, true)
+        });
+        let skipped = equals
+            && matches!((receiver, args), (Some(receiver), [other]) if self.equals_skips_override(receiver, other));
+        if own || given || skipped {
+            self.host.unknown_operand_call(r)?;
+        }
+        Ok(None)
+    }
+}

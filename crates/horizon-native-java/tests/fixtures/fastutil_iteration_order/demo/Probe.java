@@ -812,6 +812,145 @@ public class Probe {
         return walkedNested(listOf("bb"), mapOf("a", 1));
     }
 
+
+    // Jar overrides behind `equals` and a map's views (#810).
+    static final class SizedArg extends HashSet<String> {
+        @Override public int size() { calls.append("size "); return super.size(); }
+    }
+    static final class IteratedArg extends HashSet<String> {
+        @Override public Iterator<String> iterator() { calls.append("iterator "); return super.iterator(); }
+    }
+    static final class SizedArgMap extends HashMap<String, Integer> {
+        @Override public int size() { calls.append("size "); return super.size(); }
+    }
+    static final class GetMap extends HashMap<String, Integer> {
+        @Override public Integer get(Object key) { calls.append("get "); return super.get(key); }
+    }
+    static final class TwoSet extends AbstractSet<String> {
+        @Override public int size() { calls.append("size "); return 2; }
+        @Override public Iterator<String> iterator() { return List.of("bb", "a").iterator(); }
+    }
+    static final class IteratedList extends ArrayList<String> {
+        @Override public Iterator<String> iterator() { calls.append("iterator "); return super.iterator(); }
+    }
+    static final class AskedMap extends HashMap<String, Integer> {
+        @Override public boolean containsKey(Object key) { calls.append("containsKey "); return super.containsKey(key); }
+        @Override public boolean containsValue(Object value) { calls.append("containsValue "); return super.containsValue(value); }
+    }
+    static final class AskedOpenMap extends Object2ObjectOpenHashMap<String, Integer> {
+        @Override public boolean containsKey(Object key) { calls.append("containsKey "); return super.containsKey(key); }
+    }
+    static final class AskedChm extends java.util.concurrent.ConcurrentHashMap<String, Integer> {
+        @Override public Integer get(Object key) { calls.append("get "); return super.get(key); }
+    }
+    static final class SizedTreeMap extends TreeMap<String, Integer> {
+        @Override public int size() { calls.append("size "); return super.size(); }
+    }
+    static <S extends Set<String>> S two(S set) {
+        set.add("bb"); set.add("a"); calls.setLength(0); return set;
+    }
+    static <M extends Map<String, Integer>> M asked(M map) {
+        fill(map); calls.setLength(0); return map;
+    }
+    static <S extends Set<String>> S all(S set) {
+        fill(set); calls.setLength(0); return set;
+    }
+
+    public static String sizedUnequal() {
+        Set<String> other = two(new SizedArg()); return called(openSet().equals(other));
+    }
+    public static String sizedObjects() {
+        Set<String> other = two(new SizedArg()); return called(Objects.equals(openSet(), other));
+    }
+    public static String sizedNested() {
+        Set<String> other = two(new SizedArg()); return called(List.of(openSet()).equals(List.of(other)));
+    }
+    public static String sizedHashSet() {
+        Set<String> other = two(new SizedArg()); return called(new HashSet<>(List.of(KEYS)).equals(other));
+    }
+    public static String sizedHashObjects() {
+        Set<String> other = two(new SizedArg()); return called(Objects.equals(new HashSet<>(List.of(KEYS)), other));
+    }
+    public static String sizedHashEqual() {
+        Set<String> other = all(new SizedArg()); return called(new HashSet<>(List.of(KEYS)).equals(other));
+    }
+    public static String iteratedHashSet() {
+        Set<String> other = all(new IteratedArg()); return called(new HashSet<>(List.of(KEYS)).equals(other));
+    }
+    public static String abstractSetNested() {
+        return called(Objects.equals(two(new HashSet<>()), new TwoSet()));
+    }
+    public static String iteratedList() {
+        IteratedList other = new IteratedList(); Collections.addAll(other, KEYS); calls.setLength(0); return called(new ArrayList<>(List.of(KEYS)).equals(other));
+    }
+    public static String sizedMapArgument() {
+        Map<String, Integer> other = asked(new SizedArgMap()); return called(fill(new HashMap<>()).equals(other));
+    }
+    public static String sizedMapOpen() {
+        Map<String, Integer> other = asked(new SizedArgMap()); return called(open().equals(other));
+    }
+    public static String getMapArgument() {
+        Map<String, Integer> other = asked(new GetMap()); return called(fill(new HashMap<>()).equals(other));
+    }
+    public static String keysContain() {
+        Map<String, Integer> m = asked(new AskedMap()); return called(m.keySet().contains("a"));
+    }
+    public static String keysContainAll() {
+        Map<String, Integer> m = asked(new AskedMap()); return called(m.keySet().containsAll(List.of("a", "q")));
+    }
+    public static String keysRemoveAll() {
+        Map<String, Integer> m = asked(new AskedMap()); return called(new ArrayList<>(List.of(KEYS)).removeAll(m.keySet()));
+    }
+    public static String valuesContain() {
+        Map<String, Integer> m = asked(new AskedMap()); return called(m.values().contains(1));
+    }
+    public static String openKeysContain() {
+        Map<String, Integer> m = asked(new AskedOpenMap()); return called(m.keySet().contains("a"));
+    }
+    public static String chmKeysContain() {
+        Map<String, Integer> m = asked(new AskedChm()); return called(m.keySet().contains("a"));
+    }
+    public static String treeKeysSize() {
+        Map<String, Integer> m = asked(new SizedTreeMap()); return called(m.keySet().size());
+    }
+    // No override runs for these.
+    public static String quietViews() {
+        Map<String, Integer> sized = asked(new SizedArgMap()), m = asked(new HashMap<>()); return called(sized.keySet().size() + " " + m.keySet().contains("a") + " " + m.values().contains(1));
+    }
+    public static String quietEquals() {
+        Set<String> s = two(new HashSet<>()); return s.equals(two(new HashSet<>())) + " " + s.equals("a") + " " + Objects.equals(s, null) + " " + new ArrayList<>(s).contains("a");
+    }
+
+    public static String sizedHashReference() {
+        java.util.function.Predicate<Object> same = new HashSet<>(List.of(KEYS))::equals; Set<String> other = two(new SizedArg()); return called(same.test(other));
+    }
+    public static String fastPutAll() {
+        Map<Object, Integer> m = new Object2ObjectOpenHashMap<>(), other = new HashMap<>(); m.put(openSet(), 1); other.put(openSet(), 2); m.putAll(other); return String.valueOf(m.size());
+    }
+
+    // A fastutil collection as an element or a key.
+    public static String fastElement() {
+        List<Object> list = new ArrayList<>(); list.add(openSet()); return list.contains(openSet()) + " " + list.indexOf(openSet()) + " " + list.contains(new HashSet<>(List.of(KEYS))) + " " + list.remove(openSet()) + " " + list.size();
+    }
+    public static String fastKey() {
+        Map<Object, Integer> m = new HashMap<>(); m.put(openSet(), 1); return m.get(openSet()) + " " + m.containsKey(new HashSet<>(List.of(KEYS))) + " " + m.put(openSet(), 2) + " " + m.size();
+    }
+    public static String fastSetElement() {
+        Set<Object> s = new HashSet<>(); s.add(openSet()); return s.add(openSet()) + " " + s.contains(openSet()) + " " + s.size();
+    }
+    public static String fastMapKeyed() {
+        Map<Object, Integer> m = new HashMap<>(); m.put(open(), 1); return String.valueOf(m.get(fill(new HashMap<>())));
+    }
+    public static String fastKeyInFastMap() {
+        Map<Object, Integer> m = new Object2ObjectOpenHashMap<>(); m.put(openSet(), 1); return m.get(openSet()) + " " + m.containsKey(openSet());
+    }
+    public static String sameFastKeyInFastMap() {
+        Map<Object, Integer> m = new Object2ObjectOpenHashMap<>(); Set<String> key = openSet(); m.put(key, 1); return m.get(key) + " " + m.containsKey(key);
+    }
+    public static String referenceFastKey() {
+        Map<Object, Integer> m = new Reference2ObjectOpenHashMap<>(); m.put(openSet(), 1); return m.get(openSet()) + " " + m.containsKey(openSet());
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println("afterCallback=" + afterCallback());
         System.out.println("afterConstructorReference=" + afterConstructorReference());
@@ -956,5 +1095,35 @@ public class Probe {
         keepIterator(); System.out.println("keepIterator>forEachKept=" + forEachKept());
         keepChangedIterator(); System.out.println("keepChangedIterator>useKept=" + useKept());
         keepIterator(); System.out.println("keepIterator>changeThenUseKept=" + changeThenUseKept());
+        System.out.println("sizedUnequal=" + sizedUnequal());
+        System.out.println("sizedObjects=" + sizedObjects());
+        System.out.println("sizedNested=" + sizedNested());
+        System.out.println("sizedHashSet=" + sizedHashSet());
+        System.out.println("sizedHashObjects=" + sizedHashObjects());
+        System.out.println("sizedHashEqual=" + sizedHashEqual());
+        System.out.println("iteratedHashSet=" + iteratedHashSet());
+        System.out.println("abstractSetNested=" + abstractSetNested());
+        System.out.println("iteratedList=" + iteratedList());
+        System.out.println("sizedMapArgument=" + sizedMapArgument());
+        System.out.println("sizedMapOpen=" + sizedMapOpen());
+        System.out.println("getMapArgument=" + getMapArgument());
+        System.out.println("keysContain=" + keysContain());
+        System.out.println("keysContainAll=" + keysContainAll());
+        System.out.println("keysRemoveAll=" + keysRemoveAll());
+        System.out.println("valuesContain=" + valuesContain());
+        System.out.println("openKeysContain=" + openKeysContain());
+        System.out.println("chmKeysContain=" + chmKeysContain());
+        System.out.println("treeKeysSize=" + treeKeysSize());
+        System.out.println("quietViews=" + quietViews());
+        System.out.println("quietEquals=" + quietEquals());
+        System.out.println("fastElement=" + fastElement());
+        System.out.println("fastKey=" + fastKey());
+        System.out.println("fastSetElement=" + fastSetElement());
+        System.out.println("fastMapKeyed=" + fastMapKeyed());
+        System.out.println("fastKeyInFastMap=" + fastKeyInFastMap());
+        System.out.println("sameFastKeyInFastMap=" + sameFastKeyInFastMap());
+        System.out.println("referenceFastKey=" + referenceFastKey());
+        System.out.println("sizedHashReference=" + sizedHashReference());
+        System.out.println("fastPutAll=" + fastPutAll());
     }
 }

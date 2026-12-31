@@ -257,7 +257,7 @@ fn one_kind(values: &[Value]) -> bool {
 
 impl<H: crate::Host> Runtime<'_, H> {
     /// The fastutil class `value` is or extends.
-    fn fastutil_class(&self, value: &Value) -> Option<String> {
+    pub(crate) fn fastutil_class(&self, value: &Value) -> Option<String> {
         let mut class = jar_object::marker_class(expect_ref(value)?)?;
         for _ in 0..MAX_SUPERCLASS_WALK {
             if class.starts_with("it/unimi/dsi/fastutil/") {
@@ -284,7 +284,7 @@ impl<H: crate::Host> Runtime<'_, H> {
     }
 
     /// Whether `value` is the `kind` view of a map (`values`, `entrySet`).
-    fn is_view(&self, value: &Value, kind: &str) -> bool {
+    pub(crate) fn is_view(&self, value: &Value, kind: &str) -> bool {
         expect_ref(value)
             .and_then(|marker| self.host.view_copy_kind(&self.behind_unmodifiable(marker)))
             .is_some_and(|view| view == kind)
@@ -317,7 +317,7 @@ impl<H: crate::Host> Runtime<'_, H> {
     }
 
     /// The collection a view or wrapper reads, else `value`.
-    fn viewed_collection(&self, value: &Value) -> Value {
+    pub(crate) fn viewed_collection(&self, value: &Value) -> Value {
         let inner = match expect_ref(value) {
             Some(marker) => jar_object::stored_value(&self.behind_unmodifiable(marker)),
             None => return value.clone(),
@@ -698,6 +698,12 @@ impl<H: crate::Host> Runtime<'_, H> {
         receiver: Option<&Value>,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
+        // Every path to a library member comes through here, lambdas and
+        // method handles included.
+        if let Some(answer) = self.count_skipped_overrides(r, receiver, args)? {
+            return Ok(Some(answer));
+        }
+        self.count_fastutil_lookup(r, receiver, args)?;
         // The values before the names: most calls are given no such collection.
         let own = receiver.and_then(|value| self.unordered_fastutil(value));
         let given: Vec<(usize, (Value, usize))> = args

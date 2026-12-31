@@ -467,13 +467,24 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(path) = self.file_path(value) {
             return Ok(Some(file_hash(path)));
         }
-        let Some(kind) = self.host_collection_kind(value) else {
+        let Some(kind) = self.content_kind(value) else {
             return Ok(None);
         };
+        // fastutil hashes a `Reference` element by identity and a `double` by
+        // its low bits, neither of which its `java.util` peer does.
+        if self.host.collection_len(value) != Some(0)
+            && self
+                .fastutil_class(value)
+                .is_some_and(|class| class.contains("Reference") || class.contains("Double"))
+        {
+            return Ok(None);
+        }
         if !self.sync_sub_list_hash(value)? {
             return Ok(None);
         }
-        let elements = self.collection_elements(value)?;
+        let Ok(elements) = self.collection_elements(value) else {
+            return Ok(None);
+        };
         match kind {
             CollectionKind::List => {
                 // `AbstractList.hashCode`/`ArrayList.hashCodeRange`.
@@ -656,6 +667,13 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(false);
         }
         self.count_fastutil_equals(a, b)?;
+        if self.equals_skips_override(a, b) {
+            self.host.unknown_operand_call(&MethodRef {
+                owner: "java/lang/Object".into(),
+                name: "equals".into(),
+                descriptor: EQUALS.into(),
+            })?;
+        }
         // One level of a nested `equals` (#250).
         let _level = crate::host_recursion::enter()?;
         // A stream is an identity object. Its marker is an internal capability,
@@ -677,6 +695,9 @@ impl<H: Host> Runtime<'_, H> {
                     Ok(false)
                 }
             };
+        }
+        if let Some(equal) = self.fastutil_contents_equals(a, b)? {
+            return Ok(equal);
         }
         match self.equality_of(a) {
             Equality::Null => Err(NativeError::UncaughtException {
@@ -804,7 +825,10 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 if self.host_collection_kind(a) == Some(CollectionKind::Set)
-                    && self.host_collection_kind(b) == Some(CollectionKind::Set)
+                    && (self.host_collection_kind(b) == Some(CollectionKind::Set)
+                        // A jar `Set` is walked by its own members.
+                        || self.stateless_jar_object(b).is_some()
+                            && self.known_instance_of(b, "java/util/Set") == Some(true))
                 {
                     return self.abstract_set_equals(a, b);
                 }
@@ -937,7 +961,10 @@ impl<H: Host> Runtime<'_, H> {
             })?;
             return Ok(false);
         }
-        if self.host_collection_kind(b).is_some() {
+        let own_iterator = self
+            .concrete_subclass_hooks(b)
+            .is_some_and(|(_, hooks)| hooks.iter().any(|hook| hook == "iterator"));
+        if self.host_collection_kind(b).is_some() && !own_iterator {
             // Host-backed JDK/Guava collections already expose their exact
             // iteration order and contents.  Walking those values directly
             // avoids turning an otherwise modelled `iterator()` into a

@@ -378,7 +378,10 @@ impl<H: Host> Runtime<'_, H> {
     /// kind's row: equal handles may have different keys (two copies of one
     /// `Field`, `host_ref.rs`), so their text never answers "not equal".
     pub(crate) fn jar_equals(&self, value: &Value) -> bool {
-        matches!(value, Value::Ref(None) | Value::Host(_)) || self.runs_jar_equals(value)
+        matches!(value, Value::Ref(None) | Value::Host(_))
+            || self.runs_jar_equals(value)
+            // It equals by contents (`fastutil_equality.rs`).
+            || self.fastutil_collection_kind(value).is_some()
     }
 
     /// Whether `value.equals` runs a jar body: a jar object with its own
@@ -416,7 +419,7 @@ impl<H: Host> Runtime<'_, H> {
         if depth >= MAX_SILENT_DEPTH {
             return false;
         }
-        if self.host_collection_kind(value).is_some() {
+        if self.content_kind(value).is_some() {
             return self.collection_elements(value).is_ok_and(|elements| {
                 elements
                     .iter()
