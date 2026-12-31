@@ -2712,7 +2712,7 @@ fn java_map_entry_set() -> MethodRef {
 
 /// One boxed answer unboxed to `descriptor`, with fastutil's default return
 /// value (zero, `false`) for null.
-pub(crate) fn unbox_primitive(descriptor: &str, value: &Value) -> Value {
+fn unbox_primitive(descriptor: &str, value: &Value) -> Value {
     match descriptor {
         "J" => Value::Long(boxed_long(value).unwrap_or(0)),
         "D" | "F" => Value::Float(boxed_float(value).unwrap_or(0.0)),

@@ -20,16 +20,6 @@
 //! same pick (`stream_pipeline.rs`). `iterator().next()` is a loop's call and
 //! stays with the walks.
 //!
-//! Every other call on such a collection, or given one, counts unless one
-//! decision says it is free of the order ([`Runtime::free_of_order`]): the
-//! member does not read the elements at all, or it only looks up, compares,
-//! hashes or walks them for an answer no order changes, and nothing it runs on
-//! the way is the jar's or rejects an element. Only the elements the member
-//! reads are looked at ([`Reads`]).
-//!
-//! A stream reads the collection at its terminal, the host's copy at the call:
-//! a change in between is counted (`stream_pipeline.rs`).
-//!
 //! One pick has a value without the order's help: the first or last key of an RB
 //! or AVL tree in natural order is the least or greatest key it holds. Such a
 //! tree (its own class, made with no argument or a `null` comparator) is marked
@@ -39,6 +29,16 @@
 //! Only a call instruction is answered. A method reference's or handle's answer
 //! is not always boxed on its way out (`Optional.map(CharRBTreeSet::lastChar)`),
 //! so those picks stay counted.
+//!
+//! Every other call on such a collection, or given one, counts unless one
+//! decision says it is free of the order ([`Runtime::free_of_order`]): the
+//! member does not read the elements at all, or it only looks up, compares,
+//! hashes or walks them for an answer no order changes, and nothing it runs on
+//! the way is the jar's or rejects an element. Only the elements the member
+//! reads are looked at ([`Reads`]).
+//!
+//! A stream reads the collection at its terminal, the host's copy at the call:
+//! a change in between is counted (`stream_pipeline.rs`).
 
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -479,7 +479,7 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
             .flatten()
             .map(|source| jar_object::stored_value(&source));
         let tree = keys_of.as_ref().unwrap_or(receiver);
-        if !self.host.is_natural_tree(tree) || self.runs_jar_method(r, Some(receiver)) {
+        if !self.host.is_natural_tree(tree) {
             return Ok(None);
         }
         let Some((key, map)) = expect_ref(tree)
@@ -878,30 +878,24 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         args: &[Value],
         replaced: bool,
     ) -> Result<Option<Value>, NativeError> {
-        if !replaced {
-            if let Some(receiver) = receiver
-                && picks_by_order(&r.name)
-                && let Some(key) = self.natural_tree_pick(r, receiver)?
-            {
-                return Ok(Some(key));
-            }
-            if let Some(value) = self.count_fastutil_order(r, receiver, args)? {
-                return Ok(Some(value));
-            }
+        if !replaced && let Some(value) = self.count_fastutil_order(r, receiver, args, true)? {
+            return Ok(Some(value));
         }
         self.count_identity_set_operand(r, receiver, args)
     }
 
     /// Count `r` where it shows the order of an unordered fastutil collection:
     /// a member of one, or a library call given one. A member that answers the
-    /// element the order picks ([`picks_by_order`]) is not run: its counted answer
-    /// is returned.
+    /// element the order picks ([`picks_by_order`]) is not run: its answer is
+    /// returned, the key of a natural-order tree for a call `instruction`
+    /// ([`Self::natural_tree_pick`]) and a counted one else.
     #[inline(never)]
     pub(crate) fn count_fastutil_order(
         &mut self,
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
+        instruction: bool,
     ) -> Result<Option<Value>, NativeError> {
         // The values before the names: most calls are given no such collection.
         let own = receiver.and_then(|value| self.unordered_fastutil(value));
@@ -913,8 +907,18 @@ impl<H: crate::runtime::Host> Runtime<'_, H> {
         if own.is_none() && given.is_empty() {
             return Ok(None);
         }
+        // A pick has a value for a natural-order tree of any size. Else the
+        // one the order picks is counted, and a collection with no order runs.
+        let picks = own.is_some() && picks_by_order(&r.name) && !self.runs_jar_method(r, receiver);
+        if picks
+            && instruction
+            && let Some(receiver) = receiver
+            && let Some(key) = self.natural_tree_pick(r, receiver)?
+        {
+            return Ok(Some(key));
+        }
         let own = own.filter(|own| self.has_an_order(own));
-        if own.is_some() && picks_by_order(&r.name) && !self.runs_jar_method(r, receiver) {
+        if picks && own.is_some() {
             return self.counted_unknown(r).map(Some);
         }
         let reads = self.operand_reads(r, receiver, args.len());

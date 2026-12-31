@@ -22,17 +22,21 @@ macro_rules! stub {
     };
 }
 
-const STUBS: [(&str, &str); 18] = [
+const STUBS: [(&str, &str); 23] = [
+    stub!("bytes/Byte2IntRBTreeMap", "Byte2IntRBTreeMap"),
     stub!("bytes/ByteRBTreeSet", "ByteRBTreeSet"),
+    stub!("chars/Char2IntAVLTreeMap", "Char2IntAVLTreeMap"),
     stub!("chars/CharRBTreeSet", "CharRBTreeSet"),
     stub!("doubles/Double2IntAVLTreeMap", "Double2IntAVLTreeMap"),
     stub!("doubles/DoubleRBTreeSet", "DoubleRBTreeSet"),
+    stub!("floats/Float2IntRBTreeMap", "Float2IntRBTreeMap"),
     stub!("floats/FloatAVLTreeSet", "FloatAVLTreeSet"),
     stub!("ints/Int2IntRBTreeMap", "Int2IntRBTreeMap"),
     stub!("ints/Int2ObjectRBTreeMap", "Int2ObjectRBTreeMap"),
     stub!("ints/IntAVLTreeSet", "IntAVLTreeSet"),
     stub!("ints/IntRBTreeSet", "IntRBTreeSet"),
     stub!("ints/IntSortedSet", "IntSortedSet"),
+    stub!("longs/Long2IntAVLTreeMap", "Long2IntAVLTreeMap"),
     stub!("longs/LongRBTreeSet", "LongRBTreeSet"),
     stub!(
         "objects/Object2BooleanAVLTreeMap",
@@ -46,6 +50,7 @@ const STUBS: [(&str, &str); 18] = [
     ),
     stub!("objects/ObjectAVLTreeSet", "ObjectAVLTreeSet"),
     stub!("objects/ObjectRBTreeSet", "ObjectRBTreeSet"),
+    stub!("shorts/Short2IntRBTreeMap", "Short2IntRBTreeMap"),
     stub!("shorts/ShortAVLTreeSet", "ShortAVLTreeSet"),
 ];
 

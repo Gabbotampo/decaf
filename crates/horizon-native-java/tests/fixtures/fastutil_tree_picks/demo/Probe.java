@@ -1,14 +1,18 @@
 package demo;
 
+import it.unimi.dsi.fastutil.bytes.Byte2IntRBTreeMap;
 import it.unimi.dsi.fastutil.bytes.ByteRBTreeSet;
+import it.unimi.dsi.fastutil.chars.Char2IntAVLTreeMap;
 import it.unimi.dsi.fastutil.chars.CharRBTreeSet;
 import it.unimi.dsi.fastutil.doubles.Double2IntAVLTreeMap;
 import it.unimi.dsi.fastutil.doubles.DoubleRBTreeSet;
+import it.unimi.dsi.fastutil.floats.Float2IntRBTreeMap;
 import it.unimi.dsi.fastutil.floats.FloatAVLTreeSet;
 import it.unimi.dsi.fastutil.ints.Int2IntRBTreeMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectRBTreeMap;
 import it.unimi.dsi.fastutil.ints.IntAVLTreeSet;
 import it.unimi.dsi.fastutil.ints.IntRBTreeSet;
+import it.unimi.dsi.fastutil.longs.Long2IntAVLTreeMap;
 import it.unimi.dsi.fastutil.longs.LongRBTreeSet;
 import it.unimi.dsi.fastutil.objects.Object2BooleanAVLTreeMap;
 import it.unimi.dsi.fastutil.objects.Object2IntRBTreeMap;
@@ -16,6 +20,7 @@ import it.unimi.dsi.fastutil.objects.Object2ObjectAVLTreeMap;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceRBTreeMap;
 import it.unimi.dsi.fastutil.objects.ObjectAVLTreeSet;
 import it.unimi.dsi.fastutil.objects.ObjectRBTreeSet;
+import it.unimi.dsi.fastutil.shorts.Short2IntRBTreeMap;
 import it.unimi.dsi.fastutil.shorts.ShortAVLTreeSet;
 import java.math.BigDecimal;
 import java.util.*;
@@ -838,6 +843,46 @@ public class Probe {
 
     public static String streamed() {
         return set().stream().findFirst().get();
+    }
+
+    public static String primitiveMapKeys() {
+        Byte2IntRBTreeMap m0 = new Byte2IntRBTreeMap();
+        m0.put((byte) 3, 1);
+        m0.put((byte) -3, 1);
+        Char2IntAVLTreeMap m1 = new Char2IntAVLTreeMap();
+        m1.put('z', 1);
+        m1.put('a', 1);
+        Short2IntRBTreeMap m2 = new Short2IntRBTreeMap();
+        m2.put((short) 300, 1);
+        m2.put((short) -300, 1);
+        Long2IntAVLTreeMap m3 = new Long2IntAVLTreeMap();
+        m3.put(2L, 1);
+        m3.put(-2L, 1);
+        Float2IntRBTreeMap m4 = new Float2IntRBTreeMap();
+        m4.put(1.5f, 1);
+        m4.put(-1.5f, 1);
+        return m0.firstByteKey() + " " + m0.lastByteKey()
+                + " " + (int) m1.firstCharKey() + " " + (int) m1.lastCharKey()
+                + " " + m2.firstShortKey() + " " + m2.lastShortKey()
+                + " " + m3.firstLongKey() + " " + m3.lastLongKey()
+                + " " + m4.firstFloatKey() + " " + m4.lastFloatKey();
+    }
+
+    /** A set nothing was added to yet: its stream and iterator stay empty. */
+    public static String freshSet() {
+        ObjectRBTreeSet<String> set = new ObjectRBTreeSet<String>();
+        IntRBTreeSet ints = new IntRBTreeSet();
+        String out = set.size() + " " + set.isEmpty() + " " + set.contains("a") + " "
+                + ints.contains(1) + " " + set.hashCode() + " " + set.equals(new HashSet<String>());
+        int walked = 0;
+        for (String key : set) {
+            walked++;
+        }
+        Stream<String> stream = set.stream();
+        Iterator<String> iterator = set.iterator();
+        set.add("b");
+        set.add("a");
+        return out + " " + walked + " " + stream.count() + " " + iterator.hasNext();
     }
 
     public static void main(String[] args) throws Exception {

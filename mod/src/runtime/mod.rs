@@ -32454,9 +32454,9 @@ impl<H: Host> Runtime<'_, H> {
                 Some((receiver, rest))
                     if callback.target.name != "<init>" && values.len() > declared =>
                 {
-                    self.count_fastutil_order(&callback.target, Some(receiver), rest)?
+                    self.count_fastutil_order(&callback.target, Some(receiver), rest, false)?
                 }
-                _ => self.count_fastutil_order(&callback.target, None, &values)?,
+                _ => self.count_fastutil_order(&callback.target, None, &values, false)?,
             };
             if picked.is_some() {
                 return Ok(picked);
@@ -33183,7 +33183,7 @@ impl<H: Host> Runtime<'_, H> {
         Ok(())
     }
 
-    pub(crate) fn is_counted_string(&self, value: &Value) -> bool {
+    fn is_counted_string(&self, value: &Value) -> bool {
         jar_object::object_key(value).is_some_and(|key| self.counted_strings.contains(key))
     }
 
