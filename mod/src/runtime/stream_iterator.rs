@@ -173,7 +173,11 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             return Ok(None);
         };
         if self.pipelines.parallel.contains(&marker)
-            || self.pipelines.view_origins.contains_key(&marker)
+            || self
+                .pipelines
+                .view_origins
+                .get(&marker)
+                .is_some_and(|origin| !origin.fastutil)
         {
             return Ok(None);
         }
@@ -359,6 +363,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                     return Err(error);
                 }
                 iterator.finished = true;
+                self.check_view_origin(&iterator.marker)?;
             } else {
                 let Some(bound) = iterator.bound.as_mut() else {
                     return Ok(None);
@@ -423,6 +428,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         if array.is_some() {
             self.bind_sources(marker)?;
         }
+        self.check_view_origin(marker)?;
         let mut bound_origin = None;
         if let Some(origin) = origin {
             self.bind_sources(marker)?;

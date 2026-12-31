@@ -349,16 +349,22 @@ struct ArraySource {
     from: usize,
 }
 
-/// A stream over a map view's copy, or over a skip list set: what the map (or
-/// the set) was when it was made.
+/// A stream over a map view's copy, over a skip list set or over an unordered
+/// fastutil collection: what the map (or the set) was when it was made.
 #[derive(Clone, Debug)]
-struct ViewOrigin {
+pub struct ViewOrigin {
     /// The elements are a skip list set's, or the `keySet()` of a map that
     /// keeps its keys sorted.
     sorted_keys: bool,
-    map: Value,
+    /// An unordered fastutil collection, itself or behind a map view: a change
+    /// is an order read, and a pulled iterator checks for it as a push does.
+    fastutil: bool,
+    pub(crate) map: Value,
     stamp: crate::mod_count::ModStamp,
-    entries: Vec<Value>,
+    /// The host's generation of `map`'s list then: while it stands, nothing
+    /// was written and the entries need not be compared.
+    generation: Option<u64>,
+    pub(crate) entries: Vec<Value>,
 }
 
 /// The JDK collections whose spliterators bind late and check `modCount`.
@@ -1000,7 +1006,9 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
             let origin = ViewOrigin {
                 sorted_keys: self.host.view_copy_kind(source).as_deref() == Some("keySet")
                     && self.is_sorted_collection(&sorted),
+                fastutil: self.fastutil_stream_can_change(&map),
                 stamp: self.capture_mod_count(&map),
+                generation: self.copy_generation(&map),
                 entries: crate::runtime_collection_values(self.host, &map).unwrap_or_default(),
                 map,
             };
@@ -1012,11 +1020,20 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         if self.is_skip_list(collection) {
             let origin = ViewOrigin {
                 sorted_keys: true,
+                fastutil: false,
                 stamp: self.capture_mod_count(collection),
+                generation: self.copy_generation(collection),
                 entries: crate::runtime_collection_values(self.host, collection)
                     .unwrap_or_default(),
                 map: collection.clone(),
             };
+            self.pipelines.view_origins.insert(marker.clone(), origin);
+            return;
+        }
+        // An unordered fastutil collection's spliterator reads it as it is at
+        // the terminal, or fails there: a change before that is counted.
+        if self.fastutil_stream_can_change(collection) {
+            let origin = self.fastutil_origin(collection);
             self.pipelines.view_origins.insert(marker.clone(), origin);
             return;
         }
@@ -1182,6 +1199,9 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 {
                     entry.values = values;
                 }
+                // A copy that is not bound here: a change since it was made
+                // is counted, each side of a concatenation included.
+                self.check_view_origin(&marker)?;
                 if let Some(origin) = self.pipelines.origins.get(&marker).cloned() {
                     let values = self.origin_items(&origin)?;
                     if let Some(entry) = self.streams.get_mut(&marker) {
@@ -1695,8 +1715,6 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 self.consume(stream)?;
                 self.bind_sources(stream)?;
                 if let Some(size) = self.exact_size(stream)? {
-                    let root = self.root(stream);
-                    self.check_view_origin(&root)?;
                     self.count_parallel(stream)?;
                     return Ok(Some(Value::Long(size)));
                 }
@@ -1963,7 +1981,6 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         }
         self.bind_sources(&marker)?;
         if let Some(values) = self.streams.get(&marker).map(|entry| entry.values.clone()) {
-            self.check_view_origin(&marker)?;
             if let Some(origin) = self.pipelines.origins.get(&marker).cloned()
                 && let Some(expected) = origin.sub_list_expected
             {
@@ -2254,21 +2271,86 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
     /// A stream over a map view's copy whose map was written to since the
     /// stream was made: the JDK's view would have seen the change (and its
     /// iterator failed fast), the copy did not. Counted.
-    fn check_view_origin(&mut self, marker: &str) -> Result<(), NativeError> {
-        let Some(origin) = self.pipelines.view_origins.get(marker).cloned() else {
-            return Ok(());
+    pub(crate) fn check_view_origin(&mut self, marker: &str) -> Result<(), NativeError> {
+        match self.pipelines.view_origins.get(marker).cloned() {
+            Some(origin) => self.check_copy(&origin),
+            None => Ok(()),
+        }
+    }
+
+    fn copy_generation(&self, map: &Value) -> Option<u64> {
+        self.host.collection_generation(expect_ref(map)?)
+    }
+
+    /// The stream iterator `key` hands out the host's copy of a fastutil
+    /// collection, which Java reads live, also in a later invocation: a change
+    /// since the stream was made is counted at each read.
+    pub(crate) fn check_iterator_copy(&mut self, key: &str) -> Result<(), NativeError> {
+        match self.host.iterator_view_origin(key) {
+            Some(origin)
+                if origin.generation.is_none()
+                    || self.copy_generation(&origin.map) != origin.generation =>
+            {
+                self.check_copy(&origin)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What the unordered fastutil collection `collection` holds now.
+    fn fastutil_origin(&mut self, collection: &Value) -> ViewOrigin {
+        ViewOrigin {
+            sorted_keys: false,
+            fastutil: true,
+            stamp: self.capture_mod_count(collection),
+            generation: self.copy_generation(collection),
+            entries: crate::runtime_collection_values(self.host, collection).unwrap_or_default(),
+            map: collection.clone(),
+        }
+    }
+
+    /// Record on the host iterator `key` the copy it walks of the unordered
+    /// fastutil collection `collection`, which fastutil's iterator reads live.
+    pub(crate) fn keep_live_copy(&mut self, key: &str, collection: &Value) {
+        let origin = Arc::new(self.fastutil_origin(collection));
+        self.host.set_iterator_view_origin(key, origin);
+    }
+
+    /// Record on the host iterator `key` the fastutil copy that `stream`, a
+    /// bare source, hands out.
+    pub(crate) fn keep_iterator_copy(&mut self, key: &str, stream: &Value) {
+        let Some(Ok((Source::Values(marker), _))) =
+            expect_ref(stream).map(|stream| self.chain(stream))
+        else {
+            return;
         };
+        if let Some(origin) = self.pipelines.view_origins.get(&marker)
+            && origin.fastutil
+        {
+            let origin = Arc::new(origin.clone());
+            self.host.set_iterator_view_origin(key, origin);
+        }
+    }
+
+    fn check_copy(&mut self, origin: &ViewOrigin) -> Result<(), NativeError> {
         let entries = crate::runtime_collection_values(self.host, &origin.map)?;
         if self.capture_mod_count(&origin.map) != origin.stamp
             || !crate::same_items(&entries, &origin.entries)
         {
             let map = expect_ref(&origin.map).map_or("", String::as_str);
             let class = crate::jar_object::marker_class_or_text(map);
-            self.host.unknown_operand_call(&MethodRef {
+            let r = MethodRef {
                 owner: class.to_owned(),
                 name: "spliterator".into(),
                 descriptor: "()Ljava/util/Spliterator;".into(),
-            })?;
+            };
+            // What a late read of an unordered fastutil collection hands out
+            // stays with the jar, as any order read does.
+            if origin.fastutil {
+                self.host.count_order_read(&r)?;
+            } else {
+                self.host.unknown_operand_call(&r)?;
+            }
         }
         Ok(())
     }

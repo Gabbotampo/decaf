@@ -4,6 +4,7 @@ import it.unimi.dsi.fastutil.Hash;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectArraySet;
 import it.unimi.dsi.fastutil.objects.ObjectImmutableList;
@@ -15,6 +16,7 @@ import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,6 +31,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lib.Init;
 
@@ -425,6 +428,75 @@ public class Copy {
         Bag bag = new Bag();
         bag.add("a");
         return List.of(bag) + " " + Collections.unmodifiableSet(bag);
+    }
+
+    public static String openSetFromSetOf() {
+        Set<String> copy = new ObjectOpenHashSet<>(Set.of("d", "b", "a"));
+        return copy.size() + " " + copy.contains("b") + " " + copy.contains("c");
+    }
+
+    public static String openSetFromKeySet() {
+        Set<String> source = ConcurrentHashMap.newKeySet();
+        source.addAll(words());
+        Set<String> copy = new ObjectOpenHashSet<>(source);
+        return copy.size() + " " + copy.contains("b");
+    }
+
+    public static String openSetFromOpenSet() {
+        Set<String> copy = new ObjectOpenHashSet<>(new ObjectOpenHashSet<>(words()));
+        return copy.size() + " " + copy.contains("b");
+    }
+
+    public static String listFromSmallOpenSet() {
+        return new ObjectArrayList<>(new ObjectOpenHashSet<>(List.of("a"))).toString();
+    }
+
+    public static String listFromOpenSet() {
+        return new ObjectArrayList<>(new ObjectOpenHashSet<>(words())).toString();
+    }
+
+    public static String linkedSetFromOpenSet() {
+        return new ObjectLinkedOpenHashSet<>(new ObjectOpenHashSet<>(words())).toString();
+    }
+
+    public static String arraySetFromOpenSet() {
+        return new ObjectArraySet<>(new ObjectOpenHashSet<>(words())).toString();
+    }
+
+    public static String intListFromOpenSet() {
+        return new IntArrayList(new IntOpenHashSet(List.of(100, 3, 17))).toString();
+    }
+
+    public static String listRefFromOpenSet() {
+        Function<Collection<String>, ObjectArrayList<String>> make = ObjectArrayList::new;
+        return make.apply(new ObjectOpenHashSet<>(words())).toString();
+    }
+
+    public static String openSetText() {
+        return new ObjectOpenHashSet<>(words()).toString();
+    }
+
+    public static String openSetWalked() {
+        return new ArrayList<>(new ObjectOpenHashSet<>(words())).toString();
+    }
+
+    public static String subclassText() {
+        Bag bag = new Bag();
+        bag.addAll(words());
+        return bag.toString();
+    }
+
+    public static String openMapFromOpenMap() {
+        Map<String, String> source = new Object2ObjectOpenHashMap<>();
+        source.put("d", "x");
+        source.put("b", "y");
+        Map<String, String> copy = new Object2ObjectOpenHashMap<>(source);
+        return copy.size() + " " + copy.get("b");
+    }
+
+    public static String intSetFromOpenSet() {
+        IntOpenHashSet copy = new IntOpenHashSet(new IntOpenHashSet(List.of(100, 3, 17)));
+        return copy.size() + " " + copy.contains(3);
     }
 
     public static void main(String[] args) throws Exception {

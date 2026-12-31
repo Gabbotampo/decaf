@@ -1331,6 +1331,12 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.unknown_operand_call(r)
     }
 
+    fn order_read(&self) -> Option<String> {
+        self.inner.order_read()
+    }
+    fn carry_order_read(&mut self, from: Option<&str>) {
+        self.inner.carry_order_read(from)
+    }
     fn count_order_read(&mut self, r: &MethodRef) -> Result<(), NativeError> {
         self.inner.count_order_read(r)
     }
@@ -1720,6 +1726,21 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn host_iterator_origin(&self, marker: &str) -> Option<Value> {
         self.inner.host_iterator_origin(marker)
+    }
+
+    fn iterator_view_origin(
+        &self,
+        marker: &str,
+    ) -> Option<std::sync::Arc<crate::runtime::stream_pipeline::ViewOrigin>> {
+        self.inner.iterator_view_origin(marker)
+    }
+
+    fn set_iterator_view_origin(
+        &mut self,
+        marker: &str,
+        origin: std::sync::Arc<crate::runtime::stream_pipeline::ViewOrigin>,
+    ) {
+        self.inner.set_iterator_view_origin(marker, origin)
     }
 
     fn set_host_iterator_origin(&mut self, marker: &str, origin: Value) {

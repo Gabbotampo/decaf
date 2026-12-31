@@ -154,7 +154,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = self.invoke_method_handle_model(r, receiver, args)? {
             return Ok(Some(value));
         }
-        if let Some(value) = self.invoke_reflect_proxy(r, receiver, args)? {
+        if let Some(value) = self.invoke_reflect_proxy(r, receiver, args, class)? {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_array_class(r, receiver)? {
@@ -192,6 +192,9 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_class_is_instance(r, receiver, args)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.invoke_fastutil_live_iterator(r, receiver)? {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_fastutil_entry_iterator(r, receiver, args)? {
@@ -1295,6 +1298,10 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(());
         }
+        // A target that keeps no insertion order shows nothing of its source's:
+        // its own order reads are counted (`fastutil_order.rs`). An unordered
+        // fastutil source of any other target is counted there too, at this call.
+        let keeps_order = !crate::runtime::fastutil_order::unordered_class(&r.owner);
         let mut unordered = false;
         let elements = if matches!(
             self.held_collection_kind(source),
@@ -1308,9 +1315,10 @@ impl<H: Host> Runtime<'_, H> {
             // A hash source is read in the order it iterates, which some runs
             // do not repeat.
             self.refresh_set_from_map(source)?;
-            unordered = self.order_arguments(std::slice::from_ref(source))?;
+            unordered = keeps_order && self.order_arguments(std::slice::from_ref(source))?;
             let elements = self.collection_elements(source).ok();
-            unordered |= elements.as_ref().is_some_and(|elements| elements.len() > 1)
+            unordered |= keeps_order
+                && elements.as_ref().is_some_and(|elements| elements.len() > 1)
                 && self.order_not_javas(source);
             elements
         } else {

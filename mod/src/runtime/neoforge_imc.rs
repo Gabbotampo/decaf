@@ -82,6 +82,9 @@ struct Message {
     supplier: Value,
     /// The key of the host that sent it ([`ImcBus::join`]).
     origin: String,
+    /// The order read its sender carried when it sent it
+    /// ([`Host::order_read`]).
+    order_read: Option<String>,
 }
 
 /// What one game's jars share: FML's `containerQueues`, every message ever sent (a read message
@@ -323,6 +326,7 @@ impl<H: Host> Runtime<'_, H> {
         if !self.imc_loaded(receiver)? {
             return Ok(Value::Int(0));
         }
+        let order_read = self.host.order_read();
         let Some((imc, _)) = self.host.neoforge_imc() else {
             return Ok(Value::Int(0));
         };
@@ -337,6 +341,7 @@ impl<H: Host> Runtime<'_, H> {
             method: text(method),
             supplier: supplier.clone(),
             origin: imc.jar.clone(),
+            order_read,
         };
         let mut state = lock(&imc.bus);
         let id = state.messages.len();
@@ -359,6 +364,7 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(Value::Ref(None));
         };
         let bus = Arc::clone(&imc.bus);
+        let own = imc.jar.clone();
         if predicate == Some(&Value::Ref(None)) {
             count(
                 unknown,
@@ -372,16 +378,27 @@ impl<H: Host> Runtime<'_, H> {
             }));
         }
         // A copy of the queue: the predicate is jar code, and may send.
-        let queued: Vec<(usize, Option<String>)> = {
+        // What another jar chose by a walk (a method name, which messages it
+        // sent, in which order) reaches this one with any message it looks at,
+        // taken or not: the predicate is jar code and may keep what it sees.
+        let (queued, carried): (Vec<(usize, Option<String>)>, Option<String>) = {
             let state = lock(&bus);
             let Some(queue) = state.queues.get(&receiver) else {
                 return Ok(self.new_stream(class, method, Vec::new()));
             };
-            queue
+            let queued = queue
                 .iter()
                 .map(|&id| (id, state.messages[id].method.clone()))
-                .collect()
+                .collect();
+            let carried = queue.iter().find_map(|&id| {
+                let message = &state.messages[id];
+                message.order_read.clone().filter(|_| message.origin != own)
+            });
+            (queued, carried)
         };
+        if let Some(key) = &carried {
+            self.host.carry_order_read(Some(key));
+        }
         let mut taken = Vec::new();
         for (id, name) in queued {
             if let Some(predicate) = predicate {
@@ -470,6 +487,10 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(unknown_supplier_result());
         };
         let result = run_supplier(&jar, &supplier, &mut host, self.budget);
+        // The supplier's answer comes from the sender's state.
+        if let Some(key) = host.order_read() {
+            self.host.carry_order_read(Some(&key));
+        }
         lock(&bus).peers.insert(origin, (jar, host));
         let value = match result {
             Some(result) => result?,

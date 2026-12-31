@@ -9,7 +9,15 @@ const COPY: &str = include_str!("fixtures/fastutil_collection_copy/Copy.java");
 const INIT: &str = include_str!("fixtures/fastutil_collection_copy/Init.java");
 const JAVA25: &str = include_str!("fixtures/fastutil_collection_copy/java25.txt");
 
-const STUBS: [(&str, &str); 18] = [
+const STUBS: [(&str, &str); 20] = [
+    (
+        "it/unimi/dsi/fastutil/objects/Object2ObjectMap.java",
+        include_str!("fixtures/fastutil_map_copy/platform/Object2ObjectMap.java"),
+    ),
+    (
+        "it/unimi/dsi/fastutil/objects/Object2ObjectOpenHashMap.java",
+        include_str!("fixtures/fastutil_map_copy/platform/Object2ObjectOpenHashMap.java"),
+    ),
     (
         "it/unimi/dsi/fastutil/ints/IntArrayList.java",
         include_str!("fixtures/fastutil_collection_copy/platform/IntArrayList.java"),
@@ -89,8 +97,9 @@ const STUBS: [(&str, &str); 18] = [
 /// `add` Java would call, a source an omitted class changed, a source that
 /// fills itself as it is read, a `null` source, and elements a collection of
 /// primitives cannot hold, a source whose order no run repeats, and `Optional`s
-/// of such records.
-const COUNTED: [&str; 29] = [
+/// of such records. An unordered fastutil source of two or more shows its order
+/// to a list, a linked set or an array set.
+const COUNTED: [&str; 34] = [
     "listArray",
     "listArrayRange",
     "setArray",
@@ -120,7 +129,16 @@ const COUNTED: [&str; 29] = [
     "listFromKeySetView",
     "arraySetFromCopyOf",
     "listFromCopyOf",
+    "listFromOpenSet",
+    "linkedSetFromOpenSet",
+    "arraySetFromOpenSet",
+    "intListFromOpenSet",
+    "listRefFromOpenSet",
 ];
+
+/// Rows whose copy keeps no insertion order: the constructor is not counted, the
+/// later read of the order is.
+const READ_COUNTED: [&str; 3] = ["openSetText", "openSetWalked", "subclassText"];
 
 #[test]
 fn a_fastutil_collection_copy_holds_the_elements_of_its_source() {
@@ -150,6 +168,14 @@ fn a_fastutil_collection_copy_holds_the_elements_of_its_source() {
                 .any(|(call, _)| call.starts_with("it/unimi/") && call.contains("#<init>("))
             {
                 failures.push(format!("{name}: constructor uncounted, {text} {calls:?}"));
+            }
+        } else if READ_COUNTED.contains(&name) {
+            if calls.is_empty()
+                || calls
+                    .iter()
+                    .any(|(call, _)| call.starts_with("it/unimi/") && call.contains("#<init>("))
+            {
+                failures.push(format!("{name}: read uncounted, {text} {calls:?}"));
             }
         } else if text != expected || !calls.is_empty() {
             failures.push(format!("{name}: Java={expected}, {text} {calls:?}"));

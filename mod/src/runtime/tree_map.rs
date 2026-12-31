@@ -675,6 +675,12 @@ impl<H: Host> Runtime<'_, H> {
         self.tree_kind(value).is_some()
     }
 
+    /// Whether comparing `key` with `comparator`, `None` for the natural
+    /// order, runs nothing a jar can see (`quiet.rs`).
+    pub(crate) fn comparison_only_answers(&self, comparator: Option<&Value>, key: &Value) -> bool {
+        quiet::Quiet::new(self).order(comparator, key)
+    }
+
     pub(crate) fn is_skip_list(&self, value: &Value) -> bool {
         self.tree_kind(value).is_some_and(|kind| kind.concurrent)
     }

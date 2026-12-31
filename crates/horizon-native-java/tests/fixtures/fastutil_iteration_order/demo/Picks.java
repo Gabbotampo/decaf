@@ -183,6 +183,7 @@ public class Picks {
         return open().stream().findAny().get();
     }
 
+    // Java may answer any element. Only counted.
     public static String parallelFindAny() {
         return "" + open().parallelStream().findAny().isPresent() + open().parallelStream().findAny().get();
     }

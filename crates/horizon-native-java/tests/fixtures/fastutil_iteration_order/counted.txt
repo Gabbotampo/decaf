@@ -24,6 +24,8 @@ boundForEach
 boundAddAll
 set
 setIterator
+reduceFirst
+spliteratorFirst
 rbTreeSet
 avlTreeMap
 referenceMap
@@ -33,3 +35,74 @@ sorted
 afterCallback exact
 afterConstructorReference exact
 insideCompute exact
+lateToList
+lateOneToList
+lateForEach
+lateCollect
+lateReduce
+lateToArray
+lateMapped
+lateFindFirst
+lateFindAny
+lateCount
+lateAnyMatch
+lateSorted
+lateConcat
+lateIterator
+lateWrapped
+lateSwapped
+containsAllWalk containsAll
+listContainsAllWalk containsAll
+removeAllWalk removeAll
+ownRemoveAllWalk removeAll
+ownRetainAllWalk retainAll
+putAllWalk putAll
+keySetEqualsWalk equals
+nestedEqualsWalk equals
+objectsEqualsWalk equals
+boundEqualsWalk equals
+iteratorOfEmpty
+iteratorChangedInAction
+loudSubclassWalk containsAll
+loudComparatorWalk containsAll
+loudCompareToWalk containsAll
+keepChangedIterator>useKept
+keepIterator>changeThenUseKept
+unequalSizes -equals
+lateViewKeys spliterator
+lateViewValues spliterator
+lateViewEntries spliterator
+lateViewFromEmpty spliterator
+hashWalk hashCode
+objectsHashWalk hashCode
+listHashWalk hashCode
+arraysHashWalk hashCode
+mapHashWalk hashCode
+listNullWalk containsAll
+setNullWalk containsAll
+valuesContainsWalk contains
+containsValueWalk containsValue
+loudKeyLookupWalk contains
+rankedLookupWalk contains
+loudRemoveAllWalk removeAll
+loudRetainAllWalk retainAll
+loudKeySetContainsAllWalk containsAll
+loudKeySetEqualsWalk equals
+loudListContainsAllWalk containsAll
+mixedSortedWalk containsAll
+ciRemoveAll removeAll
+lateDirectIterator spliterator
+lateViewDirectIterator spliterator
+wrappedValuesContainsWalk contains
+loudKeyPutWalk put
+loudKeyStoreWalk put
+heldKeyStoreWalk put
+heldElementStoreWalk add
+loudSubclassStoreWalk add
+referenceValuesWalk contains
+referenceKeysWalk containsAll
+nestedListWalk containsAll
+nestedFastutilListWalk containsAll
+nestedFastutilValueWalk containsAll
+loudComparedValueWalk replace
+referenceEntryWalk contains

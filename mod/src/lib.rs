@@ -107,7 +107,7 @@ use runtime::events::{
     EventContext, EventFacade, EventFiring, FacadeEntity, FacadeLevel, FacadeOriginal,
     FacadePlayer, GameEvent, GameListener, HeldItems, PhaseOrdering, ServerFacts, dispatch_order,
 };
-use runtime::{ExecutionBudget, GameHookEffect, GameObject, NativeJar, StdHost};
+use runtime::{ExecutionBudget, GameHookEffect, GameObject, Host as _, NativeJar, StdHost};
 use serde_json::json;
 
 fn placement_direction(direction: mod_api::Direction) -> runtime::Value {
@@ -2284,7 +2284,10 @@ impl HorizonJava {
                     lifecycle,
                 )
             }));
-            before.push(loaded.host.unknown_host_call_count());
+            before.push((
+                loaded.host.unknown_host_call_count(),
+                loaded.host.neutral_answers(),
+            ));
         }
         let order = listener_order(&state.jars, &firing, &wanted);
         let (counts, recorded_sounds) =
@@ -2335,8 +2338,8 @@ impl HorizonJava {
             state.jars.iter_mut().map(|jar| &mut jar.host),
             &sound_streams,
         );
-        let (mut ran, mut failed, mut unknown) = (0, 0, 0);
-        for (((loaded, opened), before), (jar_ran, jar_failed)) in
+        let (mut ran, mut failed, mut unknown, mut neutral) = (0, 0, 0, 0);
+        for (((loaded, opened), (before, neutral_before)), (jar_ran, jar_failed)) in
             state.jars.iter_mut().zip(opened).zip(before).zip(counts)
         {
             let id = loaded.row.id.clone();
@@ -2363,7 +2366,10 @@ impl HorizonJava {
             ran += jar_ran;
             failed += jar_failed;
             unknown += jar_unknown;
+            neutral += loaded.host.neutral_answers().saturating_sub(neutral_before);
         }
+        // A tick logs only for a failure or a neutral answer: a jar that once read an
+        // unordered collection's order has that counted again on every firing.
         let quiet = matches!(
             event,
             GameEvent::ServerTickStart
@@ -2371,7 +2377,7 @@ impl HorizonJava {
                 | GameEvent::LevelTickStart
                 | GameEvent::LevelTickEnd
         );
-        if !quiet || failed > 0 || unknown > 0 {
+        if !quiet || failed > 0 || neutral > 0 {
             log::info!(
                 "{LOG}: {} (dedicated={dedicated}): {ran} callback(s) ran, {failed} failed, {unknown} unknown host call(s)",
                 event.name()

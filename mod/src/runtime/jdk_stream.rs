@@ -882,6 +882,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 if let Some(key) = key {
                     self.host
                         .set_host_iterator_source(&key, "java/util/stream/Stream".into());
+                    self.keep_iterator_copy(&key, stream);
                     if let Some(root) = self.identity_root_marker(stream) {
                         self.host
                             .set_host_iterator_origin(&key, crate::runtime::jar_object::stored_value(&root));
