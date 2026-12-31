@@ -194,6 +194,9 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = self.invoke_class_is_instance(r, receiver, args)? {
             return Ok(Some(value));
         }
+        if let Some(value) = self.invoke_fastutil_live_iterator(r, receiver)? {
+            return Ok(Some(value));
+        }
         if let Some(value) = self.invoke_fastutil_entry_iterator(r, receiver, args)? {
             return Ok(Some(value));
         }

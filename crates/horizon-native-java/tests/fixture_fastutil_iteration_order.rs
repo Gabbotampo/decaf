@@ -27,7 +27,7 @@ macro_rules! stub {
     };
 }
 
-const STUBS: [(&str, &str); 12] = [
+const STUBS: [(&str, &str); 14] = [
     stub!(
         "objects/Object2ObjectOpenHashMap",
         "Object2ObjectOpenHashMap"
@@ -45,6 +45,8 @@ const STUBS: [(&str, &str); 12] = [
     stub!("objects/ObjectOpenHashSet", "ObjectOpenHashSet"),
     stub!("objects/ObjectLinkedOpenHashSet", "ObjectLinkedOpenHashSet"),
     stub!("objects/ObjectArraySet", "ObjectArraySet"),
+    stub!("objects/ObjectArrayList", "ObjectArrayList"),
+    stub!("objects/ReferenceOpenHashSet", "ReferenceOpenHashSet"),
     stub!("objects/ObjectRBTreeSet", "ObjectRBTreeSet"),
     stub!("ints/IntOpenHashSet", "IntOpenHashSet"),
     stub!("ints/IntRBTreeSet", "IntRBTreeSet"),
@@ -58,14 +60,21 @@ fn check(fixture: &javac_fixture::Fixture) {
     let mut failures = Vec::new();
     for (name, expected) in JAVA25.lines().map(|line| line.split_once('=').unwrap()) {
         let mut host = fixture.jar.seed_host(StdHost::new());
-        let answer = fixture.jar.invoke_method_with_args(
-            "demo/Probe",
-            name,
-            "()Ljava/lang/String;",
-            None,
-            &[],
-            &mut host,
-        );
+        // `a>b` calls `a`, then `b` on the same host.
+        let answer = name
+            .split('>')
+            .map(|method| {
+                fixture.jar.invoke_method_with_args(
+                    "demo/Probe",
+                    method,
+                    "()Ljava/lang/String;",
+                    None,
+                    &[],
+                    &mut host,
+                )
+            })
+            .last()
+            .unwrap();
         let calls = host.unknown_host_calls();
         let row = counted
             .iter()
@@ -84,6 +93,18 @@ fn check(fixture: &javac_fixture::Fixture) {
             failures.push(format!(
                 "{name}: the order read is taken as a neutral answer"
             ));
+        }
+        // Any other mark names the member that must be counted, or with `-`
+        // one that must not be.
+        if let Some((_, mark)) = row.filter(|(_, mark)| !matches!(*mark, "" | "exact")) {
+            let (member, wanted) = match mark.strip_prefix('-') {
+                Some(member) => (member, false),
+                None => (mark, true),
+            };
+            let member = format!("#{member}(");
+            if calls.iter().any(|(call, _)| call.contains(&member)) != wanted {
+                failures.push(format!("{name}: {mark}: {calls:?}"));
+            }
         }
         if row.is_none_or(|(_, mark)| mark == "exact") && !answers
             || row.is_none() && !calls.is_empty()
