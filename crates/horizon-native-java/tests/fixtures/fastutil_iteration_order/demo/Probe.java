@@ -618,7 +618,7 @@ public class Probe {
     }
 
     public static String wrappedValuesContainsWalk() {
-        return called(Collections.unmodifiableCollection(keyed().values()).contains(new Key("zz")));
+        return called(Collections.unmodifiableMap(keyed()).values().contains(new Key("zz")));
     }
 
     public static String containsValueWalk() {
